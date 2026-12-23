@@ -1,5 +1,15 @@
 # Architettura del compilatore Dante
 
+## Stato
+
+Implementata in v0.4 (fasi roadmap 0.2–0.4): moduli in `src/`
+(`lexer.js`, `parser.js`, `tipi.js`, `interprete.js`, `ir.js`,
+`backend-c.js`, `cli.js`) concatenati da `costruisci.js` nel bundle
+zero-dipendenze `dante.js`; IR tipizzata verificata come contratto tra
+frontend e backend C completo (liste incluse, ABI in `docs/ABI.md`);
+conformità automatica interprete ↔ nativo in `test/conformita.js`.
+Linux verificata; macOS/Windows NOT TESTED. LLVM resta futuro.
+
 ## Decisione
 
 Dante adotterà un'architettura a frontend condiviso, rappresentazione intermedia (IR) e backend sostituibili.
@@ -51,7 +61,7 @@ Il frontend definisce il significato dei programmi Dante. Deve essere indipenden
 ### IR
 La IR è il contratto interno tra frontend e backend.
 
-La prima versione dovrebbe essere piccola e verificabile:
+La prima versione (implementata) è piccola e verificabile:
 - costanti e valori tipizzati;
 - lettura e scrittura di variabili locali;
 - operazioni aritmetiche e confronti;

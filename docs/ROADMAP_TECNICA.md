@@ -18,7 +18,9 @@ Il backend C esistente resta utile durante la transizione, ma non deve diventare
 
 ## Fasi e criteri di completamento
 
-### 0.2 — Stabilizzazione del linguaggio
+### 0.2 — Stabilizzazione del linguaggio ✅ completata (v0.4)
+
+Specificazione completa in `SPECIFICA.md` (grammatica, precedenze, conversioni, mutabilità, scope/shadowing/visibilità/return/valori), errori standardizzati `file:riga:colonna`, test positivi e negativi per regola e conformità automatica interprete ↔ nativo in `test/conformita.js`.
 - Documentare grammatica, precedenza degli operatori, conversioni e regole di mutabilità.
 - Definire scope, shadowing, visibilità, return e comportamento dei valori.
 - Rendere coerenti interprete, type checker e compilatore C per il sottoinsieme supportato.
@@ -27,7 +29,9 @@ Il backend C esistente resta utile durante la transizione, ma non deve diventare
 
 **Completata quando:** ogni costrutto dichiarato supportato ha test positivi e negativi e lo stesso risultato nell'interprete e nel percorso compilato.
 
-### 0.3 — Frontend modulare e IR
+### 0.3 — Frontend modulare e IR ✅ completata (v0.4)
+
+Moduli in `src/` (lexer, parser, tipi, interprete, ir, backend-c, cli) con bundle `dante.js` generato da `costruisci.js`; span sorgente su token e AST; IR tipizzata con blocchi di base, terminatori e operazioni esplicite, verificatore (tipi/definizioni/usi/flusso) e stampante (`node dante.js --ir`).
 - Separare lexer, parser, AST, analisi semantica e generazione codice in moduli.
 - Conservare span sorgente su token e nodi AST.
 - Introdurre una IR tipizzata con blocchi di base, terminatori e operazioni esplicite.
@@ -36,7 +40,9 @@ Il backend C esistente resta utile durante la transizione, ma non deve diventare
 
 **Completata quando:** un programma valido può essere tradotto in IR verificata e stampata in forma leggibile.
 
-### 0.4 — Backend nativo affidabile
+### 0.4 — Backend nativo affidabile ✅ completata su Linux (v0.4)
+
+Backend C completo per tutto il linguaggio di questa versione, liste incluse; ABI in `docs/ABI.md`; exit code e diagnostica italiana per errori del compilatore C e linking; compilazione riproducibile su Linux verificata dalla suite di conformità. macOS e Windows: **NOT TESTED** (C11 portabile, nessuna CI ancora) — non sono piattaforme dichiarate finché non vengono verificate.
 - Definire l'ABI interna e la convenzione di chiamata.
 - Completare il backend C per tutte le funzionalità incluse nella versione del linguaggio.
 - Gestire correttamente exit code, errori del compilatore C e linking.
@@ -89,4 +95,7 @@ Il backend C esistente resta utile durante la transizione, ma non deve diventare
 
 ## Prossimo traguardo concreto
 
-Prima attività di implementazione: inventariare le responsabilità oggi concentrate in `dante.js`, individuare i confini tra frontend, type checker e backend C, e definire una prima IR minima per espressioni, variabili, chiamate e controllo di flusso. La migrazione deve mantenere la suite esistente verde.
+Fasi 0.2–0.4 completate in v0.4 mantenendo la suite verde ed estendendola
+(conformità interprete ↔ nativo inclusa). Prossimo: 0.5 runtime e memoria —
+specificare ownership via di mezzo e centralizzare allocazione/rilascio nel
+runtime C prima di dichiarare Dante memory-safe.

@@ -1,5 +1,5 @@
 import pathlib, json
-root = pathlib.Path.home()/"workspace/dante"
+root = pathlib.Path(__file__).resolve().parent
 interprete = (root/"dante.js").read_text()
 esempi = {}
 for f in sorted((root/"esempi").glob("*.dante")):
