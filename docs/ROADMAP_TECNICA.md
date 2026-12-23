@@ -1,0 +1,92 @@
+# Roadmap tecnica di Dante
+
+## Visione
+
+Dante è un linguaggio general purpose, con sintassi in italiano e compilazione nativa. Il progetto deve privilegiare semantica prevedibile, diagnostica chiara, portabilità e strumenti affidabili. La sintassi non deve crescere più velocemente dell'implementazione.
+
+## Strategia del compilatore
+
+Il compilatore sarà organizzato in livelli indipendenti:
+
+1. Frontend: sorgente, lexer, parser, AST, risoluzione dei nomi e controllo dei tipi.
+2. IR: rappresentazione intermedia tipizzata, indipendente dal backend.
+3. Backend: inizialmente C come percorso nativo incrementale; LLVM è un backend futuro, non un prerequisito.
+4. Runtime: operazioni e tipi che richiedono supporto a runtime, con regole esplicite di memoria.
+5. Toolchain: CLI, linker, diagnostica, test, formatter, LSP e package manager.
+
+Il backend C esistente resta utile durante la transizione, ma non deve diventare il modello semantico del linguaggio. L'IR deve essere il contratto tra frontend e backend.
+
+## Fasi e criteri di completamento
+
+### 0.2 — Stabilizzazione del linguaggio
+- Documentare grammatica, precedenza degli operatori, conversioni e regole di mutabilità.
+- Definire scope, shadowing, visibilità, return e comportamento dei valori.
+- Rendere coerenti interprete, type checker e compilatore C per il sottoinsieme supportato.
+- Standardizzare gli errori con posizione sorgente e messaggi riproducibili.
+- Aggiungere test di regressione per ogni regola documentata.
+
+**Completata quando:** ogni costrutto dichiarato supportato ha test positivi e negativi e lo stesso risultato nell'interprete e nel percorso compilato.
+
+### 0.3 — Frontend modulare e IR
+- Separare lexer, parser, AST, analisi semantica e generazione codice in moduli.
+- Conservare span sorgente su token e nodi AST.
+- Introdurre una IR tipizzata con blocchi di base, terminatori e operazioni esplicite.
+- Aggiungere verifica interna della IR (tipi, definizioni, usi e flusso di controllo).
+- Scrivere test dell'IR senza dipendere da un backend.
+
+**Completata quando:** un programma valido può essere tradotto in IR verificata e stampata in forma leggibile.
+
+### 0.4 — Backend nativo affidabile
+- Definire l'ABI interna e la convenzione di chiamata.
+- Completare il backend C per tutte le funzionalità incluse nella versione del linguaggio.
+- Gestire correttamente exit code, errori del compilatore C e linking.
+- Rendere riproducibile la compilazione su Linux, macOS e Windows, nei limiti degli strumenti disponibili.
+- Confrontare automaticamente output e risultati del backend con l'interprete.
+
+**Completata quando:** tutti i programmi del sottoinsieme supportato compilano e superano la suite end-to-end sulle piattaforme dichiarate.
+
+### 0.5 — Runtime e memoria
+- Specificare ownership, borrowing o una strategia alternativa prima di promettere memory safety.
+- Centralizzare allocazione, riallocazione e rilascio nel runtime.
+- Definire la rappresentazione di stringhe, liste e valori opzionali.
+- Testare errori di allocazione, lifetime, aliasing e cleanup.
+- Usare sanitizer e strumenti di analisi della memoria nella CI dove disponibili.
+
+**Completata quando:** ogni tipo runtime ha una strategia documentata di gestione memoria e i test non mostrano leak o accessi invalidi nei percorsi coperti.
+
+### 0.6 — Funzionalità general purpose
+- Aggiungere moduli e import con regole di visibilità.
+- Progettare struct, enum e pattern matching.
+- Aggiungere dizionari e generics solo dopo aver stabilizzato il sistema dei tipi.
+- Definire gestione degli errori e propagazione.
+- Mantenere compatibilità tra interprete, IR e backend.
+
+### 0.7 — Esperienza sviluppatore
+- Stabilizzare la CLI: check, run, build, test e informazioni di versione.
+- Aggiungere formatter e linter.
+- Pubblicare diagnostica strutturata e Language Server Protocol.
+- Introdurre debugger e simboli di debug quando il backend li supporta.
+
+### 0.8 — Ecosistema
+- Libreria standard con I/O, filesystem, collezioni e utilità.
+- Manifesto di progetto e package manager con dipendenze bloccate.
+- Documentazione, tutorial ed esempi versionati.
+- Policy di compatibilità e processo di deprecazione.
+
+### 1.0 — Stabilità
+- Specifica del linguaggio versionata e API pubbliche congelate.
+- CI multipiattaforma, suite di regressione e test di conformità.
+- Installazione riproducibile e release firmate, se infrastruttura disponibile.
+- Documentazione completa dei limiti e delle funzionalità supportate.
+
+## Regole di progetto
+
+- Non dichiarare una funzionalità supportata finché non esistono implementazione, documentazione e test.
+- Non dichiarare Dante memory-safe finché il modello di memoria non lo garantisce e verifica.
+- Evitare ottimizzazioni premature: prima correttezza e misurazioni, poi prestazioni.
+- Non aggiungere un backend LLVM finché IR, runtime e semantica non sono stabili.
+- Ogni cambiamento semantico deve aggiornare specifica, test e diagnostica nella stessa modifica.
+
+## Prossimo traguardo concreto
+
+Prima attività di implementazione: inventariare le responsabilità oggi concentrate in `dante.js`, individuare i confini tra frontend, type checker e backend C, e definire una prima IR minima per espressioni, variabili, chiamate e controllo di flusso. La migrazione deve mantenere la suite esistente verde.
