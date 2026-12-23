@@ -1,0 +1,17 @@
+# Niente null in Dante: un valore che può mancare è "forse numero"
+funzione cerca_voto(nome: testo) -> forse numero {
+    se nome == "Tushi" {
+        restituisci 30
+    }
+    restituisci niente
+}
+
+voto: forse numero = cerca_voto("Tushi")
+se voto != niente {
+    scrivi "Voto trovato:", voto
+} altrimenti {
+    scrivi "Nessun voto."
+}
+
+altro: forse numero = cerca_voto("Sconosciuto")
+scrivi "Con riserva:", oppure(altro, 18)

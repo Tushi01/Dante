@@ -1,0 +1,13 @@
+# Dante — artefatti e cache
+node_modules/
+*.log
+.DS_Store
+
+# Binari e output del compilatore Dante -> C
+*.c.orig
+/fibonacci
+/*.exe
+/out/
+
+# Screenshot e file locali
+playground.png

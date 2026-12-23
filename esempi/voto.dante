@@ -1,0 +1,8 @@
+voto: numero = numero(chiedi "Che voto hai preso?")
+se voto >= 18 {
+    scrivi "Promosso!"
+} altrimenti se voto >= 15 {
+    scrivi "Quasi: riprova, ci sei vicino."
+} altrimenti {
+    scrivi "Bocciato, ma non mollare."
+}

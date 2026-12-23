@@ -1,0 +1,6 @@
+spesa = ["pane", "latte", "uova"]
+aggiungi(spesa, "caffè")
+scrivi "Devi comprare", lunghezza(spesa), "cose:"
+per cosa in spesa {
+    scrivi "-", cosa
+}

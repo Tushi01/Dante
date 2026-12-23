@@ -1,0 +1,12 @@
+funzione fib(n: numero) -> numero {
+    se n < 2 {
+        restituisci n
+    }
+    restituisci fib(n - 1) + fib(n - 2)
+}
+
+i: numero = 0
+mentre i <= 10 {
+    scrivi "fib(" + testo(i) + ") =", fib(i)
+    i += 1
+}

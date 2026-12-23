@@ -1,0 +1,15 @@
+segreto = casuale(1, 100)
+tentativi = 0
+scrivi "Ho pensato un numero da 1 a 100. Indovina!"
+mentre vero {
+    tentativo = numero(chiedi "Il tuo tentativo:")
+    tentativi += 1
+    se tentativo == segreto {
+        scrivi "Indovinato in", tentativi, "tentativi!"
+        fermati
+    } altrimenti se tentativo < segreto {
+        scrivi "Troppo basso."
+    } altrimenti {
+        scrivi "Troppo alto."
+    }
+}

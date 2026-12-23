@@ -1,0 +1,4 @@
+# Il tuo primo programma in Dante
+nome = chiedi "Come ti chiami?"
+scrivi "Ciao " + nome + "!"
+scrivi "Benvenuto in Dante, il codice che parla italiano."
