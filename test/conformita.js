@@ -213,6 +213,35 @@ const PROGRAMMI = [
   ].join('\n')],
   ['errore chiave assente in composto', 'd = {"a": 1}\nd["b"] += 1'],
   ['errore assegnazione indice fuori lista', 'l = [1, 2]\nl[5] = 9'],
+  // 0.8: libreria standard via importa "std/..." (interprete e nativo)
+  ['libreria std testo', [
+    'importa "std/testo.dante"',
+    'scrivi maiuscolo("caffè"), minuscolo("CAFFÈ"), taglia_spazi("  ciao  ")',
+    'scrivi dividi("a,b,,c", ","), unisci(["x", "y"], "-"), dividi("", ",")',
+    'scrivi contiene_testo("ciao mondo", "mondo"), inizia_con("ciao", "ci"), finisce_con("ciao", "ao")',
+    'scrivi sostituisci("a-b-a", "a", "x"), sostituisci("abc", "", "x")',
+  ].join('\n')],
+  ['libreria std matematica e collezioni', [
+    'importa "std/matematica.dante"',
+    'importa "std/collezioni.dante"',
+    'scrivi radice(16), potenza(2, 10), assoluto(-3), minimo(3, 7), massimo(3, 7)',
+    'scrivi pavimento(2.9), soffitto(2.1), pavimento(-2.1), seno(0), coseno(0), pi_greco',
+    'scrivi ordina_numeri([3, 1, 2]), ordina_testi(["pera", "mela"]), inverti_numeri([1, 2])',
+    'scrivi primo_numero([]), ultimo_testo(["a", "b"]), somma_numeri([1, 2, 3])',
+    'scrivi media_numeri([10, 20]), media_numeri([]), contiene_elemento(["a"], "a")',
+  ].join('\n')],
+  ['libreria std file e tempo', [
+    'importa "std/file.dante"',
+    'importa "std/tempo.dante"',
+    'scrivi scrivi_file("dante-conformita-std.txt", "ciao file")',
+    'scrivi aggiungi_a_file("dante-conformita-std.txt", "!")',
+    'scrivi leggi_file("dante-conformita-std.txt"), esiste("dante-conformita-std.txt")',
+    'scrivi leggi_file("dante-mai-esistito-xyz.txt"), esiste("dante-mai-esistito-xyz.txt")',
+    'scrivi ora() > 0',
+    'aspetta(0)',
+    'scrivi rimuovi_file("dante-conformita-std.txt"), esiste("dante-conformita-std.txt")',
+  ].join('\n')],
+  ['verifica ok e fallita', 'verifica(2 + 2 == 4, "matematica")\nscrivi "ok"\nverifica(1 > 2, "uno non è maggiore di due")'],
   ['memoria: sovrascritture e alias in ciclo', [
     'struttura Scatola { contenuto: lista[testo] }',
     's = Scatola(contenuto: ["a"])',
@@ -290,6 +319,7 @@ function eseguiConformita() {
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join(process.cwd(), 'dante-conformita-std.txt'), { force: true });
   }
   return { passati, saltati: 0, falliti, totale: casi.length };
 }

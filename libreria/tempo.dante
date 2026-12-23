@@ -1,0 +1,13 @@
+# Libreria standard Dante: tempo.
+# Uso: importa "std/tempo.dante"
+
+# Secondi trascorsi dal 1 gennaio 1970 (tempo Unix, intero).
+pubblica funzione ora() -> numero {
+    restituisci _ora()
+}
+
+# Mette in pausa il programma per i secondi dati (anche frazioni).
+# Blocca il programma: nel playground congela la pagina, usala con parsimonia.
+pubblica funzione aspetta(secondi: numero) {
+    _aspetta(secondi)
+}

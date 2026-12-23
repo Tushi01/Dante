@@ -1,0 +1,42 @@
+# Libreria standard Dante: utilità sui testi.
+# Uso: importa "std/testo.dante"
+
+pubblica funzione maiuscolo(testo_da_cambiare: testo) -> testo {
+    restituisci _maiuscolo(testo_da_cambiare)
+}
+
+pubblica funzione minuscolo(testo_da_cambiare: testo) -> testo {
+    restituisci _minuscolo(testo_da_cambiare)
+}
+
+# Toglie spazi, tabulazioni e a-capo all'inizio e alla fine.
+pubblica funzione taglia_spazi(testo_da_tagliare: testo) -> testo {
+    restituisci _taglia_spazi(testo_da_tagliare)
+}
+
+# Divide un testo a ogni separatore: dividi("a,b", ",") è ["a", "b"].
+pubblica funzione dividi(testo_da_dividere: testo, separatore: testo) -> lista[testo] {
+    restituisci _dividi(testo_da_dividere, separatore)
+}
+
+# Unisce una lista di testi: unisci(["a", "b"], ", ") è "a, b".
+pubblica funzione unisci(pezzi: lista[testo], separatore: testo) -> testo {
+    restituisci _unisci(pezzi, separatore)
+}
+
+pubblica funzione contiene_testo(testo_in_cui_cercare: testo, pezzo: testo) -> booleano {
+    restituisci _contiene_testo(testo_in_cui_cercare, pezzo)
+}
+
+pubblica funzione inizia_con(testo_da_controllare: testo, prefisso: testo) -> booleano {
+    restituisci _inizia_con(testo_da_controllare, prefisso)
+}
+
+pubblica funzione finisce_con(testo_da_controllare: testo, suffisso: testo) -> booleano {
+    restituisci _finisce_con(testo_da_controllare, suffisso)
+}
+
+# Sostituisce ogni occorrenza di vecchio con nuovo.
+pubblica funzione sostituisci(testo_da_cambiare: testo, vecchio: testo, nuovo: testo) -> testo {
+    restituisci _sostituisci(testo_da_cambiare, vecchio, nuovo)
+}

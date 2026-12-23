@@ -136,6 +136,109 @@ class Ambiente {
   }
 }
 
+// Primitive interne della libreria standard (0.8): i moduli in libreria/
+// le avvolgono con nomi pubblici italiani. Stessa semantica del runtime C
+// (src/backend-c.js); gli errori di file sono valori esito, mai eccezioni.
+// Nel browser (playground) il file system non c'è: le funzioni su file
+// restituiscono esito di errore, le altre funzionano.
+function fsNode() {
+  try { return require('fs'); } catch { return null; }
+}
+function primitiveLibreria() {
+  const fs = fsNode();
+  const successo = (valore) => ({ __dante: 'esito', riuscito: true, valore });
+  const errore = (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio });
+  // maiuscolo/minuscolo: ASCII + latino-1, come il runtime C (SPECIFICA)
+  const cambiaCaso = (testo, maiuscolo) => [...testo].map((c) => {
+    const cp = c.codePointAt(0);
+    if (maiuscolo) {
+      if (cp >= 0x61 && cp <= 0x7a) return String.fromCodePoint(cp - 32);
+      if ((cp >= 0xe0 && cp <= 0xf6) || (cp >= 0xf8 && cp <= 0xfe))
+        return String.fromCodePoint(cp - 32);
+      if (cp === 0xff) return 'Ÿ';
+      return c;
+    }
+    if (cp >= 0x41 && cp <= 0x5a) return String.fromCodePoint(cp + 32);
+    if ((cp >= 0xc0 && cp <= 0xd6) || (cp >= 0xd8 && cp <= 0xde))
+      return String.fromCodePoint(cp + 32);
+    if (cp === 0x178) return 'ÿ';
+    return c;
+  }).join('');
+  return {
+    _leggi_file: (percorso) => {
+      if (!fs) return errore(`non riesco a leggere il file "${percorso}"`);
+      try { return successo(fs.readFileSync(percorso, 'utf8')); }
+      catch { return errore(`non riesco a leggere il file "${percorso}"`); }
+    },
+    _scrivi_file: (percorso, contenuto) => {
+      if (!fs) return errore(`non riesco a scrivere il file "${percorso}"`);
+      try { fs.writeFileSync(percorso, contenuto, 'utf8'); return successo(true); }
+      catch { return errore(`non riesco a scrivere il file "${percorso}"`); }
+    },
+    _aggiungi_a_file: (percorso, contenuto) => {
+      if (!fs) return errore(`non riesco ad aggiungere al file "${percorso}"`);
+      try { fs.appendFileSync(percorso, contenuto, 'utf8'); return successo(true); }
+      catch { return errore(`non riesco ad aggiungere al file "${percorso}"`); }
+    },
+    _esiste: (percorso) => !!fs && fs.existsSync(percorso),
+    _elenca_cartella: (percorso) => {
+      if (!fs) return errore(`non riesco a elencare la cartella "${percorso}"`);
+      try {
+        return successo(fs.readdirSync(percorso).sort(confrontaTesti));
+      } catch { return errore(`non riesco a elencare la cartella "${percorso}"`); }
+    },
+    _crea_cartella: (percorso) => {
+      if (!fs) return errore(`non riesco a creare la cartella "${percorso}"`);
+      try {
+        if (fs.existsSync(percorso) && fs.statSync(percorso).isDirectory())
+          return successo(true);
+        fs.mkdirSync(percorso);
+        return successo(true);
+      } catch { return errore(`non riesco a creare la cartella "${percorso}"`); }
+    },
+    _rimuovi_file: (percorso) => {
+      if (!fs) return errore(`non riesco a rimuovere il file "${percorso}"`);
+      try { fs.unlinkSync(percorso); return successo(true); }
+      catch { return errore(`non riesco a rimuovere il file "${percorso}"`); }
+    },
+    _maiuscolo: (testo) => cambiaCaso(testo, true),
+    _minuscolo: (testo) => cambiaCaso(testo, false),
+    _taglia_spazi: (testo) => testo.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''),
+    _dividi: (testo, separatore, nodo) => {
+      if (separatore === '')
+        throw new ErroreDante('dividi() vuole un separatore non vuoto', nodo && nodo.span);
+      return testo.split(separatore);
+    },
+    _unisci: (lista, separatore) => lista.join(separatore),
+    _contiene_testo: (testo, pezzo) => testo.includes(pezzo),
+    _inizia_con: (testo, prefisso) => testo.startsWith(prefisso),
+    _finisce_con: (testo, suffisso) => testo.endsWith(suffisso),
+    _sostituisci: (testo, vecchio, nuovo) =>
+      vecchio === '' ? testo : testo.split(vecchio).join(nuovo),
+    _radice: (x) => Math.sqrt(x),
+    _assoluto: (x) => Math.abs(x),
+    _pavimento: (x) => Math.floor(x),
+    _soffitto: (x) => Math.ceil(x),
+    _seno: (x) => Math.sin(x),
+    _coseno: (x) => Math.cos(x),
+    _potenza: (base, esponente) => Math.pow(base, esponente),
+    _minimo: (a, b) => Math.min(a, b),
+    _massimo: (a, b) => Math.max(a, b),
+    _ora: () => Math.floor(Date.now() / 1000),
+    _aspetta: (secondi) => {
+      const fine = Date.now() + Math.max(0, secondi) * 1000;
+      while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
+      return null;
+    },
+    _inverti: (lista) => [...lista].reverse(),
+    _ordina: (lista) => [...lista].sort((a, b) =>
+      typeof a === 'string' ? confrontaTesti(a, b)
+        : (Number.isNaN(a) ? 1 : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
+    _primo: (lista) => (lista.length ? lista[0] : null),
+    _ultimo: (lista) => (lista.length ? lista[lista.length - 1] : null),
+  };
+}
+
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
@@ -146,6 +249,7 @@ class Interprete {
     this.passi = 0;
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
+    this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
     this.funzioni = new Map();
     this.definizioni = opzioni.definizioni || null;
     this.installaIncorporate();
@@ -176,6 +280,13 @@ class Interprete {
       },
       arrotonda: (x) => Math.round(x),
       oppure: (x, alternativa) => (x === null ? alternativa : x),
+      // 0.7: verifica(condizione, messaggio) per `dante testa`
+      verifica: (condizione, messaggio, nodo) => {
+        if (condizione !== true)
+          throw new ErroreDante(`verifica fallita: ${messaggio}`, nodo && nodo.span, null, 'dante.verifica');
+        return null;
+      },
+      ...primitiveLibreria(),
     };
     this.incorporate = inc;
   }
@@ -196,6 +307,11 @@ class Interprete {
   }
   eseguiIstruzione(istr, ambiente) {
     this.passo(istr);
+    if (this.traccia && !['funzione', 'struttura', 'enumerazione', 'importa'].includes(istr.tipo))
+      this.traccia({
+        tipo: istr.tipo, riga: istr.riga, colonna: istr.colonna,
+        file: (istr.span && istr.span.nomeFile) || null,
+      });
     switch (istr.tipo) {
       case 'scrivi':
         this.scrivi(istr.argomenti.map((a) => inTesto(this.valuta(a, ambiente))).join(' '));
@@ -386,6 +502,11 @@ class Interprete {
     if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
     const fn = this.funzioni.get(expr.nome);
     if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
+    if (this.traccia)
+      this.traccia({
+        tipo: 'chiamata', nome: expr.nome, riga: expr.riga, colonna: expr.colonna,
+        file: (expr.span && expr.span.nomeFile) || null,
+      });
     if (++this.profondita > LIMITE_PROFONDITA) {
       this.profondita--;
       throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
@@ -430,6 +551,7 @@ function eseguiDante(sorgente, opzioni = {}) {
   const interprete = new Interprete({
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),
+    traccia: opzioni.traccia || null,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;

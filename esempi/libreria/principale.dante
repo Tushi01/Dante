@@ -1,0 +1,12 @@
+# Libreria standard (0.8): importa "std/<modulo>.dante" da terminale o nativo.
+# Eseguilo: node dante.js esegui esempi/libreria/principale.dante
+importa "std/testo.dante"
+importa "std/matematica.dante"
+importa "std/collezioni.dante"
+
+nome = taglia_spazi("  Tushi  ")
+scrivi maiuscolo(nome), "divide:", dividi("pane,latte,uova", ",")
+scrivi "ipotenusa:", radice(potenza(3, 2) + potenza(4, 2)), "pi greco:", pi_greco
+voti = [24, 30, 18, 27]
+scrivi "ordinati:", ordina_numeri(voti), "media:", media_numeri(voti)
+scrivi "primo:", primo_numero(voti), "ultimo:", ultimo_numero(voti)

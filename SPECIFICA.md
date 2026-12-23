@@ -1,4 +1,4 @@
-# Specifica di Dante (v0.6)
+# Specifica di Dante (v0.8)
 
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
@@ -9,9 +9,11 @@ conformità in `test/conformita.js` li confronta programma per programma).
 
 Stato roadmap: **0.2 stabilizzazione, 0.3 frontend modulare e IR,
 0.4 backend nativo, 0.5 runtime e memoria (conteggio dei riferimenti,
-`docs/MEMORIA.md`), 0.6 funzionalità general purpose completate**
-(generics definiti dall'utente rimandati, vedi sotto;
-`docs/ROADMAP_TECNICA.md`).
+`docs/MEMORIA.md`), 0.6 funzionalità general purpose, 0.7 esperienza
+sviluppatore (CLI stabile, formatter, linter, diagnostica JSON, LSP,
+debug), 0.8 ecosistema (libreria standard, progetti/dipendenze, tutorial,
+policy di compatibilità) completate** (generics definiti dall'utente
+rimandati, vedi sotto; `docs/ROADMAP_TECNICA.md`).
 Piattaforma nativa verificata: **Linux** (cc/gcc). macOS e Windows:
 **NOT TESTED** (vedi sotto).
 
@@ -287,8 +289,11 @@ scrivi ipotenusa(p.x, p.y), risposta
 ```
 
 - `importa "percorso.dante"` solo a primo livello; percorso relativo al
-  file che importa. Funziona da terminale (interprete, `--controlla`,
-  `--ir`, `--compila`); nel playground è un errore italiano chiaro.
+  file che importa. Funziona da terminale (interprete, `controlla`,
+  `ir`, `costruisci`); nel playground è un errore italiano chiaro.
+  Percorsi speciali (0.8): `importa "std/<modulo>.dante"` dalla libreria
+  standard e `importa "<nome-dipendenza>/<modulo>.dante"` dalle
+  dipendenze dichiarate in `dante.toml` (vedi sotto).
 - **Visibilità**: solo le dichiarazioni con `pubblica` (funzione,
   struttura, enumerazione, variabile globale) sono visibili fuori dal
   modulo. Le altre sono private: rinominate internamente `modulo.nome`,
@@ -314,7 +319,7 @@ sostituzione, monomorfizzazione nella IR) rischierebbe di destabilizzare
 proprio i tipi appena aggiunti. Il sottoinsieme sicuro già disponibile
 sono i tipi parametrici incorporati `lista[T]`, `forse T`,
 `dizionario[K, V]`, `esito[T]`, controllati staticamente in interprete,
-IR e backend. Decisione da rivedere dopo la fase 0.7 (CLI/formatter/LSP),
+IR e backend. Decisione da rivedere dopo la fase 0.7 (CLI/formatter/LSP, completata),
 con il sistema dei tipi di 0.6 in uso reale.
 
 ## Scope, mutabilità, valori, return
@@ -374,6 +379,7 @@ con il sistema dei tipi di 0.6 in uso reale.
 | `casuale(min, max)` | numero, numero → numero | interi inclusi, `min <= max` altrimenti errore runtime |
 | `arrotonda(x)` | numero → numero | metà verso +infinito (`arrotonda(-2.5)` = `-2`) |
 | `oppure(x, riserva)` | forse T, T → T | |
+| `verifica(condizione, messaggio)` | booleano, testo → niente | 0.7: se falsa, errore runtime `verifica fallita: messaggio`; per `dante testa` |
 
 `chiedi "domanda"` stampa `domanda ` (se non vuota) e legge una riga da
 stdin, restituita senza il newline finale (spazi conservati); a fine input
@@ -396,24 +402,34 @@ Formato standardizzato, sempre in italiano umano:
 
 Vale per errori di sintassi, di tipo e di runtime, in interprete e nel
 programma nativo (che stampa su stderr ed esce con codice 1).
-La CLI esce con 0 (ok), 1 (errore Dante o compilazione C), 2 (uso
-sbagliato o file non trovato).
+La CLI esce con 0 (ok), 1 (errore Dante, avvisi del linter, test falliti
+o compilazione C), 2 (uso sbagliato o file non trovato).
+
+**Diagnostica strutturata (0.7)**: ogni errore/avviso ha la forma stabile
+`{file, riga, colonna, severita, messaggio, codice}` (riga/colonna
+1-based, `severita` è `errore` o `avviso`, `codice` è stabile, es.
+`dante.errore`, `variabile-non-usata`). `dante controlla --json` e
+`dante analizza --json` stampano `{"ok": bool, "diagnostiche": [...]}`;
+`dante esegui --json` stampa la diagnostica JSON su stderr in caso di
+errore, lasciando stdout al programma. La stessa forma alimenta il LSP.
 
 ## Architettura e compilazione nativa
 
 Pipeline: lexer → parser (AST con span sorgente) → moduli/import →
 controllo tipi → **IR tipizzata** (blocchi di base, terminatori,
-operazioni esplicite incluse strutture/enumerazioni/dizionari/esiti,
-verificatore interno) → backend C → `cc`. Moduli in `src/`
-(`lexer.js`, `parser.js`, `moduli.js`, `tipi.js`, `interprete.js`,
-`ir.js`, `backend-c.js`, `cli.js`); `node costruisci.js` li concatena nel bundle
+operazioni esplicite incluse strutture/enumerazioni/dizionari/esiti e
+primitive della libreria standard, verificatore interno) → backend C →
+`cc`. Moduli in `src/` (`errori.js`, `diagnostica.js`, `lexer.js`,
+`parser.js`, `progetto.js`, `moduli.js`, `tipi.js`, `interprete.js`,
+`ir.js`, `backend-c.js`, `formatta.js`, `analizza.js`, `lsp.js`,
+`cli.js`, `index.js`); `node costruisci.js` li concatena nel bundle
 zero-dipendenze `dante.js` usato da CLI, test e playground.
 
 ```sh
-node dante.js programma.dante                  # interprete
-node dante.js --controlla programma.dante      # solo sintassi + tipi
-node dante.js --ir programma.dante             # IR verificata, leggibile
-node dante.js --compila programma.dante [exe]  # nativo via C
+node dante.js esegui programma.dante           # interprete
+node dante.js controlla programma.dante        # solo sintassi + tipi
+node dante.js ir programma.dante               # IR verificata, leggibile
+node dante.js costruisci programma.dante [exe] # nativo via C
 ```
 
 Il backend C copre **tutto** il linguaggio di questa versione, moduli
@@ -429,6 +445,121 @@ Piattaforme: Linux verificata con la suite di conformità. macOS (clang) e
 Windows (MinGW gcc): il C generato è C11 portabile e l'eseguibile prende
 `.exe` su Windows, ma sono **NOT TESTED** — nessuna CI multipiattaforma
 ancora (roadmap 1.0). MSVC non è supportato.
+
+## Strumenti di sviluppo (0.7)
+
+CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
+--versione` e il file `.dante` diretto restano supportati):
+
+| Comando | Cosa fa | Uscita |
+|---|---|---|
+| `dante esegui [file] [--traccia] [--json]` | interprete; senza file usa l'ingresso di `dante.toml` | 0/1/2 |
+| `dante controlla [file] [--json]` | sintassi + tipi | 0 ok, 1 errore |
+| `dante costruisci [file] [exe] [--debug] [--uscita exe]` | nativo via C | 0/1 |
+| `dante testa [file|cartella]` | esegue `test/*.dante` del progetto (o un file) | 0, 1 se un test fallisce, 2 se nessun test |
+| `dante formatta [file] [--scrivi|--verifica]` | formatter canonico | 0; `--verifica` esce 1 se da riformattare |
+| `dante analizza [file] [--json]` | linter | 0 pulito, 1 con avvisi o errori |
+| `dante ir file` | IR tipizzata verificata | 0/1 |
+| `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
+| `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
+| `dante lsp` | server LSP su stdio | — |
+| `dante versione` | `Dante 0.8.0` | 0 |
+
+- **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
+  istruzione per riga; conserva commenti e righe vuote (massimo una).
+  Proprietà testate: **idempotente** (`formatta(formatta(x)) ==
+  formatta(x)` su esempi e libreria) e **preserva la semantica** (gli
+  esempi formattati danno lo stesso output in interprete e nativo).
+- **Linter** (`analizza`, singolo file, non segue gli import; prima
+  controlla i tipi): avvisi italiani con codice stabile —
+  `variabile-non-usata` (anche parametri), `funzione-non-usata`,
+  `codice-irraggiungibile` (dopo `restituisci`/`fermati`/`salta` o un
+  `se`/`scegli` che esce sempre), `ombra` (parametro o cattura che
+  nasconde un nome esterno), `nome-non-conforme` (variabili/funzioni in
+  `minuscolo_con_trattini`, tipi/varianti con maiuscola iniziale). I nomi
+  con prefisso `_` e le dichiarazioni `pubblica` sono esenti dalle regole
+  di non-uso. È un'analisi sintattica approssimata per scope
+  funzione/programma, non un'analisi di flusso completa.
+- **LSP** (`dante lsp`, JSON-RPC su stdio con framing Content-Length):
+  `initialize` (sincronizzazione completa), `didOpen/didChange/didClose`
+  con `publishDiagnostics` (errori sintassi/tipi + avvisi linter),
+  `hover`, `completion` (parole chiave, incorporate, simboli del
+  documento), `documentSymbol`, `shutdown`/`exit`. Limiti onesti: niente
+  rename, riferimenti, formatting LSP o analisi multi-file; hover e
+  completamento sono minimi (descrizioni incorporate + simboli locali).
+- **Debug**: `costruisci --debug` compila con `-g -O0` e direttive
+  `#line` che mappano il C generato sulle righe del sorgente Dante, così
+  gdb mostra simboli e righe Dante (testato: `.debug_info` presente,
+  `#line` nel C). `esegui --traccia` stampa su stderr ogni istruzione
+  eseguita e ogni chiamata (`[traccia] file:riga: tipo`). Limite onesto:
+  **non c'è un debugger interattivo** (niente breakpoint/step di Dante);
+  il sottoinsieme è simboli nativi + traccia interprete.
+
+## Libreria standard e progetti (0.8)
+
+Moduli Dante in `libreria/`, importati con `importa "std/<modulo>.dante"`
+(risoluzione: `DANTE_LIBRERIA`, poi `libreria/` accanto a `dante.js`,
+poi alla radice del repo; nel playground `importa` resta non disponibile).
+Ogni funzione è implementata coerentemente in interprete e nativo
+(runtime C) e coperta da conformità: i moduli avvolgono primitive interne
+con prefisso `_` (non API pubbliche, nomi riservati).
+
+| Modulo | Funzioni pubbliche |
+|---|---|
+| `std/file.dante` | `leggi_file(percorso) -> esito[testo]`, `scrivi_file`, `aggiungi_a_file` (`esito[booleano]`), `esiste(percorso) -> booleano`, `elenca_cartella(percorso) -> esito[lista[testo]]` (nomi ordinati, senza `.`/`..`), `crea_cartella` (un livello; se esiste è successo), `rimuovi_file` |
+| `std/testo.dante` | `maiuscolo`, `minuscolo`, `taglia_spazi`, `dividi(testo, separatore) -> lista[testo]`, `unisci(lista[testo], separatore)`, `contiene_testo`, `inizia_con`, `finisce_con`, `sostituisci` |
+| `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo`, `pavimento`, `soffitto`, `seno`, `coseno` (radianti) |
+| `std/collezioni.dante` | `inverti_numeri/testi`, `ordina_numeri/testi` (crescente, lista nuova), `primo_numero/testo`, `ultimo_numero/testo` (`forse`), `somma_numeri`, `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento` |
+| `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `aspetta(secondi)` (blocca il programma) |
+
+Semantica e limiti dichiarati: gli errori di file sono **valori `esito`**
+con messaggio italiano deterministico (`non riesco a leggere il file
+"..."`), mai eccezioni; `dividi` con separatore vuoto è un errore runtime
+con posizione (dentro la libreria: la riga indicata è quella del modulo
+standard). `maiuscolo`/`minuscolo` coprono ASCII e latino-1 (`caffè` →
+`CAFFÈ`, `ÿ` ↔ `Ÿ`); oltre (es. `ß`) il carattere resta invariato, in
+interprete e nativo. `taglia_spazi` taglia spazio/tab/CR/LF. I file sono
+testo UTF-8 senza NUL (un NUL tronca il testo nel nativo). Le funzioni
+su collezioni sono tipizzate per elemento (numeri/testi) perché i
+generics utente sono rimandati. `seno`/`coseno`/`radice`/`potenza`
+usano la libm/`Math` della piattaforma: l'ultimo bit può differire tra
+interprete e nativo su valori non esatti.
+
+**Progetti**: `dante.toml` è un sottoinsieme TOML (sezioni `[progetto]`
+con `nome` obbligatorio, `versione`, `ingresso` default
+`principale.dante`; `[dipendenze]` con tabelle inline; valori solo testi
+tra virgolette; commenti `#`; errori italiani con riga):
+
+```toml
+[progetto]
+nome = "mio-progetto"
+versione = "0.1.0"
+ingresso = "principale.dante"
+
+[dipendenze]
+utilita = { percorso = "../utilita" }
+rete = { git = "https://esempio/rete.git", revisione = "abc123" }
+```
+
+`dante installa` risolve le dipendenze e scrive **`dante.blocco`**
+(JSON, versione 1): per `percorso` l'impronta SHA-256 dei sorgenti
+`.dante` della dipendenza, per `git` il commit esatto (clona/aggiorna in
+`.dante/dipendenze/<nome>` con il `git` di sistema, checkout della
+`revisione` se dichiarata). Nel codice:
+`importa "<nome-dipendenza>/<modulo>.dante"`. `esegui/controlla/
+costruisci/testa` senza file usano l'ingresso del manifesto trovato
+salendo dalla cartella corrente e **verificano il blocco** se esiste
+(dipendenza cambiata o commit diverso = errore che chiede `dante
+installa`); senza blocco le dipendenze locali funzionano comunque e
+quelle git devono essere già installate. Offline: le dipendenze
+`percorso` non toccano mai la rete; quelle `git` la toccano solo in
+`installa` se mancano o vanno aggiornate (i test usano un repository git
+locale). Limiti: niente registro pacchetti, niente risoluzione di
+versioni transitive (le dipendenze delle dipendenze non vengono
+installate automaticamente), un solo manifesto per progetto.
+
+Compatibilità, deprecazioni e cosa è API pubblica: `docs/COMPATIBILITA.md`.
+Tutorial con snippet testati: `docs/TUTORIAL.md`.
 
 ## Ownership e limiti onesti
 
@@ -447,6 +578,6 @@ thread. Dante dichiara sicurezza di memoria automatica nei percorsi
 coperti dai sanitizer, non una prova formale.
 
 Altri limiti: generics definiti dall'utente rimandati (vedi decisione
-sopra), niente classi/metodi, file, rete o libreria standard (fasi
-0.7–0.8), niente forma costante. L'interprete è il riferimento semantico
-per playground e sviluppo; la produzione è il nativo.
+sopra), niente classi/metodi, niente rete, niente forma costante.
+L'interprete è il riferimento semantico per playground e sviluppo;
+la produzione è il nativo.

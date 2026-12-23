@@ -2,16 +2,23 @@
 
 ## Stato
 
-Implementata in v0.6 (fasi roadmap 0.2–0.6): moduli in `src/`
-(`lexer.js`, `parser.js`, `moduli.js`, `tipi.js`, `interprete.js`,
-`ir.js`, `backend-c.js`, `cli.js`) concatenati da `costruisci.js` nel
-bundle zero-dipendenze `dante.js`; IR tipizzata verificata come contratto
-tra frontend e backend C completo (strutture, enumerazioni, dizionari,
-esiti e moduli inclusi, ABI in `docs/ABI.md`); runtime nativo a conteggio
-dei riferimenti (`docs/MEMORIA.md`); conformità automatica interprete ↔
-nativo in `test/conformita.js` e sanitizer in `test/memoria.js`.
-Linux verificata; macOS/Windows NOT TESTED. LLVM resta futuro.
-Generics definiti dall'utente rimandati (decisione in `SPECIFICA.md`).
+Implementata in v0.8 (fasi roadmap 0.2–0.8): moduli in `src/`
+(`errori.js`, `diagnostica.js`, `lexer.js`, `parser.js`, `progetto.js`,
+`moduli.js`, `tipi.js`, `interprete.js`, `ir.js`, `backend-c.js`,
+`formatta.js`, `analizza.js`, `lsp.js`, `cli.js`, `index.js`) concatenati
+da `costruisci.js` nel bundle zero-dipendenze `dante.js`; IR tipizzata
+verificata come contratto tra frontend e backend C completo (strutture,
+enumerazioni, dizionari, esiti, moduli e primitive della libreria
+standard inclusi, ABI in `docs/ABI.md`); runtime nativo a conteggio dei
+riferimenti (`docs/MEMORIA.md`); libreria standard in `libreria/*.dante`
+sopra primitive interne `_nome` (interprete + IR + runtime C); toolchain
+0.7 (CLI, formatter, linter, diagnostica JSON, LSP, debug) e progetti
+0.8 (`dante.toml`/`dante.blocco`) sopra lo stesso frontend. Conformità
+automatica interprete ↔ nativo in `test/conformita.js`, sanitizer in
+`test/memoria.js`, strumenti in `test/strumenti.js`, ecosistema in
+`test/ecosistema.js`. Linux verificata; macOS/Windows NOT TESTED.
+LLVM resta futuro. Generics definiti dall'utente rimandati (decisione in
+`SPECIFICA.md`).
 
 ## Decisione
 

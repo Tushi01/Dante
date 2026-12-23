@@ -13,11 +13,56 @@ const NOMI_RISERVATI = new Set([
   'booleano', 'lista',
   // 0.6
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi', 'dizionario', 'esito',
+  // 0.7/0.8 (verifica + primitive interne con prefisso _)
+  'verifica',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi',
+  // 0.7: verifica per i test (dante testa)
+  'verifica',
+  // 0.8: primitive interne della libreria standard (libreria/*.dante le
+  // avvolge con nomi italiani pubblici; il prefisso _ = non stabili)
+  '_leggi_file', '_scrivi_file', '_aggiungi_a_file', '_esiste',
+  '_elenca_cartella', '_crea_cartella', '_rimuovi_file',
+  '_maiuscolo', '_minuscolo', '_taglia_spazi', '_dividi', '_unisci',
+  '_contiene_testo', '_inizia_con', '_finisce_con', '_sostituisci',
+  '_radice', '_assoluto', '_pavimento', '_soffitto', '_seno', '_coseno',
+  '_potenza', '_minimo', '_massimo', '_ora', '_aspetta',
+  '_inverti', '_ordina', '_primo', '_ultimo',
 ];
+// firme fisse delle primitive 0.7/0.8 (le generiche _inverti/_ordina/
+// _primo/_ultimo sono trattate a parte in tipoChiamata)
+const PRIMITIVE = {
+  verifica: { argomenti: ['booleano', 'testo'], restituisce: 'niente' },
+  _leggi_file: { argomenti: ['testo'], restituisce: 'esito[testo]' },
+  _scrivi_file: { argomenti: ['testo', 'testo'], restituisce: 'esito[booleano]' },
+  _aggiungi_a_file: { argomenti: ['testo', 'testo'], restituisce: 'esito[booleano]' },
+  _esiste: { argomenti: ['testo'], restituisce: 'booleano' },
+  _elenca_cartella: { argomenti: ['testo'], restituisce: 'esito[lista[testo]]' },
+  _crea_cartella: { argomenti: ['testo'], restituisce: 'esito[booleano]' },
+  _rimuovi_file: { argomenti: ['testo'], restituisce: 'esito[booleano]' },
+  _maiuscolo: { argomenti: ['testo'], restituisce: 'testo' },
+  _minuscolo: { argomenti: ['testo'], restituisce: 'testo' },
+  _taglia_spazi: { argomenti: ['testo'], restituisce: 'testo' },
+  _dividi: { argomenti: ['testo', 'testo'], restituisce: 'lista[testo]' },
+  _unisci: { argomenti: ['lista[testo]', 'testo'], restituisce: 'testo' },
+  _contiene_testo: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _inizia_con: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _finisce_con: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _sostituisci: { argomenti: ['testo', 'testo', 'testo'], restituisce: 'testo' },
+  _radice: { argomenti: ['numero'], restituisce: 'numero' },
+  _assoluto: { argomenti: ['numero'], restituisce: 'numero' },
+  _pavimento: { argomenti: ['numero'], restituisce: 'numero' },
+  _soffitto: { argomenti: ['numero'], restituisce: 'numero' },
+  _seno: { argomenti: ['numero'], restituisce: 'numero' },
+  _coseno: { argomenti: ['numero'], restituisce: 'numero' },
+  _potenza: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _minimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _massimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _ora: { argomenti: [], restituisce: 'numero' },
+  _aspetta: { argomenti: ['numero'], restituisce: 'niente' },
+};
 const eForse = (t) => typeof t === 'string' && t.startsWith('forse ');
 const dentroForse = (t) => t.slice(6);
 const eLista = (t) => typeof t === 'string' && t.startsWith('lista[');
@@ -223,7 +268,7 @@ class ControlloreTipi {
     return false;
   }
   controllaNomeDichiarabile(nome, nodo, cosa) {
-    if (NOMI_RISERVATI.has(nome))
+    if (NOMI_RISERVATI.has(nome) || INCORPORATE.includes(nome))
       this.errore(`"${nome}" è un nome riservato di Dante (funzione incorporata o tipo): scegli un altro nome per ${cosa}`, nodo);
   }
   controllaNomeVariabile(nome, nodo, contesto) {
@@ -823,6 +868,25 @@ class ControlloreTipi {
         this.errore(`la funzione "${nome}" vuole ${n} argomenti, ne hai dati ${tipiArg.length}`, expr);
     };
     if (INCORPORATE.includes(nome)) {
+      if (PRIMITIVE[nome]) {
+        const firmaP = PRIMITIVE[nome];
+        arity(firmaP.argomenti.length);
+        tipiArg.forEach((t, i) => {
+          if (!compatibile(firmaP.argomenti[i], t))
+            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${t}`, expr);
+        });
+        return firmaP.restituisce;
+      }
+      if (nome === '_inverti' || nome === '_ordina' || nome === '_primo' || nome === '_ultimo') {
+        arity(1);
+        if (!eLista(tipiArg[0]))
+          this.errore(`"${nome.slice(1)}" vuole una lista, non ${tipiArg[0]}`, expr);
+        if (nome === '_ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipiArg[0])))
+          this.errore(`"ordina" ordina liste di numeri o di testi, non ${tipiArg[0]}`, expr);
+        if (nome === '_primo' || nome === '_ultimo')
+          return `forse ${dentroLista(tipiArg[0])}`;
+        return tipiArg[0];
+      }
       switch (nome) {
         case 'lunghezza':
           arity(1);
@@ -922,5 +986,5 @@ function controllaTipi(sorgente, nomeFile, opzioni = {}) {
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
   eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
-  eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI,
+  eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI, PRIMITIVE,
 };

@@ -1,0 +1,38 @@
+# Libreria standard Dante: file e cartelle.
+# Uso: importa "std/file.dante"
+# Gli errori sono valori esito (mai eccezioni): gestiscili con scegli/prova.
+
+# Legge tutto un file di testo (UTF-8).
+pubblica funzione leggi_file(percorso: testo) -> esito[testo] {
+    restituisci _leggi_file(percorso)
+}
+
+# Scrive un file di testo, sovrascrivendolo se esiste.
+pubblica funzione scrivi_file(percorso: testo, contenuto: testo) -> esito[booleano] {
+    restituisci _scrivi_file(percorso, contenuto)
+}
+
+# Aggiunge testo in fondo a un file (lo crea se non esiste).
+pubblica funzione aggiungi_a_file(percorso: testo, contenuto: testo) -> esito[booleano] {
+    restituisci _aggiungi_a_file(percorso, contenuto)
+}
+
+# Vero se il percorso esiste (file o cartella).
+pubblica funzione esiste(percorso: testo) -> booleano {
+    restituisci _esiste(percorso)
+}
+
+# Nomi (ordinati) dei file e delle cartelle dentro una cartella.
+pubblica funzione elenca_cartella(percorso: testo) -> esito[lista[testo]] {
+    restituisci _elenca_cartella(percorso)
+}
+
+# Crea una cartella (un livello solo; se esiste già è un successo).
+pubblica funzione crea_cartella(percorso: testo) -> esito[booleano] {
+    restituisci _crea_cartella(percorso)
+}
+
+# Rimuove un file.
+pubblica funzione rimuovi_file(percorso: testo) -> esito[booleano] {
+    restituisci _rimuovi_file(percorso)
+}

@@ -94,13 +94,34 @@ il sottoinsieme sicuro disponibile sono i parametrici incorporati
 - Definire gestione degli errori e propagazione.
 - Mantenere compatibilità tra interprete, IR e backend.
 
-### 0.7 — Esperienza sviluppatore
+### 0.7 — Esperienza sviluppatore ✅ completata (v0.8)
+
+CLI stabile a sottocomandi (`controlla|esegui|costruisci|testa|versione|
+formatta|analizza|nuovo|installa|lsp|ir`, compatibilità flag 0.6),
+formatter idempotente che conserva commenti e semantica, linter italiano
+(non usati, irraggiungibile, ombra, nomi), diagnostica strutturata JSON
+(`{file, riga, colonna, severita, messaggio, codice}`), LSP su stdio
+(diagnostica, hover, completion, documentSymbol; protocollo testato via
+JSON-RPC scriptato), debug con simboli `-g` + `#line` verso il sorgente
+Dante e traccia interprete `--traccia`. Limiti onesti in SPECIFICA.md:
+niente debugger interattivo Dante, LSP minimo senza rename/riferimenti.
 - Stabilizzare la CLI: check, run, build, test e informazioni di versione.
 - Aggiungere formatter e linter.
 - Pubblicare diagnostica strutturata e Language Server Protocol.
 - Introdurre debugger e simboli di debug quando il backend li supporta.
 
-### 0.8 — Ecosistema
+### 0.8 — Ecosistema ✅ completata (v0.8)
+
+Libreria standard in `libreria/` (`importa "std/file.dante"` ecc.: file/
+filesystem, testo, matematica, collezioni, tempo) coerente interprete ↔
+nativo e coperta da conformità; manifesto `dante.toml` (sottoinsieme
+TOML) + package manager basilare (`dante nuovo`, `dante installa`,
+dipendenze percorso/git bloccate in `dante.blocco` con impronta SHA-256
+o commit esatto, test offline con percorso locale e git locale);
+tutorial `docs/TUTORIAL.md` con snippet eseguiti dai test; policy di
+compatibilità/deprecazione in `docs/COMPATIBILITA.md`. Limiti onesti in
+SPECIFICA.md: niente registro pacchetti né risoluzione transitiva,
+collezioni tipizzate per elemento finché i generics sono rimandati.
 - Libreria standard con I/O, filesystem, collezioni e utilità.
 - Manifesto di progetto e package manager con dipendenze bloccate.
 - Documentazione, tutorial ed esempi versionati.
@@ -122,8 +143,9 @@ il sottoinsieme sicuro disponibile sono i parametrici incorporati
 
 ## Prossimo traguardo concreto
 
-Fasi 0.2–0.6 completate in v0.6 mantenendo la suite verde ed estendendola
-(conformità interprete ↔ nativo e sanitizer inclusi). Prossimo: 0.7
-esperienza sviluppatore — CLI stabile (check/run/build/test/versione),
-formatter, linter e diagnostica strutturata/LSP; poi rivalutare i
-generics definiti dall'utente con i tipi di 0.6 in uso reale.
+Fasi 0.2–0.8 completate in v0.8 mantenendo la suite verde ed estendendola
+(conformità interprete ↔ nativo, sanitizer, strumenti ed ecosistema
+inclusi). Prossimo: 1.0 stabilità — specifica versionata e API congelate,
+CI multipiattaforma (macOS/Windows oggi NOT TESTED), installazione
+riproducibile; in parallelo rivalutare i generics definiti dall'utente
+con i tipi di 0.6 e la libreria standard in uso reale.

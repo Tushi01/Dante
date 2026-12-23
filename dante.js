@@ -36,7 +36,7 @@ __danteDefinisci("src/errori.js", function (module, exports, require) {
 //   senza file:  Riga 3, colonna 5: messaggio
 //   solo riga:   Riga 3: messaggio        (compatibilità)
 class ErroreDante extends Error {
-  constructor(messaggio, posizione, nomeFile) {
+  constructor(messaggio, posizione, nomeFile, codice) {
     let riga = null, colonna = null;
     if (typeof posizione === 'number') riga = posizione;
     else if (posizione) {
@@ -54,6 +54,8 @@ class ErroreDante extends Error {
     this.colonna = colonna;
     this.nomeFile = nomeFile || null;
     this.span = posizione && typeof posizione === 'object' ? posizione : null;
+    // codice stabile per la diagnostica strutturata (0.7, src/diagnostica.js)
+    this.codice = codice || 'dante.errore';
   }
 }
 // span: { riga, colonna, fineRiga, fineColonna, inizio, fine, nomeFile? }
@@ -62,6 +64,44 @@ function creaSpan(riga, colonna, fineRiga, fineColonna, inizio, fine) {
   return { riga, colonna, fineRiga, fineColonna, inizio, fine };
 }
 module.exports = { ErroreDante, creaSpan };
+
+});
+__danteDefinisci("src/diagnostica.js", function (module, exports, require) {
+'use strict';
+// Diagnostica strutturata (0.7): ogni errore/avviso Dante ha una forma
+// stabile { file, riga, colonna, severita, messaggio, codice } usata da
+// CLI --json, linter e LSP. severita: "errore" | "avviso".
+// riga/colonna sono 1-based; null quando la posizione non è nota.
+const { ErroreDante } = require('./errori.js');
+
+function creaDiagnostica({ file = null, riga = null, colonna = null,
+  severita = 'errore', messaggio, codice = 'dante.errore' }) {
+  return { file, riga, colonna, severita, messaggio, codice };
+}
+
+function diagnosticaDaErrore(errore, filePredefinito) {
+  if (errore instanceof ErroreDante) {
+    return creaDiagnostica({
+      file: errore.nomeFile || filePredefinito || null,
+      riga: errore.riga, colonna: errore.colonna,
+      severita: 'errore', messaggio: errore.messaggio, codice: errore.codice,
+    });
+  }
+  return creaDiagnostica({
+    file: filePredefinito || null,
+    messaggio: String(errore && errore.message ? errore.message : errore),
+  });
+}
+
+// forma testuale umana: file:riga:colonna: avviso: messaggio [codice]
+function formattaDiagnostica(d) {
+  const dove = d.file && d.riga ? `${d.file}:${d.riga}:${d.colonna || 1}: `
+    : d.riga ? `Riga ${d.riga}, colonna ${d.colonna || 1}: ` : '';
+  const livello = d.severita === 'avviso' ? 'avviso: ' : '';
+  return `${dove}${livello}${d.messaggio} [${d.codice}]`;
+}
+
+module.exports = { creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica };
 
 });
 __danteDefinisci("src/lexer.js", function (module, exports, require) {
@@ -77,7 +117,7 @@ const PAROLE_CHIAVE = new Set([
   'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
 ]);
 
-function tokenizza(sorgente, nomeFile) {
+function tokenizza(sorgente, nomeFile, opzioni = {}) {
   // Blocchi con graffe { } come Rust/Go: l'indentazione è solo estetica.
   // Le istruzioni finiscono a fine riga, con ; oppure davanti a }.
   const token = [];
@@ -100,7 +140,15 @@ function tokenizza(sorgente, nomeFile) {
       continue;
     }
     if (c === ' ' || c === '\t' || c === '\r') { avanzaCarattere(); continue; }
-    if (c === '#') { while (i < sorgente.length && sorgente[i] !== '\n') avanzaCarattere(); continue; }
+    if (c === '#') {
+      while (i < sorgente.length && sorgente[i] !== '\n') avanzaCarattere();
+      // il formatter (0.7) chiede i commenti per conservarli
+      if (opzioni.commenti)
+        opzioni.commenti.push({
+          testo: sorgente.slice(i0, i).trimEnd(), riga: r0, colonna: c0,
+        });
+      continue;
+    }
     if (c === '"') {
       avanzaCarattere();
       let valore = '';
@@ -202,7 +250,8 @@ class Parser {
       istruzioni.push(this.istruzione());
       this.saltaSeparatori();
     }
-    this.aspetta('}', 'manca la graffa chiusa } per chiudere il blocco');
+    const chiusa = this.aspetta('}', 'manca la graffa chiusa } per chiudere il blocco');
+    istruzioni.fineRiga = chiusa.riga; // per il formatter (commenti finali)
     return istruzioni;
   }
   istruzione() {
@@ -303,8 +352,10 @@ class Parser {
           if (this.guarda().tipo === ',') this.avanza();
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } della struttura');
-        return this.nodo({ tipo: 'struttura', nome, campi }, t);
+        const chiusaS = this.aspetta('}', 'manca la graffa chiusa } della struttura');
+        const nodoS = this.nodo({ tipo: 'struttura', nome, campi }, t);
+        nodoS.fineRiga = chiusaS.riga;
+        return nodoS;
       }
       case 'ENUMERAZIONE': {
         this.avanza();
@@ -326,8 +377,10 @@ class Parser {
           if (this.guarda().tipo === ',') this.avanza();
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
-        return this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+        const chiusaE = this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
+        const nodoE = this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+        nodoE.fineRiga = chiusaE.riga;
+        return nodoE;
       }
       case 'SCEGLI': {
         this.avanza();
@@ -345,8 +398,10 @@ class Parser {
           }
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
-        return this.nodo({ tipo: 'scegli', valore, casi }, t);
+        const chiusaSc = this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
+        const nodoSc = this.nodo({ tipo: 'scegli', valore, casi }, t);
+        nodoSc.fineRiga = chiusaSc.riga;
+        return nodoSc;
       }
       case 'NOME': {
         // dichiarazione con tipo: nome: tipo = valore
@@ -599,11 +654,307 @@ class Parser {
   }
 }
 
-function analizzaSintassi(sorgente, nomeFile) {
-  return new Parser(tokenizza(sorgente, nomeFile)).programma();
+function analizzaSintassi(sorgente, nomeFile, opzioni = {}) {
+  return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
 }
 
 module.exports = { Parser, analizzaSintassi };
+
+});
+__danteDefinisci("src/progetto.js", function (module, exports, require) {
+'use strict';
+// Progetti e pacchetti (0.8): manifesto `dante.toml` (sottoinsieme TOML
+// documentato in SPECIFICA.md: sezioni [progetto]/[dipendenze], valori
+// testo e tabelle inline) e lockfile `dante.blocco` (JSON) che blocca le
+// dipendenze: per percorso locale con impronta SHA-256 dei sorgenti .dante,
+// per git con il commit esatto. Zero dipendenze; git si usa solo per
+// clonare/aggiornare dipendenze git in `dante installa`.
+const { ErroreDante } = require('./errori.js');
+
+function fsNode() { try { return require('fs'); } catch { return null; } }
+function pathNode() { try { return require('path'); } catch { return null; } }
+
+function erroreManifesto(messaggio, riga, nomeFile) {
+  return new ErroreDante(`dante.toml: ${messaggio}`,
+    riga ? { riga, colonna: 1 } : null, nomeFile || 'dante.toml', 'dante.manifesto');
+}
+
+// valore TOML del sottoinsieme: "testo" oppure { chiave = "testo", ... }
+function leggiValore(testo, riga, nomeFile) {
+  testo = testo.trim();
+  if (testo.startsWith('"')) {
+    try {
+      const valore = JSON.parse(testo);
+      if (typeof valore !== 'string') throw new Error('non testo');
+      return valore;
+    } catch {
+      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie)`, riga, nomeFile);
+    }
+  }
+  if (testo.startsWith('{') && testo.endsWith('}')) {
+    const tabella = {};
+    const dentro = testo.slice(1, -1).trim();
+    if (!dentro) return tabella;
+    // divide sulle virgole fuori dalle virgolette
+    const parti = [];
+    let corrente = '', inTesto = false;
+    for (const c of dentro) {
+      if (c === '"') inTesto = !inTesto;
+      if (c === ',' && !inTesto) { parti.push(corrente); corrente = ''; }
+      else corrente += c;
+    }
+    parti.push(corrente);
+    for (const parte of parti) {
+      const uguale = parte.indexOf('=');
+      if (uguale < 0)
+        throw erroreManifesto(`nella tabella inline serve chiave = "valore", non: ${parte.trim()}`, riga, nomeFile);
+      const chiave = parte.slice(0, uguale).trim();
+      tabella[chiave] = leggiValore(parte.slice(uguale + 1), riga, nomeFile);
+      if (typeof tabella[chiave] !== 'string')
+        throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
+    }
+    return tabella;
+  }
+  throw erroreManifesto(
+    `valore non supportato: ${testo} (Dante accetta testi tra virgolette e tabelle inline { ... })`,
+    riga, nomeFile);
+}
+
+function leggiManifesto(testo, nomeFile) {
+  const manifesto = { nome: null, versione: null, ingresso: 'principale.dante', dipendenze: [] };
+  let sezione = null;
+  const righe = testo.split('\n');
+  righe.forEach((rigaGrezza, indice) => {
+    const riga = indice + 1;
+    // commento # fuori dalle virgolette
+    let pulita = '', inTesto = false;
+    for (const c of rigaGrezza) {
+      if (c === '"') inTesto = !inTesto;
+      if (c === '#' && !inTesto) break;
+      pulita += c;
+    }
+    pulita = pulita.trim();
+    if (!pulita) return;
+    if (pulita.startsWith('[')) {
+      const m = /^\[([A-Za-z0-9_-]+)\]$/.exec(pulita);
+      if (!m) throw erroreManifesto(`sezione non valida: ${pulita}`, riga, nomeFile);
+      sezione = m[1];
+      if (!['progetto', 'dipendenze'].includes(sezione))
+        throw erroreManifesto(
+          `sezione sconosciuta "[${sezione}]": le sezioni sono [progetto] e [dipendenze]`, riga, nomeFile);
+      return;
+    }
+    const uguale = pulita.indexOf('=');
+    if (uguale < 0)
+      throw erroreManifesto(`riga non valida: ${pulita} (serve chiave = valore)`, riga, nomeFile);
+    const chiave = pulita.slice(0, uguale).trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(chiave))
+      throw erroreManifesto(`chiave non valida: "${chiave}"`, riga, nomeFile);
+    const valore = leggiValore(pulita.slice(uguale + 1), riga, nomeFile);
+    if (sezione === 'progetto' || sezione === null) {
+      if (!['nome', 'versione', 'ingresso'].includes(chiave))
+        throw erroreManifesto(
+          `chiave sconosciuta "${chiave}" in [progetto]: le chiavi sono nome, versione, ingresso`,
+          riga, nomeFile);
+      if (typeof valore !== 'string')
+        throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
+      manifesto[chiave] = valore;
+    } else {
+      // dipendenza: { percorso = "..." } oppure { git = "...", revisione = "..." }
+      if (typeof valore === 'string')
+        throw erroreManifesto(
+          `dipendenza "${chiave}": scrivi ${chiave} = { percorso = "../${chiave}" } oppure ${chiave} = { git = "URL", revisione = "commit" }`,
+          riga, nomeFile);
+      const chiavi = Object.keys(valore);
+      const sconosciute = chiavi.filter((k) => !['percorso', 'git', 'revisione'].includes(k));
+      if (sconosciute.length)
+        throw erroreManifesto(
+          `dipendenza "${chiave}": chiavi sconosciute ${sconosciute.join(', ')} (usa percorso, oppure git e revisione)`,
+          riga, nomeFile);
+      if (!!valore.percorso === !!valore.git)
+        throw erroreManifesto(
+          `dipendenza "${chiave}": serve esattamente uno tra percorso e git`, riga, nomeFile);
+      if (valore.percorso && valore.revisione)
+        throw erroreManifesto(
+          `dipendenza "${chiave}": revisione si usa solo con git (per percorso l'impronta va nel blocco)`,
+          riga, nomeFile);
+      if (manifesto.dipendenze.some((d) => d.nome === chiave))
+        throw erroreManifesto(`dipendenza "${chiave}" ripetuta`, riga, nomeFile);
+      manifesto.dipendenze.push({
+        nome: chiave, percorso: valore.percorso || null,
+        git: valore.git || null, revisione: valore.revisione || null,
+      });
+    }
+  });
+  if (!manifesto.nome)
+    throw erroreManifesto('manca nome in [progetto]: esempio nome = "mio-progetto"', null, nomeFile);
+  return manifesto;
+}
+
+// cerca dante.toml salendo da dirInizio; restituisce { dir, manifesto } o null
+function trovaManifesto(dirInizio) {
+  const fs = fsNode(), path = pathNode();
+  if (!fs || !path || !dirInizio) return null;
+  let dir = path.resolve(dirInizio);
+  for (;;) {
+    const file = path.join(dir, 'dante.toml');
+    if (fs.existsSync(file))
+      return { dir, manifesto: leggiManifesto(fs.readFileSync(file, 'utf8'), file) };
+    const genitore = path.dirname(dir);
+    if (genitore === dir) return null;
+    dir = genitore;
+  }
+}
+
+// impronta SHA-256 dei sorgenti .dante di una dipendenza locale (ricorsiva,
+// percorsi relativi ordinati): blocca il contenuto nel lockfile
+function improntaDipendenza(dir) {
+  const fs = fsNode(), path = pathNode();
+  const crypto = require('crypto');
+  const hash = crypto.createHash('sha256');
+  const visita = (corrente, prefisso) => {
+    const voci = fs.readdirSync(corrente, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const voce of voci) {
+      if (voce.name === '.git' || voce.name === '.dante') continue;
+      const relativo = prefisso ? `${prefisso}/${voce.name}` : voce.name;
+      if (voce.isDirectory()) visita(path.join(corrente, voce.name), relativo);
+      else if (voce.name.endsWith('.dante')) {
+        hash.update(relativo + '\n');
+        hash.update(fs.readFileSync(path.join(corrente, voce.name)));
+        hash.update('\n');
+      }
+    }
+  };
+  visita(dir, '');
+  return hash.digest('hex');
+}
+
+function git(dir, argomenti) {
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('git', argomenti, { cwd: dir, encoding: 'utf8' });
+  if (r.error)
+    throw new ErroreDante(
+      'git non trovato: serve per le dipendenze git (installa git o usa dipendenze con percorso)',
+      null, null, 'dante.dipendenze');
+  return r;
+}
+
+// Risolve le dipendenze del progetto in dirProgetto.
+// opzioni.installa: clona/aggiorna le dipendenze git in .dante/dipendenze/.
+// Senza installa non tocca la rete: percorso locale sempre, git solo se già
+// presente. Restituisce { manifesto, dipendenze: [{nome, tipo, dir, ...}],
+// blocco } dove blocco è il contenuto da scrivere in dante.blocco.
+function risolviDipendenze(dirProgetto, opzioni = {}) {
+  const fs = fsNode(), path = pathNode();
+  const fileManifesto = path.join(dirProgetto, 'dante.toml');
+  if (!fs.existsSync(fileManifesto))
+    throw new ErroreDante(
+      `nessun dante.toml in ${dirProgetto}: crea il progetto con "dante nuovo <nome>" o aggiungi il manifesto`,
+      null, null, 'dante.manifesto');
+  const manifesto = leggiManifesto(fs.readFileSync(fileManifesto, 'utf8'), fileManifesto);
+  const dipendenze = [];
+  for (const dep of manifesto.dipendenze) {
+    if (dep.percorso) {
+      const dir = path.resolve(dirProgetto, dep.percorso);
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory())
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": cartella non trovata: ${dir} (percorso "${dep.percorso}" in dante.toml)`,
+          null, null, 'dante.dipendenze');
+      dipendenze.push({
+        nome: dep.nome, tipo: 'percorso', dir, percorso: dep.percorso,
+        impronta: improntaDipendenza(dir),
+      });
+    } else {
+      const dir = path.join(dirProgetto, '.dante', 'dipendenze', dep.nome);
+      if (!fs.existsSync(path.join(dir, '.git'))) {
+        if (!opzioni.installa)
+          throw new ErroreDante(
+            `dipendenza git "${dep.nome}" non installata: esegui "dante installa" (la scarica in .dante/dipendenze/${dep.nome})`,
+            null, null, 'dante.dipendenze');
+        fs.mkdirSync(path.dirname(dir), { recursive: true });
+        const clone = git(dirProgetto, ['clone', '--quiet', dep.git, dir]);
+        if (clone.status !== 0)
+          throw new ErroreDante(
+            `dipendenza "${dep.nome}": git clone fallito da ${dep.git}: ${(clone.stderr || '').trim()}`,
+            null, null, 'dante.dipendenze');
+      }
+      if (dep.revisione) {
+        const attuale = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+        if (attuale !== dep.revisione && !attuale.startsWith(dep.revisione)) {
+          if (!opzioni.installa)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": è al commit ${attuale.slice(0, 12)} ma dante.toml chiede ${dep.revisione}: esegui "dante installa"`,
+              null, null, 'dante.dipendenze');
+          let checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+          if (checkout.status !== 0) {
+            git(dir, ['fetch', '--quiet', 'origin']);
+            checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+          }
+          if (checkout.status !== 0)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": revisione ${dep.revisione} non trovata in ${dep.git}`,
+              null, null, 'dante.dipendenze');
+        }
+      }
+      const revisione = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+      dipendenze.push({
+        nome: dep.nome, tipo: 'git', dir, git: dep.git, revisione,
+      });
+    }
+  }
+  const blocco = {
+    versione: 1,
+    progetto: manifesto.nome,
+    dipendenze: dipendenze.map((d) => d.tipo === 'percorso'
+      ? { nome: d.nome, tipo: 'percorso', percorso: d.percorso, impronta: d.impronta }
+      : { nome: d.nome, tipo: 'git', git: d.git, revisione: d.revisione }),
+  };
+  return { manifesto, dipendenze, blocco };
+}
+
+function scriviBlocco(dirProgetto, blocco) {
+  const fs = fsNode(), path = pathNode();
+  const file = path.join(dirProgetto, 'dante.blocco');
+  fs.writeFileSync(file, JSON.stringify(blocco, null, 2) + '\n');
+  return file;
+}
+
+// se dante.blocco esiste, le dipendenze risolte devono coincidere
+function verificaBlocco(dirProgetto, risoluzione) {
+  const fs = fsNode(), path = pathNode();
+  const file = path.join(dirProgetto, 'dante.blocco');
+  if (!fs.existsSync(file)) return false;
+  let blocco;
+  try { blocco = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch {
+    throw new ErroreDante(
+      'dante.blocco non è JSON valido: rigeneralo con "dante installa"',
+      null, null, 'dante.dipendenze');
+  }
+  const attese = new Map((blocco.dipendenze || []).map((d) => [d.nome, d]));
+  for (const dep of risoluzione.dipendenze) {
+    const attesa = attese.get(dep.nome);
+    if (!attesa)
+      throw new ErroreDante(
+        `dipendenza "${dep.nome}" non è in dante.blocco: esegui "dante installa" per bloccarla`,
+        null, null, 'dante.dipendenze');
+    if (dep.tipo === 'percorso' && attesa.impronta !== dep.impronta)
+      throw new ErroreDante(
+        `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
+        null, null, 'dante.dipendenze');
+    if (dep.tipo === 'git' && attesa.revisione !== dep.revisione)
+      throw new ErroreDante(
+        `dipendenza "${dep.nome}" al commit ${dep.revisione.slice(0, 12)} ma dante.blocco blocca ${String(attesa.revisione).slice(0, 12)}: esegui "dante installa"`,
+        null, null, 'dante.dipendenze');
+  }
+  return true;
+}
+
+module.exports = {
+  leggiManifesto, trovaManifesto, risolviDipendenze,
+  scriviBlocco, verificaBlocco, improntaDipendenza,
+};
 
 });
 __danteDefinisci("src/moduli.js", function (module, exports, require) {
@@ -619,6 +970,7 @@ __danteDefinisci("src/moduli.js", function (module, exports, require) {
 // prima di quello di chi lo importa, in ordine di import.
 const { ErroreDante } = require('./errori.js');
 const { analizzaSintassi } = require('./parser.js');
+const { trovaManifesto } = require('./progetto.js');
 
 function fsNode() {
   try { return require('fs'); } catch { return null; }
@@ -769,10 +1121,29 @@ function globaliModulo(istruzioni, nomi = new Set()) {
   return nomi;
 }
 
+// Cartelle candidate della libreria standard (0.8): importa "std/testo.dante"
+// si risolve in <libreria>/testo.dante. Ordine: DANTE_LIBRERIA, libreria/
+// accanto al bundle dante.js, libreria/ alla radice del repo (src/).
+function radiciLibreria(opzioni) {
+  const path = pathNode();
+  if (!path) return [];
+  const radici = [];
+  if (opzioni.libreriaStd) radici.push(opzioni.libreriaStd);
+  if (typeof process !== 'undefined' && process.env && process.env.DANTE_LIBRERIA)
+    radici.push(process.env.DANTE_LIBRERIA);
+  if (typeof __dirname !== 'undefined') {
+    radici.push(path.join(__dirname, 'libreria'));
+    radici.push(path.join(__dirname, '..', 'libreria'));
+  }
+  return radici;
+}
+
 // Carica sorgente + moduli importati e restituisce le istruzioni unite
 // (moduli prima, in ordine di dipendenza). opzioni.leggiFile(percorso)
 // può sostituire la lettura da disco (test); senza file system (playground)
-// importa dà un errore italiano chiaro.
+// importa dà un errore italiano chiaro. Percorsi speciali (0.8):
+// "std/<modulo>.dante" dalla libreria standard e
+// "<nome-dipendenza>/<modulo>.dante" da dante.toml (vedi src/progetto.js).
 function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const istruzioni = analizzaSintassi(sorgente, nomeFile);
   if (!istruzioni.some((i) => i.tipo === 'importa')) return istruzioni;
@@ -786,14 +1157,58 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const caricati = new Set();
   const pubblici = new Map(); // nome -> file che lo esporta
   const prefissiUsati = new Set();
+  const manifesti = new Map(); // dir -> trovaManifesto (cache)
+  // risolve il percorso scritto in importa in un percorso assoluto
+  function risolviImport(istr, fileCorrente) {
+    const scritto = istr.percorso;
+    if (scritto.startsWith('std/')) {
+      const resto = scritto.slice(4);
+      for (const radice of radiciLibreria(opzioni)) {
+        const candidato = path.resolve(radice, resto);
+        if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
+        if (fs && fs.existsSync(candidato)) return candidato;
+        if (!fs) return candidato;
+      }
+      throw new ErroreDante(
+        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni).join(', ') || 'nessuna cartella libreria'})`,
+        istr.span);
+    }
+    if (!fileCorrente)
+      throw new ErroreDante(
+        '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
+        istr.span);
+    // dipendenza di progetto: "nome-dipendenza/modulo.dante" da dante.toml
+    const primoSegmento = scritto.split('/')[0];
+    if (scritto.includes('/') && !scritto.startsWith('.')) {
+      const dirCorrente = path.dirname(fileCorrente);
+      if (!manifesti.has(dirCorrente)) manifesti.set(dirCorrente, trovaManifesto(dirCorrente));
+      const trovato = manifesti.get(dirCorrente);
+      const dep = trovato && trovato.manifesto.dipendenze.find((d) => d.nome === primoSegmento);
+      if (dep) {
+        const dirDep = dep.percorso
+          ? path.resolve(trovato.dir, dep.percorso)
+          : path.join(trovato.dir, '.dante', 'dipendenze', dep.nome);
+        const candidato = path.resolve(dirDep, scritto.slice(primoSegmento.length + 1));
+        if (!candidato.startsWith(dirDep + path.sep))
+          throw new ErroreDante(
+            `import fuori dalla dipendenza "${dep.nome}": "${scritto}"`, istr.span);
+        if (!dep.percorso && fs && !fs.existsSync(dirDep))
+          throw new ErroreDante(
+            `dipendenza git "${dep.nome}" non installata: esegui "dante installa" nella cartella del progetto`,
+            istr.span);
+        return candidato;
+      }
+    }
+    return path.resolve(path.dirname(fileCorrente), scritto);
+  }
   function carica(istrs, fileCorrente, catena) {
     for (const istr of istrs) {
       if (istr.tipo !== 'importa') continue;
-      if (!fileCorrente || !path)
+      if (!path)
         throw new ErroreDante(
           '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
           istr.span);
-      const percorso = path.resolve(path.dirname(fileCorrente), istr.percorso);
+      const percorso = risolviImport(istr, fileCorrente);
       let canonico = percorso;
       try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
       if (catena.includes(canonico))
@@ -896,11 +1311,56 @@ const NOMI_RISERVATI = new Set([
   'booleano', 'lista',
   // 0.6
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi', 'dizionario', 'esito',
+  // 0.7/0.8 (verifica + primitive interne con prefisso _)
+  'verifica',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi',
+  // 0.7: verifica per i test (dante testa)
+  'verifica',
+  // 0.8: primitive interne della libreria standard (libreria/*.dante le
+  // avvolge con nomi italiani pubblici; il prefisso _ = non stabili)
+  '_leggi_file', '_scrivi_file', '_aggiungi_a_file', '_esiste',
+  '_elenca_cartella', '_crea_cartella', '_rimuovi_file',
+  '_maiuscolo', '_minuscolo', '_taglia_spazi', '_dividi', '_unisci',
+  '_contiene_testo', '_inizia_con', '_finisce_con', '_sostituisci',
+  '_radice', '_assoluto', '_pavimento', '_soffitto', '_seno', '_coseno',
+  '_potenza', '_minimo', '_massimo', '_ora', '_aspetta',
+  '_inverti', '_ordina', '_primo', '_ultimo',
 ];
+// firme fisse delle primitive 0.7/0.8 (le generiche _inverti/_ordina/
+// _primo/_ultimo sono trattate a parte in tipoChiamata)
+const PRIMITIVE = {
+  verifica: { argomenti: ['booleano', 'testo'], restituisce: 'niente' },
+  _leggi_file: { argomenti: ['testo'], restituisce: 'esito[testo]' },
+  _scrivi_file: { argomenti: ['testo', 'testo'], restituisce: 'esito[booleano]' },
+  _aggiungi_a_file: { argomenti: ['testo', 'testo'], restituisce: 'esito[booleano]' },
+  _esiste: { argomenti: ['testo'], restituisce: 'booleano' },
+  _elenca_cartella: { argomenti: ['testo'], restituisce: 'esito[lista[testo]]' },
+  _crea_cartella: { argomenti: ['testo'], restituisce: 'esito[booleano]' },
+  _rimuovi_file: { argomenti: ['testo'], restituisce: 'esito[booleano]' },
+  _maiuscolo: { argomenti: ['testo'], restituisce: 'testo' },
+  _minuscolo: { argomenti: ['testo'], restituisce: 'testo' },
+  _taglia_spazi: { argomenti: ['testo'], restituisce: 'testo' },
+  _dividi: { argomenti: ['testo', 'testo'], restituisce: 'lista[testo]' },
+  _unisci: { argomenti: ['lista[testo]', 'testo'], restituisce: 'testo' },
+  _contiene_testo: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _inizia_con: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _finisce_con: { argomenti: ['testo', 'testo'], restituisce: 'booleano' },
+  _sostituisci: { argomenti: ['testo', 'testo', 'testo'], restituisce: 'testo' },
+  _radice: { argomenti: ['numero'], restituisce: 'numero' },
+  _assoluto: { argomenti: ['numero'], restituisce: 'numero' },
+  _pavimento: { argomenti: ['numero'], restituisce: 'numero' },
+  _soffitto: { argomenti: ['numero'], restituisce: 'numero' },
+  _seno: { argomenti: ['numero'], restituisce: 'numero' },
+  _coseno: { argomenti: ['numero'], restituisce: 'numero' },
+  _potenza: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _minimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _massimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
+  _ora: { argomenti: [], restituisce: 'numero' },
+  _aspetta: { argomenti: ['numero'], restituisce: 'niente' },
+};
 const eForse = (t) => typeof t === 'string' && t.startsWith('forse ');
 const dentroForse = (t) => t.slice(6);
 const eLista = (t) => typeof t === 'string' && t.startsWith('lista[');
@@ -1106,7 +1566,7 @@ class ControlloreTipi {
     return false;
   }
   controllaNomeDichiarabile(nome, nodo, cosa) {
-    if (NOMI_RISERVATI.has(nome))
+    if (NOMI_RISERVATI.has(nome) || INCORPORATE.includes(nome))
       this.errore(`"${nome}" è un nome riservato di Dante (funzione incorporata o tipo): scegli un altro nome per ${cosa}`, nodo);
   }
   controllaNomeVariabile(nome, nodo, contesto) {
@@ -1706,6 +2166,25 @@ class ControlloreTipi {
         this.errore(`la funzione "${nome}" vuole ${n} argomenti, ne hai dati ${tipiArg.length}`, expr);
     };
     if (INCORPORATE.includes(nome)) {
+      if (PRIMITIVE[nome]) {
+        const firmaP = PRIMITIVE[nome];
+        arity(firmaP.argomenti.length);
+        tipiArg.forEach((t, i) => {
+          if (!compatibile(firmaP.argomenti[i], t))
+            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${t}`, expr);
+        });
+        return firmaP.restituisce;
+      }
+      if (nome === '_inverti' || nome === '_ordina' || nome === '_primo' || nome === '_ultimo') {
+        arity(1);
+        if (!eLista(tipiArg[0]))
+          this.errore(`"${nome.slice(1)}" vuole una lista, non ${tipiArg[0]}`, expr);
+        if (nome === '_ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipiArg[0])))
+          this.errore(`"ordina" ordina liste di numeri o di testi, non ${tipiArg[0]}`, expr);
+        if (nome === '_primo' || nome === '_ultimo')
+          return `forse ${dentroLista(tipiArg[0])}`;
+        return tipiArg[0];
+      }
       switch (nome) {
         case 'lunghezza':
           arity(1);
@@ -1805,7 +2284,7 @@ function controllaTipi(sorgente, nomeFile, opzioni = {}) {
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
   eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
-  eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI,
+  eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI, PRIMITIVE,
 };
 
 });
@@ -1948,6 +2427,109 @@ class Ambiente {
   }
 }
 
+// Primitive interne della libreria standard (0.8): i moduli in libreria/
+// le avvolgono con nomi pubblici italiani. Stessa semantica del runtime C
+// (src/backend-c.js); gli errori di file sono valori esito, mai eccezioni.
+// Nel browser (playground) il file system non c'è: le funzioni su file
+// restituiscono esito di errore, le altre funzionano.
+function fsNode() {
+  try { return require('fs'); } catch { return null; }
+}
+function primitiveLibreria() {
+  const fs = fsNode();
+  const successo = (valore) => ({ __dante: 'esito', riuscito: true, valore });
+  const errore = (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio });
+  // maiuscolo/minuscolo: ASCII + latino-1, come il runtime C (SPECIFICA)
+  const cambiaCaso = (testo, maiuscolo) => [...testo].map((c) => {
+    const cp = c.codePointAt(0);
+    if (maiuscolo) {
+      if (cp >= 0x61 && cp <= 0x7a) return String.fromCodePoint(cp - 32);
+      if ((cp >= 0xe0 && cp <= 0xf6) || (cp >= 0xf8 && cp <= 0xfe))
+        return String.fromCodePoint(cp - 32);
+      if (cp === 0xff) return 'Ÿ';
+      return c;
+    }
+    if (cp >= 0x41 && cp <= 0x5a) return String.fromCodePoint(cp + 32);
+    if ((cp >= 0xc0 && cp <= 0xd6) || (cp >= 0xd8 && cp <= 0xde))
+      return String.fromCodePoint(cp + 32);
+    if (cp === 0x178) return 'ÿ';
+    return c;
+  }).join('');
+  return {
+    _leggi_file: (percorso) => {
+      if (!fs) return errore(`non riesco a leggere il file "${percorso}"`);
+      try { return successo(fs.readFileSync(percorso, 'utf8')); }
+      catch { return errore(`non riesco a leggere il file "${percorso}"`); }
+    },
+    _scrivi_file: (percorso, contenuto) => {
+      if (!fs) return errore(`non riesco a scrivere il file "${percorso}"`);
+      try { fs.writeFileSync(percorso, contenuto, 'utf8'); return successo(true); }
+      catch { return errore(`non riesco a scrivere il file "${percorso}"`); }
+    },
+    _aggiungi_a_file: (percorso, contenuto) => {
+      if (!fs) return errore(`non riesco ad aggiungere al file "${percorso}"`);
+      try { fs.appendFileSync(percorso, contenuto, 'utf8'); return successo(true); }
+      catch { return errore(`non riesco ad aggiungere al file "${percorso}"`); }
+    },
+    _esiste: (percorso) => !!fs && fs.existsSync(percorso),
+    _elenca_cartella: (percorso) => {
+      if (!fs) return errore(`non riesco a elencare la cartella "${percorso}"`);
+      try {
+        return successo(fs.readdirSync(percorso).sort(confrontaTesti));
+      } catch { return errore(`non riesco a elencare la cartella "${percorso}"`); }
+    },
+    _crea_cartella: (percorso) => {
+      if (!fs) return errore(`non riesco a creare la cartella "${percorso}"`);
+      try {
+        if (fs.existsSync(percorso) && fs.statSync(percorso).isDirectory())
+          return successo(true);
+        fs.mkdirSync(percorso);
+        return successo(true);
+      } catch { return errore(`non riesco a creare la cartella "${percorso}"`); }
+    },
+    _rimuovi_file: (percorso) => {
+      if (!fs) return errore(`non riesco a rimuovere il file "${percorso}"`);
+      try { fs.unlinkSync(percorso); return successo(true); }
+      catch { return errore(`non riesco a rimuovere il file "${percorso}"`); }
+    },
+    _maiuscolo: (testo) => cambiaCaso(testo, true),
+    _minuscolo: (testo) => cambiaCaso(testo, false),
+    _taglia_spazi: (testo) => testo.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''),
+    _dividi: (testo, separatore, nodo) => {
+      if (separatore === '')
+        throw new ErroreDante('dividi() vuole un separatore non vuoto', nodo && nodo.span);
+      return testo.split(separatore);
+    },
+    _unisci: (lista, separatore) => lista.join(separatore),
+    _contiene_testo: (testo, pezzo) => testo.includes(pezzo),
+    _inizia_con: (testo, prefisso) => testo.startsWith(prefisso),
+    _finisce_con: (testo, suffisso) => testo.endsWith(suffisso),
+    _sostituisci: (testo, vecchio, nuovo) =>
+      vecchio === '' ? testo : testo.split(vecchio).join(nuovo),
+    _radice: (x) => Math.sqrt(x),
+    _assoluto: (x) => Math.abs(x),
+    _pavimento: (x) => Math.floor(x),
+    _soffitto: (x) => Math.ceil(x),
+    _seno: (x) => Math.sin(x),
+    _coseno: (x) => Math.cos(x),
+    _potenza: (base, esponente) => Math.pow(base, esponente),
+    _minimo: (a, b) => Math.min(a, b),
+    _massimo: (a, b) => Math.max(a, b),
+    _ora: () => Math.floor(Date.now() / 1000),
+    _aspetta: (secondi) => {
+      const fine = Date.now() + Math.max(0, secondi) * 1000;
+      while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
+      return null;
+    },
+    _inverti: (lista) => [...lista].reverse(),
+    _ordina: (lista) => [...lista].sort((a, b) =>
+      typeof a === 'string' ? confrontaTesti(a, b)
+        : (Number.isNaN(a) ? 1 : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
+    _primo: (lista) => (lista.length ? lista[0] : null),
+    _ultimo: (lista) => (lista.length ? lista[lista.length - 1] : null),
+  };
+}
+
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
@@ -1958,6 +2540,7 @@ class Interprete {
     this.passi = 0;
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
+    this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
     this.funzioni = new Map();
     this.definizioni = opzioni.definizioni || null;
     this.installaIncorporate();
@@ -1988,6 +2571,13 @@ class Interprete {
       },
       arrotonda: (x) => Math.round(x),
       oppure: (x, alternativa) => (x === null ? alternativa : x),
+      // 0.7: verifica(condizione, messaggio) per `dante testa`
+      verifica: (condizione, messaggio, nodo) => {
+        if (condizione !== true)
+          throw new ErroreDante(`verifica fallita: ${messaggio}`, nodo && nodo.span, null, 'dante.verifica');
+        return null;
+      },
+      ...primitiveLibreria(),
     };
     this.incorporate = inc;
   }
@@ -2008,6 +2598,11 @@ class Interprete {
   }
   eseguiIstruzione(istr, ambiente) {
     this.passo(istr);
+    if (this.traccia && !['funzione', 'struttura', 'enumerazione', 'importa'].includes(istr.tipo))
+      this.traccia({
+        tipo: istr.tipo, riga: istr.riga, colonna: istr.colonna,
+        file: (istr.span && istr.span.nomeFile) || null,
+      });
     switch (istr.tipo) {
       case 'scrivi':
         this.scrivi(istr.argomenti.map((a) => inTesto(this.valuta(a, ambiente))).join(' '));
@@ -2198,6 +2793,11 @@ class Interprete {
     if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
     const fn = this.funzioni.get(expr.nome);
     if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
+    if (this.traccia)
+      this.traccia({
+        tipo: 'chiamata', nome: expr.nome, riga: expr.riga, colonna: expr.colonna,
+        file: (expr.span && expr.span.nomeFile) || null,
+      });
     if (++this.profondita > LIMITE_PROFONDITA) {
       this.profondita--;
       throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
@@ -2242,6 +2842,7 @@ function eseguiDante(sorgente, opzioni = {}) {
   const interprete = new Interprete({
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),
+    traccia: opzioni.traccia || null,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;
@@ -2264,7 +2865,7 @@ __danteDefinisci("src/ir.js", function (module, exports, require) {
 const { ErroreDante } = require('./errori.js');
 const {
   controllaTipi, eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
-  eDizionario, partiDizionario, compatibile, INCORPORATE,
+  eDizionario, partiDizionario, compatibile, INCORPORATE, PRIMITIVE,
 } = require('./tipi.js');
 const { raccogliSlot } = require('./interprete.js');
 
@@ -2882,7 +3483,9 @@ class GeneratoreFunzione {
       const op = { lunghezza: 'lunghezza', aggiungi: 'aggiungi', numero: 'converti_numero',
         testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure',
         successo: 'esito_successo', errore: 'esito_errore', chiavi: 'chiavi',
-        contiene: 'contiene', rimuovi: 'rimuovi' }[nome];
+        contiene: 'contiene', rimuovi: 'rimuovi' }[nome]
+        || (nome === '_dividi' ? 'dividi_testo' : nome.replace(/^_/, ''));
+        // 0.7/0.8: verifica e primitive std (dividi aritmetica già esiste)
       let args = argomenti;
       if (nome === 'aggiungi') {
         const lista = argomenti[0].tipo === 'lista[sconosciuto]'
@@ -3364,11 +3967,35 @@ function verificaIstruzione(istr, ctx) {
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
       break;
     }
+    case 'inverti': case 'ordina':
+      arity(1); risultato();
+      if (!eLista(tipi[0]) || istr.tipo !== tipi[0])
+        errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      if (istr.op === 'ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipi[0])))
+        errore(`ordina su ${tipi[0]}`, istr.span);
+      break;
+    case 'primo': case 'ultimo':
+      arity(1); risultato();
+      if (!eLista(tipi[0]) || istr.tipo !== `forse ${dentroLista(tipi[0])}`)
+        errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    default: {
+      // 0.7/0.8: verifica e primitive della libreria standard, firme in tipi.js
+      const firmaP = PRIMITIVE[istr.op] || PRIMITIVE['_' + istr.op] ||
+        (istr.op === 'dividi_testo' ? PRIMITIVE._dividi : null);
+      if (!firmaP) errore(`operazione IR sconosciuta "${istr.op}"`, istr.span);
+      arity(firmaP.argomenti.length);
+      risultato(firmaP.restituisce);
+      firmaP.argomenti.forEach((atteso, i) => {
+        if (!compatibile(atteso, tipi[i]))
+          errore(`${istr.op}: argomento ${i + 1} ${tipi[i]} invece di ${atteso}`, istr.span);
+      });
+      break;
+    }
     case 'stampa':
       if (istr.risultato) errore('stampa non deve avere risultato', istr.span);
       if (!tipi.length) errore('stampa senza valori', istr.span);
       break;
-    default: errore(`operazione IR sconosciuta "${istr.op}"`, istr.span);
   }
 }
 
@@ -3438,7 +4065,12 @@ __danteDefinisci("src/backend-c.js", function (module, exports, require) {
 const { generaIR, verificaIR } = require('./ir.js');
 
 const RUNTIME_C = String.raw`
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -4175,6 +4807,340 @@ DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
     r[lunghezza] = '\0';
     return dante_testo_prendi(r);
 }
+/* --- libreria standard (0.8): primitive _nome, avvolte dai moduli in libreria/.
+   Stessa semantica dell'interprete; gli errori di file sono esito. --- */
+DANTE_RUNTIME DanteValore dante_testo_da(const char* s, size_t lunghezza) {
+    char* buffer = (char*)dante_alloc(lunghezza + 1);
+    memcpy(buffer, s, lunghezza); buffer[lunghezza] = '\0';
+    return dante_testo_prendi(buffer);
+}
+DANTE_RUNTIME DanteValore dante_esito_errore_file(const char* prima, const char* percorso) {
+    size_t n = strlen(prima) + strlen(percorso) + 2;
+    char* buffer = (char*)dante_alloc(n);
+    snprintf(buffer, n, "%s%s\"", prima, percorso);
+    DanteValore messaggio = dante_testo_prendi(buffer);
+    DanteValore r = dante_esito_errore(messaggio);
+    dante_rilascia(messaggio);
+    return r;
+}
+DANTE_RUNTIME DanteValore dante_esito_vero(void) {
+    return dante_esito_successo(dante_booleano(1));
+}
+DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
+    const char* p = percorso.v.oggetto->v.testo;
+    FILE* f = fopen(p, "rb");
+    if (!f) return dante_esito_errore_file("non riesco a leggere il file \"", p);
+    size_t capacita = 4096, lunghezza = 0;
+    char* buffer = (char*)dante_alloc(capacita);
+    for (;;) {
+        if (lunghezza + 2048 >= capacita) {
+            capacita *= 2;
+            buffer = (char*)dante_rialloca(buffer, capacita);
+        }
+        size_t letti = fread(buffer + lunghezza, 1, 2048, f);
+        lunghezza += letti;
+        if (letti < 2048) break;
+    }
+    int errore_lettura = ferror(f);
+    fclose(f);
+    if (errore_lettura) {
+        dante_libera(buffer);
+        return dante_esito_errore_file("non riesco a leggere il file \"", p);
+    }
+    buffer[lunghezza] = '\0';
+    DanteValore testo = dante_testo_prendi(buffer);
+    DanteValore r = dante_esito_successo(testo);
+    dante_rilascia(testo);
+    return r;
+}
+DANTE_RUNTIME DanteValore dante_scrivi_file_modo(DanteValore percorso,
+                                                  DanteValore contenuto,
+                                                  const char* modo,
+                                                  const char* prima) {
+    const char* p = percorso.v.oggetto->v.testo;
+    const char* c = contenuto.v.oggetto->v.testo;
+    FILE* f = fopen(p, modo);
+    if (!f) return dante_esito_errore_file(prima, p);
+    size_t n = strlen(c);
+    int ok = fwrite(c, 1, n, f) == n;
+    if (fclose(f) != 0) ok = 0;
+    return ok ? dante_esito_vero() : dante_esito_errore_file(prima, p);
+}
+DANTE_RUNTIME DanteValore dante_scrivi_file(DanteValore percorso, DanteValore contenuto) {
+    return dante_scrivi_file_modo(percorso, contenuto, "wb",
+                                  "non riesco a scrivere il file \"");
+}
+DANTE_RUNTIME DanteValore dante_aggiungi_a_file(DanteValore percorso, DanteValore contenuto) {
+    return dante_scrivi_file_modo(percorso, contenuto, "ab",
+                                  "non riesco ad aggiungere al file \"");
+}
+DANTE_RUNTIME DanteValore dante_esiste(DanteValore percorso) {
+    struct stat st;
+    return dante_booleano(stat(percorso.v.oggetto->v.testo, &st) == 0);
+}
+DANTE_RUNTIME int dante_confronta_nomi(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
+    const char* p = percorso.v.oggetto->v.testo;
+#ifdef _WIN32
+    return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+#else
+    DIR* d = opendir(p);
+    if (!d) return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    char** nomi = NULL; size_t quanti = 0, capacita = 0;
+    struct dirent* voce;
+    while ((voce = readdir(d)) != NULL) {
+        if (strcmp(voce->d_name, ".") == 0 || strcmp(voce->d_name, "..") == 0) continue;
+        if (quanti == capacita) {
+            capacita = capacita ? capacita * 2 : 16;
+            nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
+        }
+        nomi[quanti] = (char*)dante_alloc(strlen(voce->d_name) + 1);
+        strcpy(nomi[quanti], voce->d_name);
+        quanti++;
+    }
+    closedir(d);
+    if (quanti > 1) qsort(nomi, quanti, sizeof(char*), dante_confronta_nomi);
+    DanteValore lista = dante_lista_vuota();
+    for (size_t i = 0; i < quanti; i++) {
+        DanteValore nome = dante_testo_prendi(nomi[i]);
+        dante_lista_aggiungi_interno(lista.v.oggetto, nome);
+        dante_rilascia(nome);
+    }
+    dante_libera(nomi);
+    DanteValore r = dante_esito_successo(lista);
+    dante_rilascia(lista);
+    return r;
+#endif
+}
+DANTE_RUNTIME DanteValore dante_crea_cartella(DanteValore percorso) {
+    const char* p = percorso.v.oggetto->v.testo;
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
+#ifdef _WIN32
+    return dante_esito_errore_file("non riesco a creare la cartella \"", p);
+#else
+    if (mkdir(p, 0777) == 0) return dante_esito_vero();
+    return dante_esito_errore_file("non riesco a creare la cartella \"", p);
+#endif
+}
+DANTE_RUNTIME DanteValore dante_rimuovi_file(DanteValore percorso) {
+    const char* p = percorso.v.oggetto->v.testo;
+    if (remove(p) == 0) return dante_esito_vero();
+    return dante_esito_errore_file("non riesco a rimuovere il file \"", p);
+}
+DANTE_RUNTIME DanteValore dante_cambia_caso(DanteValore testo, int maiuscolo) {
+    const char* s = testo.v.oggetto->v.testo;
+    size_t capacita = strlen(s) + 8, lunghezza = 0;
+    char* r = (char*)dante_alloc(capacita);
+    const char* p = s;
+    while (*p) {
+        const char* inizio = p;
+        unsigned long cp = dante_prossimo_carattere(&p);
+        unsigned long nuovo = cp;
+        if (maiuscolo) {
+            if (cp >= 0x61 && cp <= 0x7a) nuovo = cp - 32;
+            else if ((cp >= 0xe0 && cp <= 0xf6) || (cp >= 0xf8 && cp <= 0xfe)) nuovo = cp - 32;
+            else if (cp == 0xff) nuovo = 0x178;
+        } else {
+            if (cp >= 0x41 && cp <= 0x5a) nuovo = cp + 32;
+            else if ((cp >= 0xc0 && cp <= 0xd6) || (cp >= 0xd8 && cp <= 0xde)) nuovo = cp + 32;
+            else if (cp == 0x178) nuovo = 0xff;
+        }
+        char codifica[4]; size_t n;
+        if (nuovo == cp) {
+            n = (size_t)(p - inizio);
+            memcpy(codifica, inizio, n);
+        } else if (nuovo < 0x80) {
+            codifica[0] = (char)nuovo; n = 1;
+        } else if (nuovo < 0x800) {
+            codifica[0] = (char)(0xc0 | (nuovo >> 6));
+            codifica[1] = (char)(0x80 | (nuovo & 0x3f)); n = 2;
+        } else {
+            codifica[0] = (char)(0xe0 | (nuovo >> 12));
+            codifica[1] = (char)(0x80 | ((nuovo >> 6) & 0x3f));
+            codifica[2] = (char)(0x80 | (nuovo & 0x3f)); n = 3;
+        }
+        if (lunghezza + n + 1 > capacita) {
+            capacita = (lunghezza + n + 1) * 2;
+            r = (char*)dante_rialloca(r, capacita);
+        }
+        memcpy(r + lunghezza, codifica, n);
+        lunghezza += n;
+    }
+    r[lunghezza] = '\0';
+    return dante_testo_prendi(r);
+}
+DANTE_RUNTIME DanteValore dante_maiuscolo(DanteValore testo) {
+    return dante_cambia_caso(testo, 1);
+}
+DANTE_RUNTIME DanteValore dante_minuscolo(DanteValore testo) {
+    return dante_cambia_caso(testo, 0);
+}
+DANTE_RUNTIME DanteValore dante_taglia_spazi(DanteValore testo) {
+    const char* s = testo.v.oggetto->v.testo;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) n--;
+    return dante_testo_da(s, n);
+}
+DANTE_RUNTIME DanteValore dante_dividi_testo(DanteValore testo, DanteValore separatore,
+                                              int riga, int colonna) {
+    const char* s = testo.v.oggetto->v.testo;
+    const char* sep = separatore.v.oggetto->v.testo;
+    if (!sep[0]) dante_errore(riga, colonna, "dividi() vuole un separatore non vuoto");
+    DanteValore lista = dante_lista_vuota();
+    size_t nsep = strlen(sep);
+    const char* inizio = s;
+    for (;;) {
+        const char* trovato = strstr(inizio, sep);
+        DanteValore pezzo = dante_testo_da(inizio,
+            trovato ? (size_t)(trovato - inizio) : strlen(inizio));
+        dante_lista_aggiungi_interno(lista.v.oggetto, pezzo);
+        dante_rilascia(pezzo);
+        if (!trovato) break;
+        inizio = trovato + nsep;
+    }
+    return lista;
+}
+DANTE_RUNTIME DanteValore dante_unisci(DanteValore lista, DanteValore separatore) {
+    DanteOggetto* o = lista.v.oggetto;
+    const char* sep = separatore.v.oggetto->v.testo;
+    size_t totale = 1;
+    for (size_t i = 0; i < o->v.lista.lunghezza; i++)
+        totale += strlen(o->v.lista.elementi[i].v.oggetto->v.testo) + strlen(sep);
+    char* r = (char*)dante_alloc(totale);
+    r[0] = '\0';
+    for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
+        if (i) strcat(r, sep);
+        strcat(r, o->v.lista.elementi[i].v.oggetto->v.testo);
+    }
+    return dante_testo_prendi(r);
+}
+DANTE_RUNTIME DanteValore dante_contiene_testo(DanteValore testo, DanteValore pezzo) {
+    return dante_booleano(strstr(testo.v.oggetto->v.testo,
+                                 pezzo.v.oggetto->v.testo) != NULL);
+}
+DANTE_RUNTIME DanteValore dante_inizia_con(DanteValore testo, DanteValore prefisso) {
+    const char* s = testo.v.oggetto->v.testo;
+    const char* p = prefisso.v.oggetto->v.testo;
+    return dante_booleano(strncmp(s, p, strlen(p)) == 0);
+}
+DANTE_RUNTIME DanteValore dante_finisce_con(DanteValore testo, DanteValore suffisso) {
+    const char* s = testo.v.oggetto->v.testo;
+    const char* p = suffisso.v.oggetto->v.testo;
+    size_t ns = strlen(s), np = strlen(p);
+    return dante_booleano(ns >= np && strcmp(s + ns - np, p) == 0);
+}
+DANTE_RUNTIME DanteValore dante_sostituisci(DanteValore testo, DanteValore vecchio,
+                                             DanteValore nuovo) {
+    const char* s = testo.v.oggetto->v.testo;
+    const char* v = vecchio.v.oggetto->v.testo;
+    const char* n = nuovo.v.oggetto->v.testo;
+    if (!v[0]) return dante_ritieni(testo);
+    size_t capacita = strlen(s) + 16, lunghezza = 0, nv = strlen(v), nn = strlen(n);
+    char* r = (char*)dante_alloc(capacita);
+    const char* p = s;
+    for (;;) {
+        const char* trovato = strstr(p, v);
+        size_t pezzo = trovato ? (size_t)(trovato - p) : strlen(p);
+        size_t serve = lunghezza + pezzo + (trovato ? nn : 0) + 1;
+        if (serve > capacita) {
+            capacita = serve * 2;
+            r = (char*)dante_rialloca(r, capacita);
+        }
+        memcpy(r + lunghezza, p, pezzo); lunghezza += pezzo;
+        if (!trovato) break;
+        memcpy(r + lunghezza, n, nn); lunghezza += nn;
+        p = trovato + nv;
+    }
+    r[lunghezza] = '\0';
+    return dante_testo_prendi(r);
+}
+DANTE_RUNTIME DanteValore dante_radice(DanteValore x) { return dante_numero(sqrt(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_assoluto(DanteValore x) { return dante_numero(fabs(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_pavimento(DanteValore x) { return dante_numero(floor(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_soffitto(DanteValore x) { return dante_numero(ceil(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_seno(DanteValore x) { return dante_numero(sin(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_coseno(DanteValore x) { return dante_numero(cos(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_potenza(DanteValore a, DanteValore b) {
+    return dante_numero(pow(a.v.numero, b.v.numero));
+}
+DANTE_RUNTIME DanteValore dante_minimo(DanteValore a, DanteValore b) {
+    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
+    return dante_numero(a.v.numero < b.v.numero ? a.v.numero : b.v.numero);
+}
+DANTE_RUNTIME DanteValore dante_massimo(DanteValore a, DanteValore b) {
+    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
+    return dante_numero(a.v.numero > b.v.numero ? a.v.numero : b.v.numero);
+}
+DANTE_RUNTIME DanteValore dante_ora(void) { return dante_numero((double)time(NULL)); }
+DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi) {
+    double s = secondi.v.numero;
+    if (s > 0 && !isnan(s)) {
+#ifdef _WIN32
+        clock_t fine = clock() + (clock_t)(s * CLOCKS_PER_SEC);
+        while (clock() < fine) { }
+#else
+        struct timespec attesa;
+        attesa.tv_sec = (time_t)s;
+        attesa.tv_nsec = (long)((s - (double)attesa.tv_sec) * 1000000000.0);
+        nanosleep(&attesa, NULL);
+#endif
+    }
+    return dante_niente();
+}
+DANTE_RUNTIME DanteValore dante_inverti(DanteValore lista) {
+    DanteOggetto* o = lista.v.oggetto;
+    DanteValore r = dante_lista_vuota();
+    for (size_t i = o->v.lista.lunghezza; i > 0; i--)
+        dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i - 1]);
+    return r;
+}
+DANTE_RUNTIME int dante_confronta_elementi(DanteValore a, DanteValore b) {
+    if (a.tipo == DANTE_TESTO)
+        return dante_confronta_testi(a.v.oggetto->v.testo, b.v.oggetto->v.testo);
+    if (isnan(a.v.numero)) return 1;
+    if (isnan(b.v.numero)) return -1;
+    return a.v.numero < b.v.numero ? -1 : a.v.numero > b.v.numero ? 1 : 0;
+}
+DANTE_RUNTIME DanteValore dante_ordina(DanteValore lista) {
+    DanteOggetto* o = lista.v.oggetto;
+    DanteValore r = dante_lista_vuota();
+    for (size_t i = 0; i < o->v.lista.lunghezza; i++)
+        dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i]);
+    DanteValore* elementi = r.v.oggetto->v.lista.elementi;
+    for (size_t i = 1; i < r.v.oggetto->v.lista.lunghezza; i++) {
+        DanteValore chiave = elementi[i];
+        size_t j = i;
+        while (j > 0 && dante_confronta_elementi(elementi[j - 1], chiave) > 0) {
+            elementi[j] = elementi[j - 1];
+            j--;
+        }
+        elementi[j] = chiave;
+    }
+    return r;
+}
+DANTE_RUNTIME DanteValore dante_primo(DanteValore lista) {
+    DanteOggetto* o = lista.v.oggetto;
+    if (!o->v.lista.lunghezza) return dante_forse_assente();
+    return dante_como_forse(dante_ritieni(o->v.lista.elementi[0]));
+}
+DANTE_RUNTIME DanteValore dante_ultimo(DanteValore lista) {
+    DanteOggetto* o = lista.v.oggetto;
+    if (!o->v.lista.lunghezza) return dante_forse_assente();
+    return dante_como_forse(dante_ritieni(o->v.lista.elementi[o->v.lista.lunghezza - 1]));
+}
+DANTE_RUNTIME DanteValore dante_verifica(DanteValore condizione, DanteValore messaggio,
+                                         int riga, int colonna) {
+    if (!condizione.v.booleano) {
+        fprintf(stderr, "Errore: Riga %d, colonna %d: verifica fallita: %s\n",
+                riga, colonna, messaggio.v.oggetto->v.testo);
+        dante_uscita_errore();
+    }
+    return dante_niente();
+}
 DANTE_RUNTIME void dante_controlla_profondita(int riga, int colonna) {
     if (++dante_profondita > 1000)
         dante_errore(riga, colonna, "troppe chiamate annidate (oltre 1000): forse una funzione chiama se stessa senza fermarsi?");
@@ -4205,11 +5171,33 @@ function costanteC(istr) {
   return `dante_numero(${String(v)})`;
 }
 
+// operazioni IR della libreria standard (0.8) -> funzione runtime C
+const OPS_STD_C = {
+  leggi_file: 'dante_leggi_file', scrivi_file: 'dante_scrivi_file',
+  aggiungi_a_file: 'dante_aggiungi_a_file', esiste: 'dante_esiste',
+  elenca_cartella: 'dante_elenca_cartella', crea_cartella: 'dante_crea_cartella',
+  rimuovi_file: 'dante_rimuovi_file', maiuscolo: 'dante_maiuscolo',
+  minuscolo: 'dante_minuscolo', taglia_spazi: 'dante_taglia_spazi',
+  unisci: 'dante_unisci', contiene_testo: 'dante_contiene_testo',
+  inizia_con: 'dante_inizia_con', finisce_con: 'dante_finisce_con',
+  sostituisci: 'dante_sostituisci', radice: 'dante_radice',
+  assoluto: 'dante_assoluto', pavimento: 'dante_pavimento',
+  soffitto: 'dante_soffitto', seno: 'dante_seno', coseno: 'dante_coseno',
+  potenza: 'dante_potenza', minimo: 'dante_minimo', massimo: 'dante_massimo',
+  ora: 'dante_ora', aspetta: 'dante_aspetta', inverti: 'dante_inverti',
+  ordina: 'dante_ordina', primo: 'dante_primo', ultimo: 'dante_ultimo',
+};
+
 function istruzioneC(istr, pad, ctx) {
   const [riga, colonna] = posizione(istr.span);
   const ops = istr.operandi.map(tempC);
   const risultato = istr.risultato ? tempC(istr.risultato) : null;
   const decl = (expr) => `${pad}DanteValore ${risultato} DANTE_MAI_USATA = ${expr};`;
+  if (OPS_STD_C[istr.op]) return decl(`${OPS_STD_C[istr.op]}(${ops.join(', ')})`);
+  if (istr.op === 'verifica')
+    return decl(`dante_verifica(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+  if (istr.op === 'dividi_testo')
+    return decl(`dante_dividi_testo(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
@@ -4331,7 +5319,7 @@ function istruzioneC(istr, pad, ctx) {
   }
 }
 
-function funzioneC(fn, globali) {
+function funzioneC(fn, globali, opzioni = {}) {
   const pad = '    ';
   const nomeFn = fn.principale ? 'dante_principale' : nomeC('df_', fn.nome);
   const params = fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void';
@@ -4357,6 +5345,9 @@ function funzioneC(fn, globali) {
       for (const op of istr.operandi) ultimoUso.set(op, i);
     });
     blocco.istruzioni.forEach((istr, i) => {
+      // 0.7 --debug: #line mappa il C generato sulle righe Dante (gdb)
+      if (opzioni.debug && istr.span && istr.span.riga)
+        righe.push(`#line ${istr.span.riga} ${JSON.stringify(istr.span.nomeFile || opzioni.nomeFile || 'programma.dante')}`);
       righe.push(istruzioneC(istr, pad, { locali: fn.locali }));
       for (const op of istr.operandi) {
         if (ultimoUso.get(op) === i && istr.op !== 'prova')
@@ -4387,7 +5378,7 @@ function funzioneC(fn, globali) {
   return righe.join('\n');
 }
 
-function generaCDaIR(programma) {
+function generaCDaIR(programma, opzioni = {}) {
   verificaIR(programma);
   const prototipi = programma.funzioni
     .filter((fn) => !fn.principale)
@@ -4396,7 +5387,7 @@ function generaCDaIR(programma) {
   const globali = programma.globali
     .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
     .join('\n');
-  const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali)).join('\n\n');
+  const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
    memoria a conteggio dei riferimenti in docs/MEMORIA.md).
    Non modificare a mano: rigenera dal sorgente .dante. */
@@ -4414,38 +5405,944 @@ int main(void) {
 }
 
 function generaC(sorgente, nomeFile, opzioni = {}) {
-  return generaCDaIR(generaIR(sorgente, nomeFile, opzioni));
+  return generaCDaIR(generaIR(sorgente, nomeFile, opzioni),
+    { debug: !!opzioni.debug, nomeFile });
 }
 
 module.exports = { generaC, generaCDaIR };
 
 });
+__danteDefinisci("src/formatta.js", function (module, exports, require) {
+'use strict';
+// Formatter Dante (0.7): stampa l'AST in forma canonica (indentazione 4
+// spazi, graffe sulla stessa riga, una istruzione per riga), conservando
+// commenti e righe vuote (al massimo una). Proprietà verificate dai test:
+// idempotente (formatta(formatta(x)) == formatta(x)) e preserva la
+// semantica (gli esempi formattati passano conformità interprete/nativo).
+const { analizzaSintassi } = require('./parser.js');
+
+function rigaFine(nodo) {
+  let fine = nodo && nodo.riga ? nodo.riga : 0;
+  const visita = (v) => {
+    if (!v || typeof v !== 'object') return;
+    if (v.span && v.span.fineRiga) fine = Math.max(fine, v.span.fineRiga);
+    if (typeof v.fineRiga === 'number') fine = Math.max(fine, v.fineRiga);
+    for (const chiave of Object.keys(v)) {
+      if (chiave === 'span') continue;
+      const figlio = v[chiave];
+      if (Array.isArray(figlio)) {
+        if (typeof figlio.fineRiga === 'number') fine = Math.max(fine, figlio.fineRiga);
+        figlio.forEach(visita);
+      } else if (figlio && typeof figlio === 'object') visita(figlio);
+    }
+  };
+  visita(nodo);
+  return fine;
+}
+
+function testoCitato(valore) {
+  let out = '"';
+  for (const c of valore) {
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += '\\\\';
+    else if (c === '\n') out += '\\n';
+    else if (c === '\t') out += '\\t';
+    else out += c;
+  }
+  return out + '"';
+}
+
+// numero in forma decimale semplice (il lexer non accetta 1e+21)
+function numeroStampato(valore) {
+  const s = String(valore);
+  if (!/[eE]/.test(s)) return s;
+  const [mantissa, esponenteTesto] = s.split(/[eE]/);
+  const esponente = parseInt(esponenteTesto, 10);
+  const negativo = mantissa.startsWith('-');
+  const cifre = mantissa.replace('-', '').replace('.', '');
+  const cifreIntere = (mantissa.replace('-', '').split('.')[0] || '').length;
+  const punto = cifreIntere + esponente;
+  let out;
+  if (punto <= 0) out = '0.' + '0'.repeat(-punto) + cifre;
+  else if (punto >= cifre.length) out = cifre + '0'.repeat(punto - cifre.length);
+  else out = cifre.slice(0, punto) + '.' + cifre.slice(punto);
+  return (negativo ? '-' : '') + out;
+}
+
+const PRECEDENZA = { o: 1, e: 2, '==': 3, '!=': 3, '>': 3, '<': 3, '>=': 3, '<=': 3,
+  '+': 4, '-': 4, '*': 5, '/': 5, '%': 5 };
+
+function espressione(expr, contesto = 0) {
+  switch (expr.tipo) {
+    case 'letterale':
+      if (expr.valore === null) return 'niente';
+      if (expr.valore === true) return 'vero';
+      if (expr.valore === false) return 'falso';
+      if (typeof expr.valore === 'string') return testoCitato(expr.valore);
+      return numeroStampato(expr.valore);
+    case 'nome': return expr.nome;
+    case 'chiedi': return expr.domanda ? `chiedi ${testoCitato(expr.domanda)}` : 'chiedi';
+    case 'lista': return `[${expr.elementi.map((e) => espressione(e)).join(', ')}]`;
+    case 'dizionario':
+      return `{${expr.coppie.map((c) =>
+        `${espressione(c.chiave)}: ${espressione(c.valore)}`).join(', ')}}`;
+    case 'campo': return `${espressione(expr.oggetto, 7)}.${expr.campo}`;
+    case 'indice': return `${espressione(expr.lista, 7)}[${espressione(expr.indice)}]`;
+    case 'chiamata': {
+      const argomenti = [
+        ...expr.argomenti.map((a) => espressione(a)),
+        ...(expr.argomentiNominati || []).map((a) => `${a.nome}: ${espressione(a.valore)}`),
+      ].join(', ');
+      if (expr.oggetto) return `${espressione(expr.oggetto, 7)}.${expr.variante}(${argomenti})`;
+      return `${expr.nome}(${argomenti})`;
+    }
+    case 'unaria': {
+      const p = 6;
+      const testo = expr.op === 'non'
+        ? `non ${espressione(expr.expr, p)}` : `-${espressione(expr.expr, p)}`;
+      return p < contesto ? `(${testo})` : testo;
+    }
+    case 'prova': {
+      const testo = `prova ${espressione(expr.expr, 6)}`;
+      return 6 < contesto ? `(${testo})` : testo;
+    }
+    case 'binaria': {
+      const p = PRECEDENZA[expr.op];
+      const testo = `${espressione(expr.sx, p)} ${expr.op} ${espressione(expr.dx, p + 1)}`;
+      return p < contesto ? `(${testo})` : testo;
+    }
+    default: throw new Error(`formatter: espressione non riconosciuta "${expr.tipo}"`);
+  }
+}
+
+function modello(m) {
+  switch (m.tipo) {
+    case 'altrimenti': return null;
+    case 'letterale': return espressione(m);
+    case 'cattura': return m.nome;
+    case 'variante':
+      return `${m.nomeTipo}.${m.variante}` +
+        (m.nomi && m.nomi.length ? `(${m.nomi.join(', ')})` : '');
+    case 'successo': case 'errore': return `${m.tipo}(${m.nome})`;
+    default: throw new Error(`formatter: modello non riconosciuto "${m.tipo}"`);
+  }
+}
+
+class Formattatore {
+  constructor(commenti) {
+    this.commenti = [...commenti].sort((a, b) => a.riga - b.riga);
+    this.righe = [];
+    this.ultimaRigaOriginale = null; // fine dell'ultimo elemento stampato
+  }
+  emetti(livello, testo, rigaOriginale, fineOriginale) {
+    if (this.righe.length && rigaOriginale !== null &&
+        this.ultimaRigaOriginale !== null &&
+        rigaOriginale - this.ultimaRigaOriginale > 1)
+      this.righe.push('');
+    this.righe.push('    '.repeat(livello) + testo);
+    if (fineOriginale !== null && fineOriginale !== undefined)
+      this.ultimaRigaOriginale = fineOriginale;
+    else if (rigaOriginale !== null) this.ultimaRigaOriginale = rigaOriginale;
+  }
+  // commenti con riga < limite (o tutti se limite null) al livello dato
+  commentiPrimaDi(limite, livello) {
+    while (this.commenti.length &&
+           (limite === null || this.commenti[0].riga < limite)) {
+      const c = this.commenti.shift();
+      this.emetti(livello, c.testo, c.riga, c.riga);
+    }
+  }
+  blocco(istruzioni, livello) {
+    for (const istr of istruzioni) {
+      this.commentiPrimaDi(istr.riga, livello);
+      this.istruzione(istr, livello);
+    }
+    if (istruzioni.fineRiga) this.commentiPrimaDi(istruzioni.fineRiga, livello);
+  }
+  // { corpo } con graffe; intestazione già pronta senza graffa
+  corpoConGraffe(intestazione, corpo, livello, istr) {
+    if (!corpo.length && !this.commenti.some((c) =>
+      corpo.fineRiga && c.riga < corpo.fineRiga && c.riga > istr.riga)) {
+      this.emetti(livello, `${intestazione} { }`, istr.riga, rigaFine(istr));
+      return;
+    }
+    this.emetti(livello, `${intestazione} {`, istr.riga, istr.riga);
+    this.blocco(corpo, livello + 1);
+    this.emetti(livello, '}', null, rigaFine(istr));
+  }
+  istruzione(istr, livello) {
+    const pubblica = istr.pubblica ? 'pubblica ' : '';
+    switch (istr.tipo) {
+      case 'scrivi':
+        this.emetti(livello,
+          `scrivi ${istr.argomenti.map((a) => espressione(a)).join(', ')}`,
+          istr.riga, rigaFine(istr));
+        break;
+      case 'assegna': {
+        const destinazione = istr.destinazione
+          ? espressione(istr.destinazione)
+          : istr.nome + (istr.tipoDichiarato ? `: ${istr.tipoDichiarato}` : '');
+        this.emetti(livello,
+          `${pubblica}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
+          istr.riga, rigaFine(istr));
+        break;
+      }
+      case 'espressione':
+        this.emetti(livello, espressione(istr.expr), istr.riga, rigaFine(istr));
+        break;
+      case 'restituisci':
+        this.emetti(livello,
+          'restituisci' + (istr.valore ? ` ${espressione(istr.valore)}` : ''),
+          istr.riga, rigaFine(istr));
+        break;
+      case 'salta': case 'fermati':
+        this.emetti(livello, istr.tipo, istr.riga, istr.riga);
+        break;
+      case 'importa':
+        this.emetti(livello, `importa ${testoCitato(istr.percorso)}`, istr.riga, istr.riga);
+        break;
+      case 'se': {
+        istr.rami.forEach((ramo, i) => {
+          const intestazione = i === 0
+            ? `se ${espressione(ramo.condizione)}`
+            : `} altrimenti se ${espressione(ramo.condizione)}`;
+          if (i === 0) this.emetti(livello, `${intestazione} {`, istr.riga, istr.riga);
+          else this.righe[this.righe.length - 1] =
+            '    '.repeat(livello) + `${intestazione} {`;
+          this.blocco(ramo.corpo, livello + 1);
+          this.emetti(livello, '}', null, ramo.corpo.fineRiga);
+        });
+        if (istr.altrimenti) {
+          this.righe[this.righe.length - 1] =
+            '    '.repeat(livello) + '} altrimenti {';
+          this.blocco(istr.altrimenti, livello + 1);
+          this.emetti(livello, '}', null, istr.altrimenti.fineRiga);
+        }
+        this.ultimaRigaOriginale = rigaFine(istr);
+        break;
+      }
+      case 'mentre':
+        this.corpoConGraffe(`mentre ${espressione(istr.condizione)}`, istr.corpo, livello, istr);
+        break;
+      case 'ripeti':
+        this.corpoConGraffe(`ripeti ${espressione(istr.volte)} volte`, istr.corpo, livello, istr);
+        break;
+      case 'per':
+        this.corpoConGraffe(`per ${istr.variabile} in ${espressione(istr.lista)}`,
+          istr.corpo, livello, istr);
+        break;
+      case 'funzione': {
+        const parametri = istr.parametri.map((p) =>
+          p.nome + (p.tipo ? `: ${p.tipo}` : '')).join(', ');
+        const ritorno = istr.tipoRestituito ? ` -> ${istr.tipoRestituito}` : '';
+        this.corpoConGraffe(
+          `${pubblica}funzione ${istr.nome}(${parametri})${ritorno}`,
+          istr.corpo, livello, istr);
+        break;
+      }
+      case 'struttura': {
+        this.emetti(livello, `${pubblica}struttura ${istr.nome} {`, istr.riga, istr.riga);
+        for (const campo of istr.campi) {
+          this.commentiPrimaDi(campo.riga, livello + 1);
+          this.emetti(livello + 1, `${campo.nome}: ${campo.tipo}`, campo.riga, campo.riga);
+        }
+        if (istr.fineRiga) this.commentiPrimaDi(istr.fineRiga, livello + 1);
+        this.emetti(livello, '}', null, rigaFine(istr));
+        break;
+      }
+      case 'enumerazione': {
+        this.emetti(livello, `${pubblica}enumerazione ${istr.nome} {`, istr.riga, istr.riga);
+        for (const variante of istr.varianti) {
+          this.commentiPrimaDi(variante.riga, livello + 1);
+          const tipi = variante.tipi.length ? `(${variante.tipi.join(', ')})` : '';
+          this.emetti(livello + 1, `${variante.nome}${tipi}`, variante.riga, variante.riga);
+        }
+        if (istr.fineRiga) this.commentiPrimaDi(istr.fineRiga, livello + 1);
+        this.emetti(livello, '}', null, rigaFine(istr));
+        break;
+      }
+      case 'scegli': {
+        this.emetti(livello, `scegli ${espressione(istr.valore)} {`, istr.riga, istr.riga);
+        for (const caso of istr.casi) {
+          const m = modello(caso.modello);
+          const intestazione = m === null ? 'altrimenti' : `caso ${m}`;
+          const rigaCaso = caso.modello.riga || istr.riga;
+          this.commentiPrimaDi(rigaCaso, livello + 1);
+          this.emetti(livello + 1, `${intestazione} {`, rigaCaso, rigaCaso);
+          this.blocco(caso.corpo, livello + 2);
+          this.emetti(livello + 1, '}', null, caso.corpo.fineRiga);
+        }
+        if (istr.fineRiga) this.commentiPrimaDi(istr.fineRiga, livello + 1);
+        this.emetti(livello, '}', null, rigaFine(istr));
+        break;
+      }
+      default:
+        throw new Error(`formatter: istruzione non riconosciuta "${istr.tipo}"`);
+    }
+  }
+}
+
+function formattaDante(sorgente, nomeFile) {
+  const commenti = [];
+  const istruzioni = analizzaSintassi(sorgente, nomeFile, { commenti });
+  const formattatore = new Formattatore(commenti);
+  formattatore.blocco(istruzioni, 0);
+  formattatore.commentiPrimaDi(null, 0);
+  if (!formattatore.righe.length) return '';
+  return formattatore.righe.join('\n') + '\n';
+}
+
+module.exports = { formattaDante };
+
+});
+__danteDefinisci("src/analizza.js", function (module, exports, require) {
+'use strict';
+// Linter Dante (0.7): avvisi in italiano su un singolo file (gli import non
+// vengono seguiti: si analizza il file scritto dall'utente, non i moduli).
+// Regole: variabile-non-usata, funzione-non-usata, codice-irraggiungibile,
+// ombra (parametro/cattura che nasconde un nome esterno), nome-non-conforme
+// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo).
+// I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso").
+const { analizzaSintassi } = require('./parser.js');
+const { creaDiagnostica } = require('./diagnostica.js');
+
+const NOME_MINUSCOLO = /^[a-zà-öø-ÿ][a-zà-öø-ÿ0-9_]*$/;
+const NOME_TIPO = /^[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9]*$/;
+
+function analizzaDante(sorgente, nomeFile) {
+  const istruzioni = analizzaSintassi(sorgente, nomeFile);
+  return analizzaAST(istruzioni, nomeFile);
+}
+
+function analizzaAST(istruzioni, nomeFile) {
+  const avvisi = [];
+  const avviso = (codice, messaggio, nodo) => avvisi.push(creaDiagnostica({
+    file: nomeFile || (nodo && nodo.span && nodo.span.nomeFile) || null,
+    riga: nodo ? nodo.riga : null, colonna: nodo ? nodo.colonna : null,
+    severita: 'avviso', messaggio, codice,
+  }));
+  const controllaNome = (nome, nodo, cosa, tipo) => {
+    if (nome.startsWith('_') || nome.includes('.')) return;
+    if (tipo && !NOME_TIPO.test(nome))
+      avviso('nome-non-conforme',
+        `${cosa} "${nome}": i nomi dei tipi si scrivono con la maiuscola iniziale, esempio Persona`, nodo);
+    else if (!tipo && !NOME_MINUSCOLO.test(nome))
+      avviso('nome-non-conforme',
+        `${cosa} "${nome}": i nomi si scrivono in minuscolo con trattini bassi, esempio voto_finale`, nodo);
+  };
+
+  const funzioni = new Map(); // nome -> nodo
+  const globali = new Map(); // nome -> { nodo, pubblica }
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') {
+      funzioni.set(istr.nome, istr);
+      controllaNome(istr.nome, istr, 'la funzione', false);
+    }
+    if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
+      controllaNome(istr.nome, istr, istr.tipo === 'struttura' ? 'la struttura' : "l'enumerazione", true);
+      const membri = istr.tipo === 'struttura' ? istr.campi : istr.varianti;
+      for (const membro of membri)
+        controllaNome(membro.nome, membro,
+          istr.tipo === 'struttura' ? 'il campo' : 'la variante',
+          istr.tipo === 'enumerazione');
+    }
+  }
+
+  // scope: { dichiarazioni: Map nome->{nodo,pubblica,parametro}, letture:Set }
+  // Le letture si risolvono prima nello scope locale, poi nelle globali.
+  const scopeGlobale = { dichiarazioni: globali, letture: new Set(), nomiControllati: new Set() };
+  const chiamate = new Map(); // nome funzione -> Set di chi chiama ('<principale>' o nome)
+  const registraChiamata = (nome, chiamante) => {
+    if (!chiamate.has(nome)) chiamate.set(nome, new Set());
+    chiamate.get(nome).add(chiamante);
+  };
+
+  function dichiara(scope, nome, nodo, opzioni = {}) {
+    if (!scope.dichiarazioni.has(nome))
+      scope.dichiarazioni.set(nome, { nodo, ...opzioni });
+    else if (opzioni.pubblica)
+      scope.dichiarazioni.get(nome).pubblica = true;
+  }
+  function controllaNomeScope(scope, nome, nodo, cosa) {
+    if (scope.nomiControllati.has(nome)) return;
+    scope.nomiControllati.add(nome);
+    controllaNome(nome, nodo, cosa, false);
+  }
+  // dichiara in anticipo le locali di un corpo (slot Dante: esistono da
+  // inizio funzione/programma), così le letture si risolvono bene
+  function raccogliDichiarazioni(corpo, scope) {
+    for (const istr of corpo) {
+      if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione)
+        dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
+      if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, {});
+      if (istr.tipo === 'scegli')
+        for (const caso of istr.casi) {
+          if (caso.modello.nome && caso.modello.nome !== '_')
+            dichiara(scope, caso.modello.nome, caso.modello, {});
+          (caso.modello.nomi || []).forEach((n) => {
+            if (n !== '_') dichiara(scope, n, caso.modello, {});
+          });
+        }
+      if (istr.rami) istr.rami.forEach((r) => raccogliDichiarazioni(r.corpo, scope));
+      if (istr.altrimenti && Array.isArray(istr.altrimenti))
+        raccogliDichiarazioni(istr.altrimenti, scope);
+      if (istr.corpo && istr.tipo !== 'funzione') raccogliDichiarazioni(istr.corpo, scope);
+      if (istr.casi) istr.casi.forEach((c) => raccogliDichiarazioni(c.corpo, scope));
+    }
+  }
+  function leggi(scope, nome) {
+    if (scope !== scopeGlobale && scope.dichiarazioni.has(nome)) scope.letture.add(nome);
+    else scopeGlobale.letture.add(nome);
+  }
+
+  function visitaEspressione(expr, scope, chiamante) {
+    if (!expr || typeof expr !== 'object') return;
+    switch (expr.tipo) {
+      case 'nome': leggi(scope, expr.nome); break;
+      case 'chiamata':
+        if (expr.nome) registraChiamata(expr.nome, chiamante);
+        if (expr.oggetto) visitaEspressione(expr.oggetto, scope, chiamante);
+        expr.argomenti.forEach((a) => visitaEspressione(a, scope, chiamante));
+        (expr.argomentiNominati || []).forEach((a) =>
+          visitaEspressione(a.valore, scope, chiamante));
+        break;
+      case 'campo':
+        // Nome.Variante: Nome è un tipo, non una variabile letta
+        if (!(expr.oggetto.tipo === 'nome' &&
+              istruzioni.some((i) => i.tipo === 'enumerazione' && i.nome === expr.oggetto.nome)))
+          visitaEspressione(expr.oggetto, scope, chiamante);
+        break;
+      case 'indice':
+        visitaEspressione(expr.lista, scope, chiamante);
+        visitaEspressione(expr.indice, scope, chiamante);
+        break;
+      case 'binaria':
+        visitaEspressione(expr.sx, scope, chiamante);
+        visitaEspressione(expr.dx, scope, chiamante);
+        break;
+      case 'unaria': case 'prova':
+        visitaEspressione(expr.expr, scope, chiamante);
+        break;
+      case 'lista':
+        expr.elementi.forEach((e) => visitaEspressione(e, scope, chiamante));
+        break;
+      case 'dizionario':
+        expr.coppie.forEach((c) => {
+          visitaEspressione(c.chiave, scope, chiamante);
+          visitaEspressione(c.valore, scope, chiamante);
+        });
+        break;
+      default: break; // letterale, chiedi
+    }
+  }
+
+  // un blocco "termina" se l'ultima istruzione raggiungibile restituisce/esce
+  function bloccoTermina(corpo) {
+    for (const istr of corpo) {
+      if (['restituisci', 'fermati', 'salta'].includes(istr.tipo)) return true;
+      if (istr.tipo === 'se' && istr.altrimenti &&
+          istr.rami.every((r) => bloccoTermina(r.corpo)) &&
+          bloccoTermina(istr.altrimenti)) return true;
+      if (istr.tipo === 'scegli' && istr.casi.length &&
+          istr.casi.every((c) => bloccoTermina(c.corpo))) return true;
+    }
+    return false;
+  }
+
+  function visitaBlocco(corpo, scope, chiamante) {
+    let irraggiungibileSegnalato = false;
+    corpo.forEach((istr, indice) => {
+      if (indice > 0 && bloccoTermina(corpo.slice(0, indice)) &&
+          !['funzione', 'struttura', 'enumerazione'].includes(istr.tipo) &&
+          !irraggiungibileSegnalato) {
+        avviso('codice-irraggiungibile',
+          'questo codice non si raggiunge mai: prima c\'è un restituisci/fermati/salta che esce sempre',
+          istr);
+        irraggiungibileSegnalato = true;
+      }
+      visitaIstruzione(istr, scope, chiamante);
+    });
+  }
+
+  function visitaIstruzione(istr, scope, chiamante) {
+    switch (istr.tipo) {
+      case 'scrivi':
+        istr.argomenti.forEach((a) => visitaEspressione(a, scope, chiamante));
+        break;
+      case 'assegna': {
+        visitaEspressione(istr.valore, scope, chiamante);
+        if (istr.destinazione) visitaEspressione(istr.destinazione, scope, chiamante);
+        else {
+          if (istr.operatore !== '=') leggi(scope, istr.nome);
+          dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
+          controllaNomeScope(scope, istr.nome, istr, 'la variabile');
+        }
+        break;
+      }
+      case 'se':
+        for (const ramo of istr.rami) {
+          visitaEspressione(ramo.condizione, scope, chiamante);
+          visitaBlocco(ramo.corpo, scope, chiamante);
+        }
+        if (istr.altrimenti) visitaBlocco(istr.altrimenti, scope, chiamante);
+        break;
+      case 'mentre':
+        visitaEspressione(istr.condizione, scope, chiamante);
+        visitaBlocco(istr.corpo, scope, chiamante);
+        break;
+      case 'ripeti':
+        visitaEspressione(istr.volte, scope, chiamante);
+        visitaBlocco(istr.corpo, scope, chiamante);
+        break;
+      case 'per': {
+        visitaEspressione(istr.lista, scope, chiamante);
+        if (scope !== scopeGlobale && scope.parametri && scope.parametri.has(istr.variabile))
+          avviso('ombra',
+            `la variabile del ciclo "${istr.variabile}" nasconde il parametro con lo stesso nome: usa un altro nome`,
+            istr);
+        dichiara(scope, istr.variabile, istr, {});
+        controllaNomeScope(scope, istr.variabile, istr, 'la variabile del ciclo');
+        visitaBlocco(istr.corpo, scope, chiamante);
+        break;
+      }
+      case 'scegli': {
+        visitaEspressione(istr.valore, scope, chiamante);
+        for (const caso of istr.casi) {
+          const nomi = [];
+          if (caso.modello.nome && caso.modello.nome !== '_') nomi.push(caso.modello.nome);
+          (caso.modello.nomi || []).forEach((n) => { if (n !== '_') nomi.push(n); });
+          for (const nome of nomi) {
+            if (scope !== scopeGlobale && scope.parametri && scope.parametri.has(nome))
+              avviso('ombra',
+                `il nome catturato "${nome}" nasconde il parametro con lo stesso nome: usa un altro nome`,
+                caso.modello);
+            dichiara(scope, nome, caso.modello, {});
+            controllaNomeScope(scope, nome, caso.modello, 'il nome catturato');
+          }
+          visitaBlocco(caso.corpo, scope, chiamante);
+        }
+        break;
+      }
+      case 'restituisci':
+        if (istr.valore) visitaEspressione(istr.valore, scope, chiamante);
+        break;
+      case 'espressione':
+        visitaEspressione(istr.expr, scope, chiamante);
+        break;
+      default: break; // funzione (visita a parte), struttura, importa...
+    }
+  }
+
+  // prima le globali (per l'ombra dei parametri), poi corpo e funzioni
+  raccogliDichiarazioni(istruzioni.filter((i) => i.tipo !== 'funzione'), scopeGlobale);
+
+  visitaBlocco(istruzioni.filter((i) => i.tipo !== 'funzione'),
+    scopeGlobale, '<principale>');
+
+  const scopeFunzioni = [];
+  for (const istr of istruzioni) {
+    if (istr.tipo !== 'funzione') continue;
+    const scope = {
+      dichiarazioni: new Map(), letture: new Set(), nomiControllati: new Set(),
+      parametri: new Set(istr.parametri.map((p) => p.nome)),
+    };
+    for (const p of istr.parametri) {
+      dichiara(scope, p.nome, p, { parametro: true });
+      controllaNome(p.nome, p, 'il parametro', false);
+      if (globali.has(p.nome))
+        avviso('ombra',
+          `il parametro "${p.nome}" della funzione "${istr.nome}" nasconde la variabile globale con lo stesso nome`,
+          p);
+    }
+    raccogliDichiarazioni(istr.corpo, scope);
+    visitaBlocco(istr.corpo, scope, istr.nome);
+    scopeFunzioni.push({ nome: istr.nome, scope });
+  }
+
+  for (const [nome, decl] of globali)
+    if (!decl.pubblica && !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
+      avviso('variabile-non-usata',
+        `la variabile "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`,
+        decl.nodo);
+  for (const { nome: nomeFn, scope } of scopeFunzioni)
+    for (const [nome, decl] of scope.dichiarazioni)
+      if (!nome.startsWith('_') && !scope.letture.has(nome))
+        avviso('variabile-non-usata',
+          decl.parametro
+            ? `il parametro "${nome}" della funzione "${nomeFn}" non viene mai letto`
+            : `la variabile "${nome}" nella funzione "${nomeFn}" è creata ma non viene mai letta`,
+          decl.nodo);
+  for (const [nome, nodo] of funzioni) {
+    if (nodo.pubblica || nome.startsWith('_')) continue;
+    const chi = chiamate.get(nome) || new Set();
+    const usataFuori = [...chi].some((c) => c !== nome);
+    if (!usataFuori)
+      avviso('funzione-non-usata',
+        `la funzione "${nome}" non viene mai chiamata: rimuovila o rendila pubblica se è per altri moduli`,
+        nodo);
+  }
+
+  avvisi.sort((a, b) => (a.riga - b.riga) || (a.colonna - b.colonna) ||
+    a.codice.localeCompare(b.codice));
+  // niente doppioni (stessa regola, stesso posto: es. nome controllato 2 volte)
+  return avvisi.filter((a, i) => i === 0 ||
+    JSON.stringify(a) !== JSON.stringify(avvisi[i - 1]));
+}
+
+module.exports = { analizzaDante, analizzaAST };
+
+});
+__danteDefinisci("src/lsp.js", function (module, exports, require) {
+'use strict';
+// Language Server Protocol (0.7): server su stdio, JSON-RPC con framing
+// Content-Length. Supporto onesto e minimo: initialize, sincronizzazione
+// completa dei documenti (didOpen/didChange/didClose) con
+// publishDiagnostics (errori di sintassi/tipi + avvisi del linter),
+// hover, completion e documentSymbol. Niente rename/formatting LSP,
+// niente riferimenti: vedi SPECIFICA.md.
+const { analizzaSintassi } = require('./parser.js');
+const { controllaTipi } = require('./tipi.js');
+const { analizzaAST } = require('./analizza.js');
+const { diagnosticaDaErrore } = require('./diagnostica.js');
+const { ErroreDante } = require('./errori.js');
+
+const DESCRIZIONI = {
+  scrivi: 'scrivi valori... — stampa valori separati da spazio e va a capo',
+  chiedi: 'chiedi "domanda" — legge una riga da tastiera (testo)',
+  se: 'se condizione { ... } altrimenti { ... }',
+  mentre: 'mentre condizione { ... } — ciclo con condizione',
+  ripeti: 'ripeti N volte { ... }',
+  per: 'per elemento in lista { ... }',
+  funzione: 'funzione nome(parametri) -> tipo { ... }',
+  restituisci: 'restituisci valore — esce dalla funzione',
+  struttura: 'struttura Nome { campo: tipo }',
+  enumerazione: 'enumerazione Nome { Variante, Altra(numero) }',
+  scegli: 'scegli valore { caso ... { } altrimenti { } } — pattern matching esaustivo',
+  importa: 'importa "modulo.dante" — anche "std/testo.dante" e dipendenze di progetto',
+  pubblica: 'pubblica — rende visibile fuori dal modulo',
+  prova: 'prova esito — propaga l\'errore alla funzione chiamante',
+  forse: 'forse T — un valore che può essere niente (niente null in Dante)',
+  niente: 'niente — il valore assente di un forse',
+  lunghezza: 'lunghezza(x) -> numero — elementi di lista/dizionario o caratteri di testo',
+  aggiungi: 'aggiungi(lista, elemento) — aggiunge in fondo alla lista',
+  numero: 'numero(testo) -> numero — converte un testo in numero',
+  testo: 'testo(x) -> testo — converte numero/booleano in testo',
+  casuale: 'casuale(minimo, massimo) -> numero — intero casuale inclusivo',
+  arrotonda: 'arrotonda(x) -> numero — intero più vicino',
+  oppure: 'oppure(forse, riserva) — valore presente o riserva',
+  successo: 'successo(valore) -> esito[T]',
+  errore: 'errore("messaggio") -> esito[T]',
+  chiavi: 'chiavi(dizionario) -> lista delle chiavi',
+  contiene: 'contiene(dizionario, chiave) -> booleano',
+  rimuovi: 'rimuovi(dizionario, chiave) -> booleano',
+  verifica: 'verifica(condizione, "messaggio") — ferma il programma se è falsa (per dante testa)',
+  leggi_file: 'leggi_file(percorso) -> esito[testo] — da std/file.dante',
+  scrivi_file: 'scrivi_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
+  esiste: 'esiste(percorso) -> booleano — da std/file.dante',
+  elenca_cartella: 'elenca_cartella(percorso) -> esito[lista[testo]] — da std/file.dante',
+  maiuscolo: 'maiuscolo(testo) -> testo — da std/testo.dante',
+  minuscolo: 'minuscolo(testo) -> testo — da std/testo.dante',
+  dividi: 'dividi(testo, separatore) -> lista[testo] — da std/testo.dante',
+  unisci: 'unisci(lista[testo], separatore) -> testo — da std/testo.dante',
+  radice: 'radice(x) -> numero — da std/matematica.dante',
+  potenza: 'potenza(base, esponente) -> numero — da std/matematica.dante',
+  ordina_numeri: 'ordina_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  ora: 'ora() -> numero — secondi Unix, da std/tempo.dante',
+};
+const PAROLE_COMPLETAMENTO = [
+  'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in', 'funzione',
+  'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
+  'e', 'o', 'non', 'salta', 'fermati', 'importa', 'pubblica', 'struttura',
+  'enumerazione', 'scegli', 'caso', 'prova',
+];
+
+function percorsoDaUri(uri) {
+  if (!uri || !uri.startsWith('file://')) return null;
+  try { return decodeURIComponent(new URL(uri).pathname); } catch { return null; }
+}
+
+function simboliDocumento(istruzioni) {
+  const simboli = [];
+  const intervallo = (nodo, lunghezzaNome) => ({
+    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 },
+    end: {
+      line: (nodo.riga || 1) - 1,
+      character: (nodo.colonna || 1) - 1 + (lunghezzaNome || 1),
+    },
+  });
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') {
+      const parametri = istr.parametri.map((p) =>
+        p.nome + (p.tipo ? `: ${p.tipo}` : '')).join(', ');
+      simboli.push({
+        name: istr.nome, kind: 12, // Function
+        detail: `funzione ${istr.nome}(${parametri})` +
+          (istr.tipoRestituito ? ` -> ${istr.tipoRestituito}` : ''),
+        range: intervallo(istr, 8), selectionRange: intervallo(istr, 8),
+      });
+    } else if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
+      const membri = istr.tipo === 'struttura' ? istr.campi : istr.varianti;
+      simboli.push({
+        name: istr.nome, kind: istr.tipo === 'struttura' ? 23 : 10, // Struct/Enum
+        detail: istr.tipo,
+        range: intervallo(istr, istr.tipo.length),
+        selectionRange: intervallo(istr, istr.tipo.length),
+        children: membri.map((m) => ({
+          name: m.nome, kind: istr.tipo === 'struttura' ? 8 : 22, // Field/EnumMember
+          detail: istr.tipo === 'struttura' ? m.tipo : m.tipi.join(', '),
+          range: intervallo(m, m.nome.length),
+          selectionRange: intervallo(m, m.nome.length),
+        })),
+      });
+    } else if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione &&
+               !simboli.some((s) => s.name === istr.nome)) {
+      simboli.push({
+        name: istr.nome, kind: 13, // Variable
+        detail: istr.tipoDichiarato || 'variabile',
+        range: intervallo(istr, istr.nome.length),
+        selectionRange: intervallo(istr, istr.nome.length),
+      });
+    }
+  }
+  return simboli;
+}
+
+// creaServerLSP({ invia(messaggio), esci(codice) }) -> { ricevi(messaggio) }
+// Separato dal trasporto stdio così i test lo guidano in processo e via
+// processo figlio con JSON-RPC scriptato.
+function creaServerLSP(opzioni = {}) {
+  const invia = opzioni.invia || (() => {});
+  const esci = opzioni.esci || (() => {});
+  const documenti = new Map(); // uri -> testo
+  let chiusuraRichiesta = false;
+
+  function diagnostiche(uri, testo) {
+    const percorso = percorsoDaUri(uri);
+    const risultato = [];
+    let istruzioni = null;
+    try {
+      istruzioni = analizzaSintassi(testo, percorso || undefined);
+    } catch (e) {
+      risultato.push(diagnosticaDaErrore(e, percorso));
+    }
+    if (istruzioni) {
+      try {
+        controllaTipi(testo, percorso || undefined);
+      } catch (e) {
+        if (e instanceof ErroreDante) risultato.push(diagnosticaDaErrore(e, percorso));
+      }
+      for (const avviso of analizzaAST(istruzioni, percorso || undefined))
+        risultato.push(avviso);
+    }
+    return risultato.map((d) => ({
+      range: {
+        start: { line: Math.max(0, (d.riga || 1) - 1), character: Math.max(0, (d.colonna || 1) - 1) },
+        end: { line: Math.max(0, (d.riga || 1) - 1), character: Math.max(0, (d.colonna || 1)) },
+      },
+      severity: d.severita === 'avviso' ? 2 : 1,
+      code: d.codice, source: 'dante', message: d.messaggio,
+    }));
+  }
+  function pubblicaDiagnostiche(uri) {
+    invia({
+      jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+      params: { uri, diagnostics: diagnostiche(uri, documenti.get(uri) || '') },
+    });
+  }
+  function parolaA(uri, posizione) {
+    const testo = documenti.get(uri) || '';
+    const riga = testo.split('\n')[posizione.line] || '';
+    let inizio = posizione.character;
+    let fine = posizione.character;
+    const carattereNome = /[A-Za-zÀ-ÖØ-öø-ÿ0-9_]/;
+    while (inizio > 0 && carattereNome.test(riga[inizio - 1])) inizio--;
+    while (fine < riga.length && carattereNome.test(riga[fine])) fine++;
+    return riga.slice(inizio, fine);
+  }
+
+  function ricevi(messaggio) {
+    const { id, method, params } = messaggio;
+    const rispondi = (result) => {
+      if (id !== undefined) invia({ jsonrpc: '2.0', id, result });
+    };
+    switch (method) {
+      case 'initialize':
+        rispondi({
+          capabilities: {
+            textDocumentSync: 1, // Full
+            hoverProvider: true,
+            completionProvider: { triggerCharacters: ['.'] },
+            documentSymbolProvider: true,
+          },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '0.8.0' },
+        });
+        break;
+      case 'initialized': break;
+      case 'shutdown':
+        chiusuraRichiesta = true;
+        rispondi(null);
+        break;
+      case 'exit':
+        esci(chiusuraRichiesta ? 0 : 1);
+        break;
+      case 'textDocument/didOpen':
+        documenti.set(params.textDocument.uri, params.textDocument.text);
+        pubblicaDiagnostiche(params.textDocument.uri);
+        break;
+      case 'textDocument/didChange': {
+        const cambiamenti = params.contentChanges || [];
+        if (cambiamenti.length)
+          documenti.set(params.textDocument.uri,
+            cambiamenti[cambiamenti.length - 1].text);
+        pubblicaDiagnostiche(params.textDocument.uri);
+        break;
+      }
+      case 'textDocument/didClose':
+        documenti.delete(params.textDocument.uri);
+        invia({
+          jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+          params: { uri: params.textDocument.uri, diagnostics: [] },
+        });
+        break;
+      case 'textDocument/hover': {
+        const parola = parolaA(params.textDocument.uri, params.position);
+        let descrizione = DESCRIZIONI[parola] || null;
+        if (!descrizione && parola) {
+          try {
+            const istruzioni = analizzaSintassi(documenti.get(params.textDocument.uri) || '');
+            const simbolo = simboliDocumento(istruzioni).find((s) => s.name === parola);
+            if (simbolo) descrizione = simbolo.detail;
+          } catch { /* documento non valido: niente hover */ }
+        }
+        rispondi(descrizione
+          ? { contents: { kind: 'markdown', value: '```dante\n' + descrizione + '\n```' } }
+          : null);
+        break;
+      }
+      case 'textDocument/completion': {
+        const elementi = [
+          ...PAROLE_COMPLETAMENTO.map((p) => ({ label: p, kind: 14 })), // Keyword
+          ...Object.keys(DESCRIZIONI)
+            .filter((p) => !PAROLE_COMPLETAMENTO.includes(p))
+            .map((p) => ({ label: p, kind: 3, detail: DESCRIZIONI[p] })), // Function
+        ];
+        try {
+          const istruzioni = analizzaSintassi(documenti.get(params.textDocument.uri) || '');
+          for (const simbolo of simboliDocumento(istruzioni))
+            if (!elementi.some((e) => e.label === simbolo.name))
+              elementi.push({ label: simbolo.name, kind: 6, detail: simbolo.detail });
+        } catch { /* documento non valido: solo parole chiave */ }
+        rispondi(elementi);
+        break;
+      }
+      case 'textDocument/documentSymbol': {
+        let simboli = [];
+        try {
+          simboli = simboliDocumento(
+            analizzaSintassi(documenti.get(params.textDocument.uri) || ''));
+        } catch { simboli = []; }
+        rispondi(simboli);
+        break;
+      }
+      default:
+        if (id !== undefined)
+          invia({
+            jsonrpc: '2.0', id,
+            error: { code: -32601, message: `metodo non supportato da dante-lsp: ${method}` },
+          });
+        break;
+    }
+  }
+  return { ricevi, documenti };
+}
+
+// trasporto stdio: framing Content-Length come da specifica LSP
+function avviaLSP(opzioni = {}) {
+  const server = creaServerLSP({
+    versione: opzioni.versione,
+    invia: (messaggio) => {
+      const corpo = JSON.stringify(messaggio);
+      process.stdout.write(
+        `Content-Length: ${Buffer.byteLength(corpo, 'utf8')}\r\n\r\n${corpo}`);
+    },
+    esci: (codice) => process.exit(codice),
+  });
+  let buffer = Buffer.alloc(0);
+  process.stdin.on('data', (pezzo) => {
+    buffer = Buffer.concat([buffer, pezzo]);
+    for (;;) {
+      const fineIntestazione = buffer.indexOf('\r\n\r\n');
+      if (fineIntestazione < 0) return;
+      const intestazione = buffer.slice(0, fineIntestazione).toString('utf8');
+      const m = /Content-Length:\s*(\d+)/i.exec(intestazione);
+      if (!m) { buffer = buffer.slice(fineIntestazione + 4); continue; }
+      const lunghezza = parseInt(m[1], 10);
+      const inizio = fineIntestazione + 4;
+      if (buffer.length < inizio + lunghezza) return;
+      const corpo = buffer.slice(inizio, inizio + lunghezza).toString('utf8');
+      buffer = buffer.slice(inizio + lunghezza);
+      try { server.ricevi(JSON.parse(corpo)); } catch { /* messaggio rotto: ignora */ }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento };
+
+});
 __danteDefinisci("src/cli.js", function (module, exports, require) {
 'use strict';
-// CLI Dante (solo Node): esegui, --controlla, --ir, --compila.
-// Codici di uscita: 0 ok; 1 errore Dante o compilazione C fallita;
+// CLI Dante (solo Node), stabilizzata in 0.7/0.8:
+//   dante controlla|esegui|costruisci|testa|versione|formatta|analizza
+//   dante nuovo|installa|lsp|ir
+// Compatibilità: --compila/--ir/--controlla/--versione/--aiuto e il file
+// .dante diretto continuano a funzionare come in 0.6.
+// Codici di uscita: 0 ok; 1 errore del programma, avvisi del linter,
+// formattazione da correggere, test falliti o compilazione C fallita;
 // 2 uso sbagliato o file sorgente non trovato.
 const { ErroreDante } = require('./errori.js');
 const { controllaTipi } = require('./tipi.js');
 const { eseguiDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
+const { formattaDante } = require('./formatta.js');
+const { analizzaDante } = require('./analizza.js');
+const { diagnosticaDaErrore, formattaDiagnostica } = require('./diagnostica.js');
+const {
+  trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
+} = require('./progetto.js');
+const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 0.6.0';
+const VERSIONE = 'Dante 0.8.0';
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  node dante.js programma.dante              esegui con l'interprete
-  node dante.js --controlla programma.dante  controlla solo tipi e sintassi
-  node dante.js --ir programma.dante         stampa la IR tipizzata verificata
-  node dante.js --compila programma.dante [eseguibile]
-                                             compila in nativo via C (cc)
-  node dante.js --versione                   versione
-  node dante.js --aiuto                      questo aiuto
+  dante esegui [programma.dante] [--traccia]   esegui con l'interprete
+  dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
+  dante costruisci [programma.dante] [eseguibile] [--debug]
+                                               compila in nativo via C (cc);
+                                               --debug: -g -O0 e righe Dante in gdb
+  dante testa [file.dante|cartella]            esegue i test (test/*.dante del progetto)
+  dante formatta [programma.dante] [--scrivi|--verifica]
+                                               formatta (stdout, sul file, o controlla)
+  dante analizza [programma.dante] [--json]    linter: avvisi in italiano
+  dante ir programma.dante                     stampa la IR tipizzata verificata
+  dante nuovo <nome>                           crea un progetto (dante.toml)
+  dante installa [cartella]                    risolve le dipendenze e scrive dante.blocco
+  dante lsp                                    server LSP su stdio (editor)
+  dante versione                               versione
+  dante --aiuto                                questo aiuto
 
+Senza file, esegui/controlla/costruisci/testa usano il progetto dante.toml
+trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
+Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
+--versione funzionano ancora.
 Il compilatore C si sceglie con la variabile DANTE_CC (o CC), default "cc".
-Codici di uscita: 0 ok, 1 errore del programma o di compilazione C,
+Codici di uscita: 0 ok, 1 errore del programma/linter/test/compilazione C,
 2 uso sbagliato o file non trovato.`;
+
+const SOTTOCOMANDI = ['controlla', 'esegui', 'costruisci', 'testa', 'versione',
+  'formatta', 'analizza', 'nuovo', 'installa', 'lsp', 'ir', 'aiuto'];
 
 function leggiSorgente(fs, file) {
   try {
@@ -4460,12 +6357,37 @@ function leggiSorgente(fs, file) {
   }
 }
 
-function compilaNativo(fs, file, sorgente, eseguibileArg) {
+function chiediDaTerminale(fs) {
+  return (domanda) => {
+    if (domanda) process.stdout.write(domanda + ' ');
+    const byte = [];
+    const buf = Buffer.alloc(1);
+    while (fs.readSync(0, buf, 0, 1, null) > 0) {
+      if (buf[0] === 10) break;
+      byte.push(buf[0]);
+    }
+    let riga = Buffer.from(byte).toString('utf8');
+    if (riga.endsWith('\r')) riga = riga.slice(0, -1);
+    return riga;
+  };
+}
+
+// se il file è in un progetto con dipendenze, verifica il blocco (offline)
+function verificaProgettoDelFile(path, file) {
+  const trovato = trovaManifesto(path.dirname(path.resolve(file)));
+  if (trovato && trovato.manifesto.dipendenze.length) {
+    const risoluzione = risolviDipendenze(trovato.dir);
+    verificaBlocco(trovato.dir, risoluzione);
+  }
+  return trovato;
+}
+
+function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
   let eseguibile = eseguibileArg || file.replace(/\.dante$/, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
-  const codiceC = generaC(sorgente, file);
+  const codiceC = generaC(sorgente, file, { debug: !!opzioni.debug });
   try {
     fs.writeFileSync(fileC, codiceC);
   } catch (e) {
@@ -4473,7 +6395,9 @@ function compilaNativo(fs, file, sorgente, eseguibileArg) {
     process.exit(1);
   }
   const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
-  const argomenti = ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm'];
+  const argomenti = opzioni.debug
+    ? ['-std=c11', '-g', '-O0', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm']
+    : ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm'];
   const risultato = spawnSync(compilatore, argomenti, { encoding: 'utf8' });
   if (risultato.error) {
     if (risultato.error.code === 'ENOENT')
@@ -4488,54 +6412,225 @@ function compilaNativo(fs, file, sorgente, eseguibileArg) {
     if (risultato.stdout) console.error(risultato.stdout.trimEnd());
     process.exit(1);
   }
-  console.log(`Compilato: ${eseguibile} (sorgente C: ${fileC})`);
+  console.log(`Compilato: ${eseguibile} (sorgente C: ${fileC})` +
+    (opzioni.debug ? ' [debug: simboli -g, righe Dante con #line]' : ''));
+}
+
+function erroreUso(messaggio) {
+  if (messaggio) console.error(`Errore: ${messaggio}\n`);
+  console.error(AIUTO);
+  process.exit(2);
+}
+
+// analizza argv in { posizionali, flag }
+function leggiArgomenti(argv) {
+  const flag = {};
+  const posizionali = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (['--json', '--traccia', '--debug', '--scrivi', '--verifica'].includes(arg))
+      flag[arg.slice(2)] = true;
+    else if (arg === '--uscita' || arg === '-o') {
+      if (!argv[i + 1]) erroreUso(`${arg} vuole il nome dell'eseguibile`);
+      flag.uscita = argv[++i];
+    } else posizionali.push(arg);
+  }
+  return { posizionali, flag };
 }
 
 function avviaCLI(argv) {
   const fs = require('fs');
-  const [primo, secondo, terzo] = argv;
-  if (primo === '--aiuto' || primo === '-h' || primo === '--help') { console.log(AIUTO); return; }
-  if (primo === '--versione' || primo === '-v') { console.log(VERSIONE); return; }
-  const modalita = ['--compila', '--ir', '--controlla'].includes(primo) ? primo : null;
-  const file = modalita ? secondo : primo;
-  if (!file || file.startsWith('--')) {
-    console.error(AIUTO);
-    process.exit(2);
+  const path = require('path');
+  const { posizionali, flag } = leggiArgomenti(argv);
+  const [primo, secondo, terzo] = posizionali;
+
+  if (!primo || primo === '--aiuto' || primo === '-h' || primo === '--help' || primo === 'aiuto') {
+    console.log(AIUTO);
+    if (!primo) process.exit(2);
+    return;
   }
+  if (primo === '--versione' || primo === '-v' || primo === 'versione') {
+    console.log(VERSIONE);
+    return;
+  }
+  if (primo === 'lsp') { avviaLSP({ versione: '0.8.0' }); return; }
+  if (primo === 'nuovo') return comandoNuovo(fs, path, secondo);
+  if (primo === 'installa') return comandoInstalla(fs, path, secondo);
+  if (primo === 'testa') return comandoTesta(fs, path, secondo, flag);
+
+  // compatibilità 0.6: --compila/--ir/--controlla file, oppure file diretto
+  const compat = { '--compila': 'costruisci', '--ir': 'ir', '--controlla': 'controlla' };
+  let comando, file, eseguibileArg;
+  if (compat[primo]) {
+    comando = compat[primo]; file = secondo; eseguibileArg = terzo;
+  } else if (SOTTOCOMANDI.includes(primo)) {
+    comando = primo; file = secondo; eseguibileArg = terzo;
+  } else if (primo.endsWith('.dante')) {
+    comando = 'esegui'; file = primo;
+  } else {
+    erroreUso(`comando non riconosciuto: "${primo}" (comandi: ${SOTTOCOMANDI.join(', ')}, oppure un file .dante)`);
+  }
+  if (file && file.startsWith('--')) erroreUso(`opzione non riconosciuta: ${file}`);
+
+  // senza file: ingresso del progetto dante.toml dalla cartella corrente
+  let nomeProgetto = null;
+  if (!file) {
+    const trovato = trovaManifesto(process.cwd());
+    if (!trovato)
+      erroreUso(`"${comando}" vuole un file .dante (o un progetto con dante.toml nella cartella corrente)`);
+    file = path.join(trovato.dir, trovato.manifesto.ingresso);
+    nomeProgetto = trovato.manifesto.nome;
+  }
+
   const sorgente = leggiSorgente(fs, file);
   try {
-    if (modalita === '--controlla') {
+    verificaProgettoDelFile(path, file);
+    if (comando === 'controlla') {
       controllaTipi(sorgente, file);
-      console.log(`OK: ${file} supera sintassi e controllo dei tipi.`);
-    } else if (modalita === '--ir') {
+      if (flag.json)
+        console.log(JSON.stringify({ ok: true, diagnostiche: [] }, null, 2));
+      else console.log(`OK: ${file} supera sintassi e controllo dei tipi.`);
+    } else if (comando === 'analizza') {
+      controllaTipi(sorgente, file); // errori prima degli avvisi
+      const avvisi = analizzaDante(sorgente, file);
+      if (flag.json) {
+        console.log(JSON.stringify(
+          { ok: avvisi.length === 0, diagnostiche: avvisi }, null, 2));
+      } else if (!avvisi.length) {
+        console.log(`OK: nessun avviso del linter per ${file}.`);
+      } else {
+        for (const avviso of avvisi) console.log(formattaDiagnostica(avviso));
+        console.log(`${avvisi.length} avviso/i del linter per ${file}.`);
+      }
+      if (avvisi.length) process.exit(1);
+    } else if (comando === 'formatta') {
+      const formattato = formattaDante(sorgente, file);
+      if (flag.verifica) {
+        if (formattato !== sorgente) {
+          console.error(`${file} non è formattato: esegui "dante formatta --scrivi ${file}"`);
+          process.exit(1);
+        }
+        console.log(`OK: ${file} è già formattato.`);
+      } else if (flag.scrivi) {
+        fs.writeFileSync(file, formattato);
+        console.log(`Formattato: ${file}`);
+      } else {
+        process.stdout.write(formattato);
+      }
+    } else if (comando === 'ir') {
       process.stdout.write(stampaIR(generaIR(sorgente, file)));
-    } else if (modalita === '--compila') {
-      compilaNativo(fs, file, sorgente, terzo);
-    } else {
+    } else if (comando === 'costruisci') {
+      const uscita = flag.uscita || eseguibileArg ||
+        (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
+      compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+    } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => console.log(t),
-        chiedi: (domanda) => {
-          if (domanda) process.stdout.write(domanda + ' ');
-          const byte = [];
-          const buf = Buffer.alloc(1);
-          while (fs.readSync(0, buf, 0, 1, null) > 0) {
-            if (buf[0] === 10) break;
-            byte.push(buf[0]);
-          }
-          let riga = Buffer.from(byte).toString('utf8');
-          if (riga.endsWith('\r')) riga = riga.slice(0, -1);
-          return riga;
-        },
+        chiedi: chiediDaTerminale(fs),
+        traccia: flag.traccia ? (evento) => {
+          const dove = evento.file ? `${evento.file}:${evento.riga}` : `riga ${evento.riga}`;
+          const cosa = evento.tipo === 'chiamata'
+            ? `chiamata ${evento.nome}()` : evento.tipo;
+          console.error(`[traccia] ${dove}: ${cosa}`);
+        } : null,
       });
     }
   } catch (e) {
     if (e instanceof ErroreDante) {
-      console.error('Errore: ' + e.message);
+      if (flag.json) {
+        const diagnostiche = [diagnosticaDaErrore(e, file)];
+        const testo = JSON.stringify({ ok: false, diagnostiche }, null, 2);
+        if (comando === 'esegui') console.error(testo);
+        else console.log(testo);
+      } else {
+        console.error('Errore: ' + e.message);
+      }
       process.exit(1);
     }
     throw e;
   }
+}
+
+function comandoNuovo(fs, path, nome) {
+  if (!nome) erroreUso('"nuovo" vuole il nome del progetto: dante nuovo mio-progetto');
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(nome))
+    erroreUso(`nome di progetto non valido: "${nome}" (lettere, numeri, - e _)`);
+  const dir = path.resolve(nome);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length)
+    erroreUso(`la cartella ${nome} esiste già e non è vuota`);
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'dante.toml'),
+    `[progetto]\nnome = "${nome}"\nversione = "0.1.0"\ningresso = "principale.dante"\n\n[dipendenze]\n`);
+  fs.writeFileSync(path.join(dir, 'principale.dante'),
+    `# ${nome} — programma principale\nscrivi "Ciao dal progetto ${nome}!"\n`);
+  fs.writeFileSync(path.join(dir, 'test', 'prova.dante'),
+    '# Test del progetto: esegui con "dante testa"\n' +
+    'verifica(2 + 2 == 4, "la matematica funziona")\nscrivi "prova ok"\n');
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.dante/\n');
+  console.log(`Progetto creato: ${nome}/ (dante.toml, principale.dante, test/prova.dante)`);
+  console.log(`Provalo: cd ${nome} && dante esegui && dante testa`);
+}
+
+function comandoInstalla(fs, path, cartella) {
+  const dir = cartella ? path.resolve(cartella) : process.cwd();
+  try {
+    const risoluzione = risolviDipendenze(dir, { installa: true });
+    const fileBlocco = scriviBlocco(dir, risoluzione.blocco);
+    if (!risoluzione.dipendenze.length)
+      console.log('Nessuna dipendenza in dante.toml: dante.blocco scritto comunque.');
+    for (const dep of risoluzione.dipendenze)
+      console.log(dep.tipo === 'percorso'
+        ? `Dipendenza ${dep.nome}: percorso ${dep.percorso} (impronta ${dep.impronta.slice(0, 12)}…)`
+        : `Dipendenza ${dep.nome}: git ${dep.git} @ ${dep.revisione.slice(0, 12)}`);
+    console.log(`Bloccate in ${fileBlocco}`);
+  } catch (e) {
+    if (e instanceof ErroreDante) { console.error('Errore: ' + e.message); process.exit(1); }
+    throw e;
+  }
+}
+
+function comandoTesta(fs, path, argomento, flag) {
+  let fileTest = [];
+  if (argomento && argomento.endsWith('.dante')) {
+    fileTest = [path.resolve(argomento)];
+  } else {
+    const dir = argomento ? path.resolve(argomento) : process.cwd();
+    const trovato = trovaManifesto(dir);
+    const radice = trovato ? trovato.dir : dir;
+    const cartellaTest = path.join(radice, 'test');
+    if (fs.existsSync(cartellaTest))
+      fileTest = fs.readdirSync(cartellaTest)
+        .filter((f) => f.endsWith('.dante')).sort()
+        .map((f) => path.join(cartellaTest, f));
+    if (!fileTest.length) {
+      console.error(
+        `Errore: nessun test trovato in ${cartellaTest} (metti i test come file .dante in test/, usa verifica(condizione, "messaggio"))`);
+      process.exit(2);
+    }
+  }
+  let passati = 0;
+  const falliti = [];
+  for (const file of fileTest) {
+    const sorgente = leggiSorgente(fs, file);
+    const output = [];
+    try {
+      verificaProgettoDelFile(path, file);
+      eseguiDante(sorgente, {
+        nomeFile: file,
+        scrivi: (t) => output.push(t),
+        chiedi: () => '',
+      });
+      passati++;
+      console.log(`PASS ${path.basename(file)}`);
+    } catch (e) {
+      falliti.push(file);
+      console.log(`FAIL ${path.basename(file)}: ${e.message}`);
+      for (const riga of output) console.log(`    ${riga}`);
+    }
+  }
+  console.log(`test: ${passati} PASS, ${falliti.length} FAIL`);
+  if (falliti.length) process.exit(1);
 }
 
 module.exports = { avviaCLI, VERSIONE, AIUTO };
@@ -4552,6 +6647,15 @@ const { ControlloreTipi, controllaTipi } = require('./tipi.js');
 const { Interprete, eseguiDante } = require('./interprete.js');
 const { generaIR, abbassaProgramma, verificaIR, stampaIR } = require('./ir.js');
 const { generaC, generaCDaIR } = require('./backend-c.js');
+const { formattaDante } = require('./formatta.js');
+const { analizzaDante, analizzaAST } = require('./analizza.js');
+const {
+  creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
+} = require('./diagnostica.js');
+const {
+  leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
+} = require('./progetto.js');
+const { creaServerLSP, avviaLSP } = require('./lsp.js');
 const { avviaCLI, VERSIONE } = require('./cli.js');
 
 module.exports = {
@@ -4559,6 +6663,10 @@ module.exports = {
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
   generaC, generaCDaIR, avviaCLI, VERSIONE,
+  formattaDante, analizzaDante, analizzaAST,
+  creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
+  leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
+  creaServerLSP, avviaLSP,
 };
 
 });

@@ -5,7 +5,7 @@
 //   senza file:  Riga 3, colonna 5: messaggio
 //   solo riga:   Riga 3: messaggio        (compatibilità)
 class ErroreDante extends Error {
-  constructor(messaggio, posizione, nomeFile) {
+  constructor(messaggio, posizione, nomeFile, codice) {
     let riga = null, colonna = null;
     if (typeof posizione === 'number') riga = posizione;
     else if (posizione) {
@@ -23,6 +23,8 @@ class ErroreDante extends Error {
     this.colonna = colonna;
     this.nomeFile = nomeFile || null;
     this.span = posizione && typeof posizione === 'object' ? posizione : null;
+    // codice stabile per la diagnostica strutturata (0.7, src/diagnostica.js)
+    this.codice = codice || 'dante.errore';
   }
 }
 // span: { riga, colonna, fineRiga, fineColonna, inizio, fine, nomeFile? }

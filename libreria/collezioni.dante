@@ -1,0 +1,73 @@
+# Libreria standard Dante: utilità sulle collezioni.
+# Uso: importa "std/collezioni.dante"
+# I generics definiti dall'utente sono rimandati (SPECIFICA.md), quindi le
+# funzioni sono tipizzate per tipo di elemento: numeri e testi.
+# inverti/ordina restituiscono una lista nuova, l'originale non cambia.
+
+pubblica funzione inverti_numeri(numeri: lista[numero]) -> lista[numero] {
+    restituisci _inverti(numeri)
+}
+
+pubblica funzione inverti_testi(testi: lista[testo]) -> lista[testo] {
+    restituisci _inverti(testi)
+}
+
+# Ordine crescente.
+pubblica funzione ordina_numeri(numeri: lista[numero]) -> lista[numero] {
+    restituisci _ordina(numeri)
+}
+
+pubblica funzione ordina_testi(testi: lista[testo]) -> lista[testo] {
+    restituisci _ordina(testi)
+}
+
+# Primo elemento, o niente se la lista è vuota.
+pubblica funzione primo_numero(numeri: lista[numero]) -> forse numero {
+    restituisci _primo(numeri)
+}
+
+pubblica funzione primo_testo(testi: lista[testo]) -> forse testo {
+    restituisci _primo(testi)
+}
+
+pubblica funzione ultimo_numero(numeri: lista[numero]) -> forse numero {
+    restituisci _ultimo(numeri)
+}
+
+pubblica funzione ultimo_testo(testi: lista[testo]) -> forse testo {
+    restituisci _ultimo(testi)
+}
+
+pubblica funzione somma_numeri(numeri: lista[numero]) -> numero {
+    totale = 0
+    per n in numeri {
+        totale += n
+    }
+    restituisci totale
+}
+
+# Media aritmetica; lista vuota = esito di errore.
+pubblica funzione media_numeri(numeri: lista[numero]) -> esito[numero] {
+    se lunghezza(numeri) == 0 {
+        restituisci errore("media di una lista vuota")
+    }
+    restituisci successo(somma_numeri(numeri) / lunghezza(numeri))
+}
+
+pubblica funzione contiene_numero(numeri: lista[numero], cercato: numero) -> booleano {
+    per n in numeri {
+        se n == cercato {
+            restituisci vero
+        }
+    }
+    restituisci falso
+}
+
+pubblica funzione contiene_elemento(testi: lista[testo], cercato: testo) -> booleano {
+    per t in testi {
+        se t == cercato {
+            restituisci vero
+        }
+    }
+    restituisci falso
+}

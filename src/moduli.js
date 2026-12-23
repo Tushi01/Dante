@@ -10,6 +10,7 @@
 // prima di quello di chi lo importa, in ordine di import.
 const { ErroreDante } = require('./errori.js');
 const { analizzaSintassi } = require('./parser.js');
+const { trovaManifesto } = require('./progetto.js');
 
 function fsNode() {
   try { return require('fs'); } catch { return null; }
@@ -160,10 +161,29 @@ function globaliModulo(istruzioni, nomi = new Set()) {
   return nomi;
 }
 
+// Cartelle candidate della libreria standard (0.8): importa "std/testo.dante"
+// si risolve in <libreria>/testo.dante. Ordine: DANTE_LIBRERIA, libreria/
+// accanto al bundle dante.js, libreria/ alla radice del repo (src/).
+function radiciLibreria(opzioni) {
+  const path = pathNode();
+  if (!path) return [];
+  const radici = [];
+  if (opzioni.libreriaStd) radici.push(opzioni.libreriaStd);
+  if (typeof process !== 'undefined' && process.env && process.env.DANTE_LIBRERIA)
+    radici.push(process.env.DANTE_LIBRERIA);
+  if (typeof __dirname !== 'undefined') {
+    radici.push(path.join(__dirname, 'libreria'));
+    radici.push(path.join(__dirname, '..', 'libreria'));
+  }
+  return radici;
+}
+
 // Carica sorgente + moduli importati e restituisce le istruzioni unite
 // (moduli prima, in ordine di dipendenza). opzioni.leggiFile(percorso)
 // può sostituire la lettura da disco (test); senza file system (playground)
-// importa dà un errore italiano chiaro.
+// importa dà un errore italiano chiaro. Percorsi speciali (0.8):
+// "std/<modulo>.dante" dalla libreria standard e
+// "<nome-dipendenza>/<modulo>.dante" da dante.toml (vedi src/progetto.js).
 function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const istruzioni = analizzaSintassi(sorgente, nomeFile);
   if (!istruzioni.some((i) => i.tipo === 'importa')) return istruzioni;
@@ -177,14 +197,58 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const caricati = new Set();
   const pubblici = new Map(); // nome -> file che lo esporta
   const prefissiUsati = new Set();
+  const manifesti = new Map(); // dir -> trovaManifesto (cache)
+  // risolve il percorso scritto in importa in un percorso assoluto
+  function risolviImport(istr, fileCorrente) {
+    const scritto = istr.percorso;
+    if (scritto.startsWith('std/')) {
+      const resto = scritto.slice(4);
+      for (const radice of radiciLibreria(opzioni)) {
+        const candidato = path.resolve(radice, resto);
+        if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
+        if (fs && fs.existsSync(candidato)) return candidato;
+        if (!fs) return candidato;
+      }
+      throw new ErroreDante(
+        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni).join(', ') || 'nessuna cartella libreria'})`,
+        istr.span);
+    }
+    if (!fileCorrente)
+      throw new ErroreDante(
+        '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
+        istr.span);
+    // dipendenza di progetto: "nome-dipendenza/modulo.dante" da dante.toml
+    const primoSegmento = scritto.split('/')[0];
+    if (scritto.includes('/') && !scritto.startsWith('.')) {
+      const dirCorrente = path.dirname(fileCorrente);
+      if (!manifesti.has(dirCorrente)) manifesti.set(dirCorrente, trovaManifesto(dirCorrente));
+      const trovato = manifesti.get(dirCorrente);
+      const dep = trovato && trovato.manifesto.dipendenze.find((d) => d.nome === primoSegmento);
+      if (dep) {
+        const dirDep = dep.percorso
+          ? path.resolve(trovato.dir, dep.percorso)
+          : path.join(trovato.dir, '.dante', 'dipendenze', dep.nome);
+        const candidato = path.resolve(dirDep, scritto.slice(primoSegmento.length + 1));
+        if (!candidato.startsWith(dirDep + path.sep))
+          throw new ErroreDante(
+            `import fuori dalla dipendenza "${dep.nome}": "${scritto}"`, istr.span);
+        if (!dep.percorso && fs && !fs.existsSync(dirDep))
+          throw new ErroreDante(
+            `dipendenza git "${dep.nome}" non installata: esegui "dante installa" nella cartella del progetto`,
+            istr.span);
+        return candidato;
+      }
+    }
+    return path.resolve(path.dirname(fileCorrente), scritto);
+  }
   function carica(istrs, fileCorrente, catena) {
     for (const istr of istrs) {
       if (istr.tipo !== 'importa') continue;
-      if (!fileCorrente || !path)
+      if (!path)
         throw new ErroreDante(
           '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
           istr.span);
-      const percorso = path.resolve(path.dirname(fileCorrente), istr.percorso);
+      const percorso = risolviImport(istr, fileCorrente);
       let canonico = percorso;
       try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
       if (catena.includes(canonico))

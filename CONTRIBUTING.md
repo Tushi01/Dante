@@ -23,12 +23,16 @@ generato (CLI + playground), non si modifica a mano.
 
 ```sh
 node costruisci.js                      # src/ -> dante.js (dopo ogni modifica a src/)
-node dante.js esempi/ciao-mondo.dante   # esegui un esempio
-node dante.js --ir esempi/fibonacci.dante
-node dante.js --compila esempi/spesa.dante
-node test/test.js                       # test + conformità + sanitizer
+node dante.js esegui esempi/ciao-mondo.dante
+node dante.js ir esempi/fibonacci.dante
+node dante.js costruisci esempi/spesa.dante
+node dante.js formatta --verifica esempi/spesa.dante
+node dante.js analizza esempi/spesa.dante
+node test/test.js                       # tutta la suite
 node test/conformita.js                 # solo conformità (salta senza cc)
 node test/memoria.js                    # solo sanitizer/memoria (skip grazioso)
+node test/strumenti.js                  # solo 0.7 (CLI/formatter/linter/LSP)
+node test/ecosistema.js                 # solo 0.8 (libreria/pacchetti/tutorial)
 python3 costruisci-playground.py        # rigenera playground.html
 ```
 
@@ -53,9 +57,14 @@ Poi rigenera bundle e playground.
 - [x] 0.5 Runtime e memoria (conteggio dei riferimenti, sanitizer)
 - [x] 0.6 Funzionalità general purpose (moduli, strutture, enumerazioni,
   scegli, dizionari, esito; generics utente rimandati, vedi SPECIFICA.md)
-- [ ] 0.7 Esperienza sviluppatore (CLI stabile, formatter, LSP)
-- [ ] 0.8 Ecosistema (libreria standard, package manager)
+- [x] 0.7 Esperienza sviluppatore (CLI stabile, formatter, linter,
+  diagnostica JSON, LSP, debug)
+- [x] 0.8 Ecosistema (libreria standard, progetti/dipendenze bloccate,
+  tutorial testato, policy di compatibilità)
 - [ ] 1.0 Stabilità (CI multipiattaforma, specifica versionata)
 
 Dettagli in `docs/ROADMAP_TECNICA.md` e `docs/ARCHITETTURA_COMPILATORE.md`;
-ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`.
+ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`,
+compatibilità/deprecazione in `docs/COMPATIBILITA.md`, tutorial in
+`docs/TUTORIAL.md` (gli snippet `dante` sono eseguiti dai test: se li
+tocchi, devono continuare a girare).

@@ -421,4 +421,12 @@ assert.strictEqual(memoria.status, 0, 'test di memoria/sanitizer');
 const conteggioMemoria = /memoria: (\d+) PASS/.exec(memoria.stdout || '');
 passati += conteggioMemoria ? Number(conteggioMemoria[1]) : 0;
 
+// ---------- 0.7: esperienza sviluppatore (CLI/formatter/linter/LSP/debug) ----------
+passati += require('./strumenti.js').eseguiStrumenti();
+console.log('PASS strumenti 0.7 (CLI, formatter, linter, diagnostica, LSP, debug)');
+
+// ---------- 0.8: ecosistema (libreria standard, progetti, tutorial) ----------
+passati += require('./ecosistema.js').eseguiEcosistema();
+console.log('PASS ecosistema 0.8 (libreria standard, pacchetti, tutorial)');
+
 console.log(`\n${passati} test PASS, 0 FAIL`);

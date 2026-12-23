@@ -1,0 +1,295 @@
+'use strict';
+// Language Server Protocol (0.7): server su stdio, JSON-RPC con framing
+// Content-Length. Supporto onesto e minimo: initialize, sincronizzazione
+// completa dei documenti (didOpen/didChange/didClose) con
+// publishDiagnostics (errori di sintassi/tipi + avvisi del linter),
+// hover, completion e documentSymbol. Niente rename/formatting LSP,
+// niente riferimenti: vedi SPECIFICA.md.
+const { analizzaSintassi } = require('./parser.js');
+const { controllaTipi } = require('./tipi.js');
+const { analizzaAST } = require('./analizza.js');
+const { diagnosticaDaErrore } = require('./diagnostica.js');
+const { ErroreDante } = require('./errori.js');
+
+const DESCRIZIONI = {
+  scrivi: 'scrivi valori... — stampa valori separati da spazio e va a capo',
+  chiedi: 'chiedi "domanda" — legge una riga da tastiera (testo)',
+  se: 'se condizione { ... } altrimenti { ... }',
+  mentre: 'mentre condizione { ... } — ciclo con condizione',
+  ripeti: 'ripeti N volte { ... }',
+  per: 'per elemento in lista { ... }',
+  funzione: 'funzione nome(parametri) -> tipo { ... }',
+  restituisci: 'restituisci valore — esce dalla funzione',
+  struttura: 'struttura Nome { campo: tipo }',
+  enumerazione: 'enumerazione Nome { Variante, Altra(numero) }',
+  scegli: 'scegli valore { caso ... { } altrimenti { } } — pattern matching esaustivo',
+  importa: 'importa "modulo.dante" — anche "std/testo.dante" e dipendenze di progetto',
+  pubblica: 'pubblica — rende visibile fuori dal modulo',
+  prova: 'prova esito — propaga l\'errore alla funzione chiamante',
+  forse: 'forse T — un valore che può essere niente (niente null in Dante)',
+  niente: 'niente — il valore assente di un forse',
+  lunghezza: 'lunghezza(x) -> numero — elementi di lista/dizionario o caratteri di testo',
+  aggiungi: 'aggiungi(lista, elemento) — aggiunge in fondo alla lista',
+  numero: 'numero(testo) -> numero — converte un testo in numero',
+  testo: 'testo(x) -> testo — converte numero/booleano in testo',
+  casuale: 'casuale(minimo, massimo) -> numero — intero casuale inclusivo',
+  arrotonda: 'arrotonda(x) -> numero — intero più vicino',
+  oppure: 'oppure(forse, riserva) — valore presente o riserva',
+  successo: 'successo(valore) -> esito[T]',
+  errore: 'errore("messaggio") -> esito[T]',
+  chiavi: 'chiavi(dizionario) -> lista delle chiavi',
+  contiene: 'contiene(dizionario, chiave) -> booleano',
+  rimuovi: 'rimuovi(dizionario, chiave) -> booleano',
+  verifica: 'verifica(condizione, "messaggio") — ferma il programma se è falsa (per dante testa)',
+  leggi_file: 'leggi_file(percorso) -> esito[testo] — da std/file.dante',
+  scrivi_file: 'scrivi_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
+  esiste: 'esiste(percorso) -> booleano — da std/file.dante',
+  elenca_cartella: 'elenca_cartella(percorso) -> esito[lista[testo]] — da std/file.dante',
+  maiuscolo: 'maiuscolo(testo) -> testo — da std/testo.dante',
+  minuscolo: 'minuscolo(testo) -> testo — da std/testo.dante',
+  dividi: 'dividi(testo, separatore) -> lista[testo] — da std/testo.dante',
+  unisci: 'unisci(lista[testo], separatore) -> testo — da std/testo.dante',
+  radice: 'radice(x) -> numero — da std/matematica.dante',
+  potenza: 'potenza(base, esponente) -> numero — da std/matematica.dante',
+  ordina_numeri: 'ordina_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  ora: 'ora() -> numero — secondi Unix, da std/tempo.dante',
+};
+const PAROLE_COMPLETAMENTO = [
+  'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in', 'funzione',
+  'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
+  'e', 'o', 'non', 'salta', 'fermati', 'importa', 'pubblica', 'struttura',
+  'enumerazione', 'scegli', 'caso', 'prova',
+];
+
+function percorsoDaUri(uri) {
+  if (!uri || !uri.startsWith('file://')) return null;
+  try { return decodeURIComponent(new URL(uri).pathname); } catch { return null; }
+}
+
+function simboliDocumento(istruzioni) {
+  const simboli = [];
+  const intervallo = (nodo, lunghezzaNome) => ({
+    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 },
+    end: {
+      line: (nodo.riga || 1) - 1,
+      character: (nodo.colonna || 1) - 1 + (lunghezzaNome || 1),
+    },
+  });
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') {
+      const parametri = istr.parametri.map((p) =>
+        p.nome + (p.tipo ? `: ${p.tipo}` : '')).join(', ');
+      simboli.push({
+        name: istr.nome, kind: 12, // Function
+        detail: `funzione ${istr.nome}(${parametri})` +
+          (istr.tipoRestituito ? ` -> ${istr.tipoRestituito}` : ''),
+        range: intervallo(istr, 8), selectionRange: intervallo(istr, 8),
+      });
+    } else if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
+      const membri = istr.tipo === 'struttura' ? istr.campi : istr.varianti;
+      simboli.push({
+        name: istr.nome, kind: istr.tipo === 'struttura' ? 23 : 10, // Struct/Enum
+        detail: istr.tipo,
+        range: intervallo(istr, istr.tipo.length),
+        selectionRange: intervallo(istr, istr.tipo.length),
+        children: membri.map((m) => ({
+          name: m.nome, kind: istr.tipo === 'struttura' ? 8 : 22, // Field/EnumMember
+          detail: istr.tipo === 'struttura' ? m.tipo : m.tipi.join(', '),
+          range: intervallo(m, m.nome.length),
+          selectionRange: intervallo(m, m.nome.length),
+        })),
+      });
+    } else if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione &&
+               !simboli.some((s) => s.name === istr.nome)) {
+      simboli.push({
+        name: istr.nome, kind: 13, // Variable
+        detail: istr.tipoDichiarato || 'variabile',
+        range: intervallo(istr, istr.nome.length),
+        selectionRange: intervallo(istr, istr.nome.length),
+      });
+    }
+  }
+  return simboli;
+}
+
+// creaServerLSP({ invia(messaggio), esci(codice) }) -> { ricevi(messaggio) }
+// Separato dal trasporto stdio così i test lo guidano in processo e via
+// processo figlio con JSON-RPC scriptato.
+function creaServerLSP(opzioni = {}) {
+  const invia = opzioni.invia || (() => {});
+  const esci = opzioni.esci || (() => {});
+  const documenti = new Map(); // uri -> testo
+  let chiusuraRichiesta = false;
+
+  function diagnostiche(uri, testo) {
+    const percorso = percorsoDaUri(uri);
+    const risultato = [];
+    let istruzioni = null;
+    try {
+      istruzioni = analizzaSintassi(testo, percorso || undefined);
+    } catch (e) {
+      risultato.push(diagnosticaDaErrore(e, percorso));
+    }
+    if (istruzioni) {
+      try {
+        controllaTipi(testo, percorso || undefined);
+      } catch (e) {
+        if (e instanceof ErroreDante) risultato.push(diagnosticaDaErrore(e, percorso));
+      }
+      for (const avviso of analizzaAST(istruzioni, percorso || undefined))
+        risultato.push(avviso);
+    }
+    return risultato.map((d) => ({
+      range: {
+        start: { line: Math.max(0, (d.riga || 1) - 1), character: Math.max(0, (d.colonna || 1) - 1) },
+        end: { line: Math.max(0, (d.riga || 1) - 1), character: Math.max(0, (d.colonna || 1)) },
+      },
+      severity: d.severita === 'avviso' ? 2 : 1,
+      code: d.codice, source: 'dante', message: d.messaggio,
+    }));
+  }
+  function pubblicaDiagnostiche(uri) {
+    invia({
+      jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+      params: { uri, diagnostics: diagnostiche(uri, documenti.get(uri) || '') },
+    });
+  }
+  function parolaA(uri, posizione) {
+    const testo = documenti.get(uri) || '';
+    const riga = testo.split('\n')[posizione.line] || '';
+    let inizio = posizione.character;
+    let fine = posizione.character;
+    const carattereNome = /[A-Za-zÀ-ÖØ-öø-ÿ0-9_]/;
+    while (inizio > 0 && carattereNome.test(riga[inizio - 1])) inizio--;
+    while (fine < riga.length && carattereNome.test(riga[fine])) fine++;
+    return riga.slice(inizio, fine);
+  }
+
+  function ricevi(messaggio) {
+    const { id, method, params } = messaggio;
+    const rispondi = (result) => {
+      if (id !== undefined) invia({ jsonrpc: '2.0', id, result });
+    };
+    switch (method) {
+      case 'initialize':
+        rispondi({
+          capabilities: {
+            textDocumentSync: 1, // Full
+            hoverProvider: true,
+            completionProvider: { triggerCharacters: ['.'] },
+            documentSymbolProvider: true,
+          },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '0.8.0' },
+        });
+        break;
+      case 'initialized': break;
+      case 'shutdown':
+        chiusuraRichiesta = true;
+        rispondi(null);
+        break;
+      case 'exit':
+        esci(chiusuraRichiesta ? 0 : 1);
+        break;
+      case 'textDocument/didOpen':
+        documenti.set(params.textDocument.uri, params.textDocument.text);
+        pubblicaDiagnostiche(params.textDocument.uri);
+        break;
+      case 'textDocument/didChange': {
+        const cambiamenti = params.contentChanges || [];
+        if (cambiamenti.length)
+          documenti.set(params.textDocument.uri,
+            cambiamenti[cambiamenti.length - 1].text);
+        pubblicaDiagnostiche(params.textDocument.uri);
+        break;
+      }
+      case 'textDocument/didClose':
+        documenti.delete(params.textDocument.uri);
+        invia({
+          jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+          params: { uri: params.textDocument.uri, diagnostics: [] },
+        });
+        break;
+      case 'textDocument/hover': {
+        const parola = parolaA(params.textDocument.uri, params.position);
+        let descrizione = DESCRIZIONI[parola] || null;
+        if (!descrizione && parola) {
+          try {
+            const istruzioni = analizzaSintassi(documenti.get(params.textDocument.uri) || '');
+            const simbolo = simboliDocumento(istruzioni).find((s) => s.name === parola);
+            if (simbolo) descrizione = simbolo.detail;
+          } catch { /* documento non valido: niente hover */ }
+        }
+        rispondi(descrizione
+          ? { contents: { kind: 'markdown', value: '```dante\n' + descrizione + '\n```' } }
+          : null);
+        break;
+      }
+      case 'textDocument/completion': {
+        const elementi = [
+          ...PAROLE_COMPLETAMENTO.map((p) => ({ label: p, kind: 14 })), // Keyword
+          ...Object.keys(DESCRIZIONI)
+            .filter((p) => !PAROLE_COMPLETAMENTO.includes(p))
+            .map((p) => ({ label: p, kind: 3, detail: DESCRIZIONI[p] })), // Function
+        ];
+        try {
+          const istruzioni = analizzaSintassi(documenti.get(params.textDocument.uri) || '');
+          for (const simbolo of simboliDocumento(istruzioni))
+            if (!elementi.some((e) => e.label === simbolo.name))
+              elementi.push({ label: simbolo.name, kind: 6, detail: simbolo.detail });
+        } catch { /* documento non valido: solo parole chiave */ }
+        rispondi(elementi);
+        break;
+      }
+      case 'textDocument/documentSymbol': {
+        let simboli = [];
+        try {
+          simboli = simboliDocumento(
+            analizzaSintassi(documenti.get(params.textDocument.uri) || ''));
+        } catch { simboli = []; }
+        rispondi(simboli);
+        break;
+      }
+      default:
+        if (id !== undefined)
+          invia({
+            jsonrpc: '2.0', id,
+            error: { code: -32601, message: `metodo non supportato da dante-lsp: ${method}` },
+          });
+        break;
+    }
+  }
+  return { ricevi, documenti };
+}
+
+// trasporto stdio: framing Content-Length come da specifica LSP
+function avviaLSP(opzioni = {}) {
+  const server = creaServerLSP({
+    versione: opzioni.versione,
+    invia: (messaggio) => {
+      const corpo = JSON.stringify(messaggio);
+      process.stdout.write(
+        `Content-Length: ${Buffer.byteLength(corpo, 'utf8')}\r\n\r\n${corpo}`);
+    },
+    esci: (codice) => process.exit(codice),
+  });
+  let buffer = Buffer.alloc(0);
+  process.stdin.on('data', (pezzo) => {
+    buffer = Buffer.concat([buffer, pezzo]);
+    for (;;) {
+      const fineIntestazione = buffer.indexOf('\r\n\r\n');
+      if (fineIntestazione < 0) return;
+      const intestazione = buffer.slice(0, fineIntestazione).toString('utf8');
+      const m = /Content-Length:\s*(\d+)/i.exec(intestazione);
+      if (!m) { buffer = buffer.slice(fineIntestazione + 4); continue; }
+      const lunghezza = parseInt(m[1], 10);
+      const inizio = fineIntestazione + 4;
+      if (buffer.length < inizio + lunghezza) return;
+      const corpo = buffer.slice(inizio, inizio + lunghezza).toString('utf8');
+      buffer = buffer.slice(inizio + lunghezza);
+      try { server.ricevi(JSON.parse(corpo)); } catch { /* messaggio rotto: ignora */ }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento };

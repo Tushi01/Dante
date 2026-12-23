@@ -8,7 +8,7 @@
 const { ErroreDante } = require('./errori.js');
 const {
   controllaTipi, eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
-  eDizionario, partiDizionario, compatibile, INCORPORATE,
+  eDizionario, partiDizionario, compatibile, INCORPORATE, PRIMITIVE,
 } = require('./tipi.js');
 const { raccogliSlot } = require('./interprete.js');
 
@@ -626,7 +626,9 @@ class GeneratoreFunzione {
       const op = { lunghezza: 'lunghezza', aggiungi: 'aggiungi', numero: 'converti_numero',
         testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure',
         successo: 'esito_successo', errore: 'esito_errore', chiavi: 'chiavi',
-        contiene: 'contiene', rimuovi: 'rimuovi' }[nome];
+        contiene: 'contiene', rimuovi: 'rimuovi' }[nome]
+        || (nome === '_dividi' ? 'dividi_testo' : nome.replace(/^_/, ''));
+        // 0.7/0.8: verifica e primitive std (dividi aritmetica già esiste)
       let args = argomenti;
       if (nome === 'aggiungi') {
         const lista = argomenti[0].tipo === 'lista[sconosciuto]'
@@ -1108,11 +1110,35 @@ function verificaIstruzione(istr, ctx) {
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
       break;
     }
+    case 'inverti': case 'ordina':
+      arity(1); risultato();
+      if (!eLista(tipi[0]) || istr.tipo !== tipi[0])
+        errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      if (istr.op === 'ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipi[0])))
+        errore(`ordina su ${tipi[0]}`, istr.span);
+      break;
+    case 'primo': case 'ultimo':
+      arity(1); risultato();
+      if (!eLista(tipi[0]) || istr.tipo !== `forse ${dentroLista(tipi[0])}`)
+        errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    default: {
+      // 0.7/0.8: verifica e primitive della libreria standard, firme in tipi.js
+      const firmaP = PRIMITIVE[istr.op] || PRIMITIVE['_' + istr.op] ||
+        (istr.op === 'dividi_testo' ? PRIMITIVE._dividi : null);
+      if (!firmaP) errore(`operazione IR sconosciuta "${istr.op}"`, istr.span);
+      arity(firmaP.argomenti.length);
+      risultato(firmaP.restituisce);
+      firmaP.argomenti.forEach((atteso, i) => {
+        if (!compatibile(atteso, tipi[i]))
+          errore(`${istr.op}: argomento ${i + 1} ${tipi[i]} invece di ${atteso}`, istr.span);
+      });
+      break;
+    }
     case 'stampa':
       if (istr.risultato) errore('stampa non deve avere risultato', istr.span);
       if (!tipi.length) errore('stampa senza valori', istr.span);
       break;
-    default: errore(`operazione IR sconosciuta "${istr.op}"`, istr.span);
   }
 }
 

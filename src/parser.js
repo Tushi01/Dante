@@ -40,7 +40,8 @@ class Parser {
       istruzioni.push(this.istruzione());
       this.saltaSeparatori();
     }
-    this.aspetta('}', 'manca la graffa chiusa } per chiudere il blocco');
+    const chiusa = this.aspetta('}', 'manca la graffa chiusa } per chiudere il blocco');
+    istruzioni.fineRiga = chiusa.riga; // per il formatter (commenti finali)
     return istruzioni;
   }
   istruzione() {
@@ -141,8 +142,10 @@ class Parser {
           if (this.guarda().tipo === ',') this.avanza();
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } della struttura');
-        return this.nodo({ tipo: 'struttura', nome, campi }, t);
+        const chiusaS = this.aspetta('}', 'manca la graffa chiusa } della struttura');
+        const nodoS = this.nodo({ tipo: 'struttura', nome, campi }, t);
+        nodoS.fineRiga = chiusaS.riga;
+        return nodoS;
       }
       case 'ENUMERAZIONE': {
         this.avanza();
@@ -164,8 +167,10 @@ class Parser {
           if (this.guarda().tipo === ',') this.avanza();
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
-        return this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+        const chiusaE = this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
+        const nodoE = this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+        nodoE.fineRiga = chiusaE.riga;
+        return nodoE;
       }
       case 'SCEGLI': {
         this.avanza();
@@ -183,8 +188,10 @@ class Parser {
           }
           this.saltaSeparatori();
         }
-        this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
-        return this.nodo({ tipo: 'scegli', valore, casi }, t);
+        const chiusaSc = this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
+        const nodoSc = this.nodo({ tipo: 'scegli', valore, casi }, t);
+        nodoSc.fineRiga = chiusaSc.riga;
+        return nodoSc;
       }
       case 'NOME': {
         // dichiarazione con tipo: nome: tipo = valore
@@ -437,8 +444,8 @@ class Parser {
   }
 }
 
-function analizzaSintassi(sorgente, nomeFile) {
-  return new Parser(tokenizza(sorgente, nomeFile)).programma();
+function analizzaSintassi(sorgente, nomeFile, opzioni = {}) {
+  return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
 }
 
 module.exports = { Parser, analizzaSintassi };

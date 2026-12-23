@@ -10,7 +10,7 @@ const PAROLE_CHIAVE = new Set([
   'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
 ]);
 
-function tokenizza(sorgente, nomeFile) {
+function tokenizza(sorgente, nomeFile, opzioni = {}) {
   // Blocchi con graffe { } come Rust/Go: l'indentazione è solo estetica.
   // Le istruzioni finiscono a fine riga, con ; oppure davanti a }.
   const token = [];
@@ -33,7 +33,15 @@ function tokenizza(sorgente, nomeFile) {
       continue;
     }
     if (c === ' ' || c === '\t' || c === '\r') { avanzaCarattere(); continue; }
-    if (c === '#') { while (i < sorgente.length && sorgente[i] !== '\n') avanzaCarattere(); continue; }
+    if (c === '#') {
+      while (i < sorgente.length && sorgente[i] !== '\n') avanzaCarattere();
+      // il formatter (0.7) chiede i commenti per conservarli
+      if (opzioni.commenti)
+        opzioni.commenti.push({
+          testo: sorgente.slice(i0, i).trimEnd(), riga: r0, colonna: c0,
+        });
+      continue;
+    }
     if (c === '"') {
       avanzaCarattere();
       let valore = '';

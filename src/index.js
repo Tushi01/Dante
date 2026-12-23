@@ -8,6 +8,15 @@ const { ControlloreTipi, controllaTipi } = require('./tipi.js');
 const { Interprete, eseguiDante } = require('./interprete.js');
 const { generaIR, abbassaProgramma, verificaIR, stampaIR } = require('./ir.js');
 const { generaC, generaCDaIR } = require('./backend-c.js');
+const { formattaDante } = require('./formatta.js');
+const { analizzaDante, analizzaAST } = require('./analizza.js');
+const {
+  creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
+} = require('./diagnostica.js');
+const {
+  leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
+} = require('./progetto.js');
+const { creaServerLSP, avviaLSP } = require('./lsp.js');
 const { avviaCLI, VERSIONE } = require('./cli.js');
 
 module.exports = {
@@ -15,4 +24,8 @@ module.exports = {
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
   generaC, generaCDaIR, avviaCLI, VERSIONE,
+  formattaDante, analizzaDante, analizzaAST,
+  creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
+  leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
+  creaServerLSP, avviaLSP,
 };

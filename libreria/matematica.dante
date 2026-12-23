@@ -1,0 +1,43 @@
+# Libreria standard Dante: matematica.
+# Uso: importa "std/matematica.dante"
+# Gli angoli di seno/coseno sono in radianti.
+
+pubblica pi_greco = 3.141592653589793
+
+pubblica funzione radice(x: numero) -> numero {
+    restituisci _radice(x)
+}
+
+pubblica funzione potenza(base: numero, esponente: numero) -> numero {
+    restituisci _potenza(base, esponente)
+}
+
+pubblica funzione assoluto(x: numero) -> numero {
+    restituisci _assoluto(x)
+}
+
+pubblica funzione minimo(a: numero, b: numero) -> numero {
+    restituisci _minimo(a, b)
+}
+
+pubblica funzione massimo(a: numero, b: numero) -> numero {
+    restituisci _massimo(a, b)
+}
+
+# Intero più grande non superiore a x: pavimento(2.9) è 2.
+pubblica funzione pavimento(x: numero) -> numero {
+    restituisci _pavimento(x)
+}
+
+# Intero più piccolo non inferiore a x: soffitto(2.1) è 3.
+pubblica funzione soffitto(x: numero) -> numero {
+    restituisci _soffitto(x)
+}
+
+pubblica funzione seno(angolo: numero) -> numero {
+    restituisci _seno(angolo)
+}
+
+pubblica funzione coseno(angolo: numero) -> numero {
+    restituisci _coseno(angolo)
+}
