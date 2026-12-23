@@ -1,0 +1,16 @@
+# Modulo di esempio: solo le dichiarazioni "pubblica" si vedono fuori.
+# quadrato è privata: si usa solo dentro questo modulo.
+funzione quadrato(n: numero) -> numero {
+    restituisci n * n
+}
+
+pubblica funzione ipotenusa(a: numero, b: numero) -> numero {
+    restituisci quadrato(a) + quadrato(b)
+}
+
+pubblica struttura Punto {
+    x: numero
+    y: numero
+}
+
+pubblica costante_esempio = 42

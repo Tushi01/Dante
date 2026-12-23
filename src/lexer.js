@@ -6,6 +6,8 @@ const PAROLE_CHIAVE = new Set([
   'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in',
   'funzione', 'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
   'e', 'o', 'non', 'salta', 'fermati',
+  // 0.6: moduli, strutture, enumerazioni, pattern matching, errori esito
+  'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
 ]);
 
 function tokenizza(sorgente, nomeFile) {
@@ -76,7 +78,7 @@ function tokenizza(sorgente, nomeFile) {
       token.push({ tipo: due, valore: due, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if ('+-*/%=<>(),:[]{};'.includes(c)) {
+    if ('+-*/%=<>(),:[]{};.'.includes(c)) {
       avanzaCarattere();
       token.push({ tipo: c, valore: c, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;

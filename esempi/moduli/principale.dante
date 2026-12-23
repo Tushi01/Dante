@@ -1,0 +1,8 @@
+# Programma che importa un modulo (percorso relativo a questo file).
+# Eseguilo da terminale: node dante.js esempi/moduli/principale.dante
+importa "matematica.dante"
+
+p = Punto(x: 3, y: 4)
+scrivi "punto:", p
+scrivi "ipotenusa al quadrato:", ipotenusa(p.x, p.y)
+scrivi "costante dal modulo:", costante_esempio

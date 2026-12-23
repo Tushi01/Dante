@@ -113,46 +113,186 @@ class Parser {
       }
       case 'SALTA': this.avanza(); this.fineRiga(); return this.nodo({ tipo: 'salta' }, t);
       case 'FERMATI': this.avanza(); this.fineRiga(); return this.nodo({ tipo: 'fermati' }, t);
+      case 'IMPORTA': {
+        this.avanza();
+        const percorso = this.aspetta('TESTO', 'dopo "importa" serve il percorso del file tra virgolette, esempio: importa "utilita.dante"');
+        this.fineRiga();
+        return this.nodo({ tipo: 'importa', percorso: percorso.valore }, t);
+      }
+      case 'PUBBLICA': {
+        this.avanza();
+        const decl = this.istruzione();
+        if (!['funzione', 'struttura', 'enumerazione'].includes(decl.tipo) &&
+            !(decl.tipo === 'assegna' && decl.nome && decl.operatore === '='))
+          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione o alla creazione di una variabile globale', t.span);
+        decl.pubblica = true;
+        return decl;
+      }
+      case 'STRUTTURA': {
+        this.avanza();
+        const nome = this.aspetta('NOME', 'dopo "struttura" serve il nome, esempio: struttura Persona { ... }').valore;
+        this.aspetta('{', 'manca la graffa aperta { per i campi della struttura');
+        const campi = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          const cTok = this.aspetta('NOME', 'campo della struttura non valido: scrivi nome: tipo');
+          this.aspetta(':', 'dopo il nome del campo serve : e il tipo, esempio: eta: numero');
+          campi.push({ nome: cTok.valore, tipo: this.tipo(), riga: cTok.riga, colonna: cTok.colonna, span: cTok.span });
+          if (this.guarda().tipo === ',') this.avanza();
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } della struttura');
+        return this.nodo({ tipo: 'struttura', nome, campi }, t);
+      }
+      case 'ENUMERAZIONE': {
+        this.avanza();
+        const nome = this.aspetta('NOME', 'dopo "enumerazione" serve il nome, esempio: enumerazione Colore { ... }').valore;
+        this.aspetta('{', 'manca la graffa aperta { per le varianti');
+        const varianti = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          const vTok = this.aspetta('NOME', 'variante non valida: scrivi il nome della variante');
+          const tipi = [];
+          if (this.accetta('(')) {
+            if (this.guarda().tipo !== ')') {
+              tipi.push(this.tipo());
+              while (this.accetta(',')) tipi.push(this.tipo());
+            }
+            this.aspetta(')', 'manca la parentesi chiusa nei valori della variante');
+          }
+          varianti.push({ nome: vTok.valore, tipi, riga: vTok.riga, colonna: vTok.colonna, span: vTok.span });
+          if (this.guarda().tipo === ',') this.avanza();
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
+        return this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+      }
+      case 'SCEGLI': {
+        this.avanza();
+        const valore = this.espressione();
+        this.aspetta('{', 'manca la graffa aperta { dopo il valore di "scegli"');
+        const casi = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          if (this.accetta('ALTRIMENTI')) {
+            casi.push({ modello: { tipo: 'altrimenti' }, corpo: this.blocco() });
+          } else {
+            this.aspetta('CASO', 'dentro "scegli" servono "caso ..." oppure "altrimenti"');
+            const modello = this.modello();
+            casi.push({ modello, corpo: this.blocco() });
+          }
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
+        return this.nodo({ tipo: 'scegli', valore, casi }, t);
+      }
       case 'NOME': {
-        const nome = this.avanza().valore;
-        let tipoDichiarato = null;
-        if (this.guarda().tipo === ':') { this.avanza(); tipoDichiarato = this.tipo(); }
-        if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
-          const operatore = this.avanza().tipo;
-          if (tipoDichiarato && operatore !== '=')
-            throw new ErroreDante('con il tipo dichiarato usa = per creare la variabile, non ' + operatore, t.span);
+        // dichiarazione con tipo: nome: tipo = valore
+        if (this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
+          const nome = this.avanza().valore;
+          this.avanza(); // :
+          const tipoDichiarato = this.tipo();
+          if (this.guarda().tipo !== '=')
+            throw new ErroreDante('dopo il tipo serve = e un valore', t.span);
+          this.avanza();
           const valore = this.espressione();
           this.fineRiga();
-          return this.nodo({ tipo: 'assegna', nome, operatore, valore, tipoDichiarato }, t);
+          return this.nodo({ tipo: 'assegna', nome, destinazione: null, operatore: '=', valore, tipoDichiarato }, t);
         }
-        if (tipoDichiarato) throw new ErroreDante('dopo il tipo serve = e un valore', t.span);
-        this.pos--; // chiamata di funzione come istruzione
-        const expr = this.espressione();
-        this.fineRiga();
-        return this.nodo({ tipo: 'espressione', expr }, t);
+        return this.espressioneOAssegna(t);
       }
-      default: {
-        const expr = this.espressione();
-        this.fineRiga();
-        return this.nodo({ tipo: 'espressione', expr }, t);
-      }
+      default:
+        return this.espressioneOAssegna(t);
     }
   }
-  tipo() {
-    let forse = false;
-    if (this.accetta('FORSE')) forse = true;
-    if (!forse && this.guarda().tipo === 'NIENTE') { this.avanza(); return 'niente'; }
-    if (forse && this.guarda().tipo === 'NIENTE')
-      throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
-    const nome = this.aspetta('NOME', 'serve un tipo: numero, testo, booleano, lista[...] o forse numero').valore;
-    let t = nome;
-    if (nome === 'lista') {
-      this.aspetta('[', 'scrivi lista[numero], lista[testo]...');
-      const interno = this.tipo();
-      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo lista');
-      t = `lista[${interno}]`;
+  // espressione come istruzione, oppure assegnazione a variabile, campo
+  // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
+  espressioneOAssegna(t) {
+    const expr = this.espressione();
+    if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
+      const operatore = this.avanza().tipo;
+      let radice = expr;
+      while (radice.tipo === 'campo' || radice.tipo === 'indice')
+        radice = radice.tipo === 'campo' ? radice.oggetto : radice.lista;
+      if (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome')
+        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...) o a un elemento (lista[0] = ...)', t.span);
+      const valore = this.espressione();
+      this.fineRiga();
+      return this.nodo({
+        tipo: 'assegna', nome: expr.tipo === 'nome' ? expr.nome : null,
+        destinazione: expr.tipo === 'nome' ? null : expr,
+        operatore, valore, tipoDichiarato: null,
+      }, t);
     }
-    return forse ? `forse ${t}` : t;
+    this.fineRiga();
+    return this.nodo({ tipo: 'espressione', expr }, t);
+  }
+  // modello di un caso in scegli: letterale, niente, Nome.Variante[(nomi)],
+  // successo(nome), errore(nome), oppure un nome che cattura il valore
+  modello() {
+    const t = this.guarda();
+    if (t.tipo === 'NUMERO' || t.tipo === 'TESTO' || t.tipo === 'VERO' || t.tipo === 'FALSO' || t.tipo === 'NIENTE') {
+      this.avanza();
+      const valore = t.tipo === 'VERO' ? true : t.tipo === 'FALSO' ? false
+        : t.tipo === 'NIENTE' ? null : t.valore;
+      return this.nodo({ tipo: 'letterale', valore }, t);
+    }
+    if (t.tipo === '-') {
+      this.avanza();
+      const n = this.aspetta('NUMERO', 'dopo - in un caso serve un numero');
+      return this.nodo({ tipo: 'letterale', valore: -n.valore }, t);
+    }
+    const nomeTok = this.aspetta('NOME',
+      'modello non valido: usa un valore (caso 1), una variante (caso Colore.Rosso), successo(nome), errore(nome) o un nome');
+    if (this.accetta('.')) {
+      const variante = this.aspetta('NOME', 'dopo il punto serve il nome della variante').valore;
+      const nomi = [];
+      if (this.accetta('(')) {
+        if (this.guarda().tipo !== ')') {
+          nomi.push(this.aspetta('NOME', 'nei valori della variante servono nomi da catturare (o _)').valore);
+          while (this.accetta(',')) nomi.push(this.aspetta('NOME', 'nei valori della variante servono nomi da catturare (o _)').valore);
+        }
+        this.aspetta(')', 'manca la parentesi chiusa nel modello');
+      }
+      return this.nodo({ tipo: 'variante', nomeTipo: nomeTok.valore, variante, nomi }, nomeTok);
+    }
+    if ((nomeTok.valore === 'successo' || nomeTok.valore === 'errore') && this.guarda().tipo === '(') {
+      this.avanza();
+      const nome = this.aspetta('NOME', `scrivi caso ${nomeTok.valore}(nome) per catturare il valore`).valore;
+      this.aspetta(')', 'manca la parentesi chiusa nel modello');
+      return this.nodo({ tipo: nomeTok.valore, nome }, nomeTok);
+    }
+    return this.nodo({ tipo: 'cattura', nome: nomeTok.valore }, nomeTok);
+  }
+  tipo() {
+    if (this.accetta('FORSE')) {
+      if (this.guarda().tipo === 'NIENTE')
+        throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
+      return `forse ${this.tipo()}`;
+    }
+    if (this.accetta('NIENTE')) return 'niente';
+    const nome = this.aspetta('NOME',
+      'serve un tipo: numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o il nome di una struttura/enumerazione').valore;
+    if (nome === 'lista' || nome === 'esito') {
+      this.aspetta('[', nome === 'lista' ? 'scrivi lista[numero], lista[testo]...' : 'scrivi esito[numero], esito[testo]...');
+      const interno = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo');
+      return `${nome}[${interno}]`;
+    }
+    if (nome === 'dizionario') {
+      this.aspetta('[', 'scrivi dizionario[testo, numero]: prima il tipo della chiave, poi del valore');
+      const chiave = this.tipo();
+      this.aspetta(',', 'nel tipo dizionario serve la virgola: dizionario[testo, numero]');
+      const valore = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo dizionario');
+      return `dizionario[${chiave}, ${valore}]`;
+    }
+    // nome qualificato di un modulo importato: modulo.Persona
+    if (this.accetta('.')) {
+      const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
+      return `${nome}.${secondo}`;
+    }
+    return nome;
   }
   fineRiga() {
     const tipo = this.guarda().tipo;
@@ -197,6 +337,10 @@ class Parser {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
+    if (t.tipo === 'PROVA') {
+      this.avanza();
+      return this.nodo({ tipo: 'prova', expr: this.unaria() }, t);
+    }
     return this.postfissa();
   }
   postfissa() {
@@ -209,17 +353,33 @@ class Parser {
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
         expr = this.nodo({ tipo: 'indice', lista: expr, indice }, tok);
-      } else if (this.guarda().tipo === '(' && expr.tipo === 'nome') {
+      } else if (this.guarda().tipo === '.') {
+        const tok = this.avanza();
+        const campo = this.aspetta('NOME', 'dopo il punto serve il nome del campo, esempio: persona.eta');
+        expr = this.nodo({ tipo: 'campo', oggetto: expr, campo: campo.valore }, tok);
+      } else if (this.guarda().tipo === '(' && (expr.tipo === 'nome' || expr.tipo === 'campo')) {
         const tok = this.avanza();
         const argomenti = [];
+        const argomentiNominati = [];
+        const leggiArgomento = () => {
+          this.saltaSeparatori();
+          // argomento nominato per costruire una struttura: Persona(eta: 20)
+          if (this.guarda().tipo === 'NOME' && this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
+            const nTok = this.avanza(); this.avanza();
+            argomentiNominati.push({ nome: nTok.valore, valore: this.espressione(), span: nTok.span });
+          } else argomenti.push(this.espressione());
+        };
         this.saltaSeparatori();
         if (this.guarda().tipo !== ')') {
-          argomenti.push(this.espressione());
-          while (this.accetta(',')) { this.saltaSeparatori(); argomenti.push(this.espressione()); }
+          leggiArgomento();
+          while (this.accetta(',')) leggiArgomento();
         }
         this.saltaSeparatori();
         this.aspetta(')', 'manca la parentesi chiusa');
-        expr = this.nodo({ tipo: 'chiamata', nome: expr.nome, argomenti }, expr.span ? { riga: expr.riga, colonna: expr.colonna, span: expr.span } : tok);
+        const campi = expr.tipo === 'nome'
+          ? { tipo: 'chiamata', nome: expr.nome, oggetto: null, variante: null, argomenti, argomentiNominati }
+          : { tipo: 'chiamata', nome: null, oggetto: expr.oggetto, variante: expr.campo, argomenti, argomentiNominati };
+        expr = this.nodo(campi, expr.span ? { riga: expr.riga, colonna: expr.colonna, span: expr.span } : tok);
       } else break;
     }
     return expr;
@@ -253,6 +413,23 @@ class Parser {
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
         return this.nodo({ tipo: 'lista', elementi }, t);
+      }
+      case '{': {
+        // dizionario letterale: {"pane": 2, "latte": 1} ({} = vuoto)
+        const coppie = [];
+        this.saltaSeparatori();
+        if (this.guarda().tipo !== '}') {
+          const leggiCoppia = () => {
+            const chiave = this.espressione();
+            this.aspetta(':', 'in un dizionario ogni chiave vuole : e un valore, esempio: {"pane": 2}');
+            coppie.push({ chiave, valore: this.espressione() });
+          };
+          leggiCoppia();
+          while (this.accetta(',')) { this.saltaSeparatori(); leggiCoppia(); }
+        }
+        this.saltaSeparatori();
+        this.aspetta('}', 'manca la graffa chiusa } del dizionario');
+        return this.nodo({ tipo: 'dizionario', coppie }, t);
       }
       default:
         throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);

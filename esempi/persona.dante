@@ -1,0 +1,17 @@
+# Strutture: dati con campi nominati e tipizzati
+struttura Persona {
+    nome: testo
+    eta: numero
+    citta: testo
+}
+
+tushi = Persona(nome: "Tushi", eta: 20, citta: "Roma")
+tushi.eta += 1
+scrivi tushi
+scrivi tushi.nome, "ha", tushi.eta, "anni e vive a", tushi.citta
+
+amici = [Persona(nome: "Ada", eta: 36, citta: "Torino"),
+         Persona(nome: "Leo", eta: 22, citta: "Milano")]
+per amico in amici {
+    scrivi amico.nome, "di", amico.citta
+}

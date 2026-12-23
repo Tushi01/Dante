@@ -73,6 +73,8 @@ const PAROLE_CHIAVE = new Set([
   'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in',
   'funzione', 'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
   'e', 'o', 'non', 'salta', 'fermati',
+  // 0.6: moduli, strutture, enumerazioni, pattern matching, errori esito
+  'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
 ]);
 
 function tokenizza(sorgente, nomeFile) {
@@ -143,7 +145,7 @@ function tokenizza(sorgente, nomeFile) {
       token.push({ tipo: due, valore: due, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if ('+-*/%=<>(),:[]{};'.includes(c)) {
+    if ('+-*/%=<>(),:[]{};.'.includes(c)) {
       avanzaCarattere();
       token.push({ tipo: c, valore: c, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
@@ -273,46 +275,186 @@ class Parser {
       }
       case 'SALTA': this.avanza(); this.fineRiga(); return this.nodo({ tipo: 'salta' }, t);
       case 'FERMATI': this.avanza(); this.fineRiga(); return this.nodo({ tipo: 'fermati' }, t);
+      case 'IMPORTA': {
+        this.avanza();
+        const percorso = this.aspetta('TESTO', 'dopo "importa" serve il percorso del file tra virgolette, esempio: importa "utilita.dante"');
+        this.fineRiga();
+        return this.nodo({ tipo: 'importa', percorso: percorso.valore }, t);
+      }
+      case 'PUBBLICA': {
+        this.avanza();
+        const decl = this.istruzione();
+        if (!['funzione', 'struttura', 'enumerazione'].includes(decl.tipo) &&
+            !(decl.tipo === 'assegna' && decl.nome && decl.operatore === '='))
+          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione o alla creazione di una variabile globale', t.span);
+        decl.pubblica = true;
+        return decl;
+      }
+      case 'STRUTTURA': {
+        this.avanza();
+        const nome = this.aspetta('NOME', 'dopo "struttura" serve il nome, esempio: struttura Persona { ... }').valore;
+        this.aspetta('{', 'manca la graffa aperta { per i campi della struttura');
+        const campi = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          const cTok = this.aspetta('NOME', 'campo della struttura non valido: scrivi nome: tipo');
+          this.aspetta(':', 'dopo il nome del campo serve : e il tipo, esempio: eta: numero');
+          campi.push({ nome: cTok.valore, tipo: this.tipo(), riga: cTok.riga, colonna: cTok.colonna, span: cTok.span });
+          if (this.guarda().tipo === ',') this.avanza();
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } della struttura');
+        return this.nodo({ tipo: 'struttura', nome, campi }, t);
+      }
+      case 'ENUMERAZIONE': {
+        this.avanza();
+        const nome = this.aspetta('NOME', 'dopo "enumerazione" serve il nome, esempio: enumerazione Colore { ... }').valore;
+        this.aspetta('{', 'manca la graffa aperta { per le varianti');
+        const varianti = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          const vTok = this.aspetta('NOME', 'variante non valida: scrivi il nome della variante');
+          const tipi = [];
+          if (this.accetta('(')) {
+            if (this.guarda().tipo !== ')') {
+              tipi.push(this.tipo());
+              while (this.accetta(',')) tipi.push(this.tipo());
+            }
+            this.aspetta(')', 'manca la parentesi chiusa nei valori della variante');
+          }
+          varianti.push({ nome: vTok.valore, tipi, riga: vTok.riga, colonna: vTok.colonna, span: vTok.span });
+          if (this.guarda().tipo === ',') this.avanza();
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } della enumerazione');
+        return this.nodo({ tipo: 'enumerazione', nome, varianti }, t);
+      }
+      case 'SCEGLI': {
+        this.avanza();
+        const valore = this.espressione();
+        this.aspetta('{', 'manca la graffa aperta { dopo il valore di "scegli"');
+        const casi = [];
+        this.saltaSeparatori();
+        while (this.guarda().tipo !== '}' && this.guarda().tipo !== 'FINE') {
+          if (this.accetta('ALTRIMENTI')) {
+            casi.push({ modello: { tipo: 'altrimenti' }, corpo: this.blocco() });
+          } else {
+            this.aspetta('CASO', 'dentro "scegli" servono "caso ..." oppure "altrimenti"');
+            const modello = this.modello();
+            casi.push({ modello, corpo: this.blocco() });
+          }
+          this.saltaSeparatori();
+        }
+        this.aspetta('}', 'manca la graffa chiusa } di "scegli"');
+        return this.nodo({ tipo: 'scegli', valore, casi }, t);
+      }
       case 'NOME': {
-        const nome = this.avanza().valore;
-        let tipoDichiarato = null;
-        if (this.guarda().tipo === ':') { this.avanza(); tipoDichiarato = this.tipo(); }
-        if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
-          const operatore = this.avanza().tipo;
-          if (tipoDichiarato && operatore !== '=')
-            throw new ErroreDante('con il tipo dichiarato usa = per creare la variabile, non ' + operatore, t.span);
+        // dichiarazione con tipo: nome: tipo = valore
+        if (this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
+          const nome = this.avanza().valore;
+          this.avanza(); // :
+          const tipoDichiarato = this.tipo();
+          if (this.guarda().tipo !== '=')
+            throw new ErroreDante('dopo il tipo serve = e un valore', t.span);
+          this.avanza();
           const valore = this.espressione();
           this.fineRiga();
-          return this.nodo({ tipo: 'assegna', nome, operatore, valore, tipoDichiarato }, t);
+          return this.nodo({ tipo: 'assegna', nome, destinazione: null, operatore: '=', valore, tipoDichiarato }, t);
         }
-        if (tipoDichiarato) throw new ErroreDante('dopo il tipo serve = e un valore', t.span);
-        this.pos--; // chiamata di funzione come istruzione
-        const expr = this.espressione();
-        this.fineRiga();
-        return this.nodo({ tipo: 'espressione', expr }, t);
+        return this.espressioneOAssegna(t);
       }
-      default: {
-        const expr = this.espressione();
-        this.fineRiga();
-        return this.nodo({ tipo: 'espressione', expr }, t);
-      }
+      default:
+        return this.espressioneOAssegna(t);
     }
   }
-  tipo() {
-    let forse = false;
-    if (this.accetta('FORSE')) forse = true;
-    if (!forse && this.guarda().tipo === 'NIENTE') { this.avanza(); return 'niente'; }
-    if (forse && this.guarda().tipo === 'NIENTE')
-      throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
-    const nome = this.aspetta('NOME', 'serve un tipo: numero, testo, booleano, lista[...] o forse numero').valore;
-    let t = nome;
-    if (nome === 'lista') {
-      this.aspetta('[', 'scrivi lista[numero], lista[testo]...');
-      const interno = this.tipo();
-      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo lista');
-      t = `lista[${interno}]`;
+  // espressione come istruzione, oppure assegnazione a variabile, campo
+  // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
+  espressioneOAssegna(t) {
+    const expr = this.espressione();
+    if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
+      const operatore = this.avanza().tipo;
+      let radice = expr;
+      while (radice.tipo === 'campo' || radice.tipo === 'indice')
+        radice = radice.tipo === 'campo' ? radice.oggetto : radice.lista;
+      if (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome')
+        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...) o a un elemento (lista[0] = ...)', t.span);
+      const valore = this.espressione();
+      this.fineRiga();
+      return this.nodo({
+        tipo: 'assegna', nome: expr.tipo === 'nome' ? expr.nome : null,
+        destinazione: expr.tipo === 'nome' ? null : expr,
+        operatore, valore, tipoDichiarato: null,
+      }, t);
     }
-    return forse ? `forse ${t}` : t;
+    this.fineRiga();
+    return this.nodo({ tipo: 'espressione', expr }, t);
+  }
+  // modello di un caso in scegli: letterale, niente, Nome.Variante[(nomi)],
+  // successo(nome), errore(nome), oppure un nome che cattura il valore
+  modello() {
+    const t = this.guarda();
+    if (t.tipo === 'NUMERO' || t.tipo === 'TESTO' || t.tipo === 'VERO' || t.tipo === 'FALSO' || t.tipo === 'NIENTE') {
+      this.avanza();
+      const valore = t.tipo === 'VERO' ? true : t.tipo === 'FALSO' ? false
+        : t.tipo === 'NIENTE' ? null : t.valore;
+      return this.nodo({ tipo: 'letterale', valore }, t);
+    }
+    if (t.tipo === '-') {
+      this.avanza();
+      const n = this.aspetta('NUMERO', 'dopo - in un caso serve un numero');
+      return this.nodo({ tipo: 'letterale', valore: -n.valore }, t);
+    }
+    const nomeTok = this.aspetta('NOME',
+      'modello non valido: usa un valore (caso 1), una variante (caso Colore.Rosso), successo(nome), errore(nome) o un nome');
+    if (this.accetta('.')) {
+      const variante = this.aspetta('NOME', 'dopo il punto serve il nome della variante').valore;
+      const nomi = [];
+      if (this.accetta('(')) {
+        if (this.guarda().tipo !== ')') {
+          nomi.push(this.aspetta('NOME', 'nei valori della variante servono nomi da catturare (o _)').valore);
+          while (this.accetta(',')) nomi.push(this.aspetta('NOME', 'nei valori della variante servono nomi da catturare (o _)').valore);
+        }
+        this.aspetta(')', 'manca la parentesi chiusa nel modello');
+      }
+      return this.nodo({ tipo: 'variante', nomeTipo: nomeTok.valore, variante, nomi }, nomeTok);
+    }
+    if ((nomeTok.valore === 'successo' || nomeTok.valore === 'errore') && this.guarda().tipo === '(') {
+      this.avanza();
+      const nome = this.aspetta('NOME', `scrivi caso ${nomeTok.valore}(nome) per catturare il valore`).valore;
+      this.aspetta(')', 'manca la parentesi chiusa nel modello');
+      return this.nodo({ tipo: nomeTok.valore, nome }, nomeTok);
+    }
+    return this.nodo({ tipo: 'cattura', nome: nomeTok.valore }, nomeTok);
+  }
+  tipo() {
+    if (this.accetta('FORSE')) {
+      if (this.guarda().tipo === 'NIENTE')
+        throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
+      return `forse ${this.tipo()}`;
+    }
+    if (this.accetta('NIENTE')) return 'niente';
+    const nome = this.aspetta('NOME',
+      'serve un tipo: numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o il nome di una struttura/enumerazione').valore;
+    if (nome === 'lista' || nome === 'esito') {
+      this.aspetta('[', nome === 'lista' ? 'scrivi lista[numero], lista[testo]...' : 'scrivi esito[numero], esito[testo]...');
+      const interno = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo');
+      return `${nome}[${interno}]`;
+    }
+    if (nome === 'dizionario') {
+      this.aspetta('[', 'scrivi dizionario[testo, numero]: prima il tipo della chiave, poi del valore');
+      const chiave = this.tipo();
+      this.aspetta(',', 'nel tipo dizionario serve la virgola: dizionario[testo, numero]');
+      const valore = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo dizionario');
+      return `dizionario[${chiave}, ${valore}]`;
+    }
+    // nome qualificato di un modulo importato: modulo.Persona
+    if (this.accetta('.')) {
+      const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
+      return `${nome}.${secondo}`;
+    }
+    return nome;
   }
   fineRiga() {
     const tipo = this.guarda().tipo;
@@ -357,6 +499,10 @@ class Parser {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
+    if (t.tipo === 'PROVA') {
+      this.avanza();
+      return this.nodo({ tipo: 'prova', expr: this.unaria() }, t);
+    }
     return this.postfissa();
   }
   postfissa() {
@@ -369,17 +515,33 @@ class Parser {
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
         expr = this.nodo({ tipo: 'indice', lista: expr, indice }, tok);
-      } else if (this.guarda().tipo === '(' && expr.tipo === 'nome') {
+      } else if (this.guarda().tipo === '.') {
+        const tok = this.avanza();
+        const campo = this.aspetta('NOME', 'dopo il punto serve il nome del campo, esempio: persona.eta');
+        expr = this.nodo({ tipo: 'campo', oggetto: expr, campo: campo.valore }, tok);
+      } else if (this.guarda().tipo === '(' && (expr.tipo === 'nome' || expr.tipo === 'campo')) {
         const tok = this.avanza();
         const argomenti = [];
+        const argomentiNominati = [];
+        const leggiArgomento = () => {
+          this.saltaSeparatori();
+          // argomento nominato per costruire una struttura: Persona(eta: 20)
+          if (this.guarda().tipo === 'NOME' && this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
+            const nTok = this.avanza(); this.avanza();
+            argomentiNominati.push({ nome: nTok.valore, valore: this.espressione(), span: nTok.span });
+          } else argomenti.push(this.espressione());
+        };
         this.saltaSeparatori();
         if (this.guarda().tipo !== ')') {
-          argomenti.push(this.espressione());
-          while (this.accetta(',')) { this.saltaSeparatori(); argomenti.push(this.espressione()); }
+          leggiArgomento();
+          while (this.accetta(',')) leggiArgomento();
         }
         this.saltaSeparatori();
         this.aspetta(')', 'manca la parentesi chiusa');
-        expr = this.nodo({ tipo: 'chiamata', nome: expr.nome, argomenti }, expr.span ? { riga: expr.riga, colonna: expr.colonna, span: expr.span } : tok);
+        const campi = expr.tipo === 'nome'
+          ? { tipo: 'chiamata', nome: expr.nome, oggetto: null, variante: null, argomenti, argomentiNominati }
+          : { tipo: 'chiamata', nome: null, oggetto: expr.oggetto, variante: expr.campo, argomenti, argomentiNominati };
+        expr = this.nodo(campi, expr.span ? { riga: expr.riga, colonna: expr.colonna, span: expr.span } : tok);
       } else break;
     }
     return expr;
@@ -414,6 +576,23 @@ class Parser {
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
         return this.nodo({ tipo: 'lista', elementi }, t);
       }
+      case '{': {
+        // dizionario letterale: {"pane": 2, "latte": 1} ({} = vuoto)
+        const coppie = [];
+        this.saltaSeparatori();
+        if (this.guarda().tipo !== '}') {
+          const leggiCoppia = () => {
+            const chiave = this.espressione();
+            this.aspetta(':', 'in un dizionario ogni chiave vuole : e un valore, esempio: {"pane": 2}');
+            coppie.push({ chiave, valore: this.espressione() });
+          };
+          leggiCoppia();
+          while (this.accetta(',')) { this.saltaSeparatori(); leggiCoppia(); }
+        }
+        this.saltaSeparatori();
+        this.aspetta('}', 'manca la graffa chiusa } del dizionario');
+        return this.nodo({ tipo: 'dizionario', coppie }, t);
+      }
       default:
         throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
     }
@@ -427,6 +606,280 @@ function analizzaSintassi(sorgente, nomeFile) {
 module.exports = { Parser, analizzaSintassi };
 
 });
+__danteDefinisci("src/moduli.js", function (module, exports, require) {
+'use strict';
+// Moduli e import (0.6): `importa "file.dante"` a primo livello, percorso
+// relativo al file che importa. Solo le dichiarazioni `pubblica` di un
+// modulo sono visibili fuori; le altre sono private del modulo e vengono
+// rinominate internamente (modulo.nome) così non collidono né si vedono.
+// I nomi pubblici importati entrano nello spazio dei nomi del programma
+// (niente prefisso): se due moduli esportano lo stesso nome è un errore.
+// Gli import sono transitivi e ogni file si carica una volta sola; i cicli
+// di import sono un errore. Il codice di primo livello di un modulo gira
+// prima di quello di chi lo importa, in ordine di import.
+const { ErroreDante } = require('./errori.js');
+const { analizzaSintassi } = require('./parser.js');
+
+function fsNode() {
+  try { return require('fs'); } catch { return null; }
+}
+function pathNode() {
+  try { return require('path'); } catch { return null; }
+}
+
+// rinomina i riferimenti a nomi privati dentro un modulo; i nomi locali
+// (parametri, variabili di funzione, catture) fanno ombra e non si toccano
+function rinominaTipo(tipo, mappa) {
+  if (!tipo) return tipo;
+  return tipo.replace(/[A-Za-zÀ-ÖØ-öø-ÿ_][A-Za-zÀ-ÖØ-öø-ÿ0-9_]*/g,
+    (parola) => mappa.get(parola) || parola);
+}
+function nomiLocaliFunzione(fn) {
+  const locali = new Set(fn.parametri.map((p) => p.nome));
+  const visita = (istruzioni) => {
+    for (const istr of istruzioni) {
+      if (istr.tipo === 'assegna' && istr.nome) locali.add(istr.nome);
+      if (istr.tipo === 'per') locali.add(istr.variabile);
+      if (istr.tipo === 'scegli') {
+        for (const caso of istr.casi) {
+          if (caso.modello.nome && caso.modello.nome !== '_') locali.add(caso.modello.nome);
+          (caso.modello.nomi || []).forEach((n) => { if (n !== '_') locali.add(n); });
+        }
+      }
+      if (istr.rami) istr.rami.forEach((r) => visita(r.corpo));
+      if (istr.altrimenti) visita(istr.altrimenti);
+      if (istr.corpo && istr.tipo !== 'funzione') visita(istr.corpo);
+      if (istr.casi) istr.casi.forEach((c) => visita(c.corpo));
+    }
+  };
+  visita(fn.corpo);
+  return locali;
+}
+function rinominaEspressione(expr, mappa, locali) {
+  if (!expr || typeof expr !== 'object') return;
+  if (expr.tipo === 'nome' && !locali.has(expr.nome) && mappa.has(expr.nome))
+    expr.nome = mappa.get(expr.nome);
+  if (expr.tipo === 'chiamata') {
+    if (expr.nome && !locali.has(expr.nome) && mappa.has(expr.nome))
+      expr.nome = mappa.get(expr.nome);
+    if (expr.oggetto && expr.oggetto.tipo === 'nome' && mappa.has(expr.oggetto.nome))
+      expr.oggetto.nome = mappa.get(expr.oggetto.nome);
+  }
+  if (expr.tipo === 'campo' && expr.oggetto && expr.oggetto.tipo === 'nome' &&
+      !locali.has(expr.oggetto.nome) && mappa.has(expr.oggetto.nome))
+    expr.oggetto.nome = mappa.get(expr.oggetto.nome);
+  for (const chiave of Object.keys(expr)) {
+    const v = expr[chiave];
+    if (Array.isArray(v)) v.forEach((e) => rinominaEspressione(e && e.valore ? e.valore : e, mappa, locali));
+    else if (v && typeof v === 'object' && v.tipo) rinominaEspressione(v, mappa, locali);
+  }
+  if (expr.coppie) expr.coppie.forEach((c) => {
+    rinominaEspressione(c.chiave, mappa, locali);
+    rinominaEspressione(c.valore, mappa, locali);
+  });
+}
+function rinominaIstruzioni(istruzioni, mappa, locali) {
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') {
+      istr.parametri.forEach((p) => { p.tipo = rinominaTipo(p.tipo, mappa); });
+      istr.tipoRestituito = rinominaTipo(istr.tipoRestituito, mappa);
+      rinominaIstruzioni(istr.corpo, mappa, nomiLocaliFunzione(istr));
+      continue;
+    }
+    if (istr.tipo === 'struttura') {
+      istr.campi.forEach((c) => { c.tipo = rinominaTipo(c.tipo, mappa); });
+      continue;
+    }
+    if (istr.tipo === 'enumerazione') {
+      istr.varianti.forEach((v) => { v.tipi = v.tipi.map((t) => rinominaTipo(t, mappa)); });
+      continue;
+    }
+    if (istr.tipo === 'assegna') {
+      istr.tipoDichiarato = rinominaTipo(istr.tipoDichiarato, mappa);
+      // al primo livello del modulo il nome assegnato è la globale stessa:
+      // se è privata va rinominata; dentro una funzione è una locale
+      if (istr.nome && !locali.has(istr.nome) && mappa.has(istr.nome))
+        istr.nome = mappa.get(istr.nome);
+      if (istr.destinazione) rinominaEspressione(istr.destinazione, mappa, locali);
+      rinominaEspressione(istr.valore, mappa, locali);
+      continue;
+    }
+    if (istr.tipo === 'scegli') {
+      rinominaEspressione(istr.valore, mappa, locali);
+      for (const caso of istr.casi) {
+        if (caso.modello.tipo === 'variante' && mappa.has(caso.modello.nomeTipo))
+          caso.modello.nomeTipo = mappa.get(caso.modello.nomeTipo);
+        // cattura al primo livello del modulo: è una globale privata
+        if (caso.modello.nome && caso.modello.nome !== '_' &&
+            !locali.has(caso.modello.nome) && mappa.has(caso.modello.nome))
+          caso.modello.nome = mappa.get(caso.modello.nome);
+        if (caso.modello.nomi)
+          caso.modello.nomi = caso.modello.nomi.map((n) =>
+            n !== '_' && !locali.has(n) && mappa.has(n) ? mappa.get(n) : n);
+        rinominaIstruzioni(caso.corpo, mappa, locali);
+      }
+      continue;
+    }
+    if (istr.tipo === 'per' && !locali.has(istr.variabile) && mappa.has(istr.variabile))
+      istr.variabile = mappa.get(istr.variabile);
+    for (const chiave of ['argomenti', 'condizione', 'volte', 'lista', 'expr', 'valore'])
+      if (istr[chiave]) {
+        const v = istr[chiave];
+        if (Array.isArray(v)) v.forEach((e) => rinominaEspressione(e, mappa, locali));
+        else rinominaEspressione(v, mappa, locali);
+      }
+    if (istr.rami) istr.rami.forEach((r) => {
+      rinominaEspressione(r.condizione, mappa, locali);
+      rinominaIstruzioni(r.corpo, mappa, locali);
+    });
+    if (istr.altrimenti) rinominaIstruzioni(istr.altrimenti, mappa, locali);
+    if (istr.corpo) rinominaIstruzioni(istr.corpo, mappa, locali);
+  }
+}
+
+function dichiarazioniModulo(istruzioni) {
+  const decl = [];
+  for (const istr of istruzioni) {
+    if (['funzione', 'struttura', 'enumerazione'].includes(istr.tipo))
+      decl.push({ nome: istr.nome, pubblica: !!istr.pubblica, nodo: istr });
+    else if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' &&
+             !decl.some((d) => d.nome === istr.nome))
+      decl.push({ nome: istr.nome, pubblica: !!istr.pubblica, nodo: istr });
+  }
+  return decl;
+}
+// tutte le globali di un modulo (anche dichiarate in rami/cicli di primo
+// livello): se non sono pubbliche sono private e vanno rinominate
+function globaliModulo(istruzioni, nomi = new Set()) {
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') continue;
+    if (istr.tipo === 'assegna' && istr.nome) nomi.add(istr.nome);
+    if (istr.tipo === 'per') nomi.add(istr.variabile);
+    if (istr.tipo === 'scegli') {
+      for (const caso of istr.casi) {
+        if (caso.modello.nome && caso.modello.nome !== '_') nomi.add(caso.modello.nome);
+        (caso.modello.nomi || []).forEach((n) => { if (n !== '_') nomi.add(n); });
+        globaliModulo(caso.corpo, nomi);
+      }
+    }
+    if (istr.rami) istr.rami.forEach((r) => globaliModulo(r.corpo, nomi));
+    if (istr.altrimenti) globaliModulo(istr.altrimenti, nomi);
+    if (istr.corpo) globaliModulo(istr.corpo, nomi);
+  }
+  return nomi;
+}
+
+// Carica sorgente + moduli importati e restituisce le istruzioni unite
+// (moduli prima, in ordine di dipendenza). opzioni.leggiFile(percorso)
+// può sostituire la lettura da disco (test); senza file system (playground)
+// importa dà un errore italiano chiaro.
+function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
+  const istruzioni = analizzaSintassi(sorgente, nomeFile);
+  if (!istruzioni.some((i) => i.tipo === 'importa')) return istruzioni;
+  const fs = fsNode();
+  const path = pathNode();
+  const leggiFile = opzioni.leggiFile || ((percorso) => {
+    if (!fs) return null;
+    return fs.readFileSync(percorso, 'utf8');
+  });
+  const uniti = [];
+  const caricati = new Set();
+  const pubblici = new Map(); // nome -> file che lo esporta
+  const prefissiUsati = new Set();
+  function carica(istrs, fileCorrente, catena) {
+    for (const istr of istrs) {
+      if (istr.tipo !== 'importa') continue;
+      if (!fileCorrente || !path)
+        throw new ErroreDante(
+          '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
+          istr.span);
+      const percorso = path.resolve(path.dirname(fileCorrente), istr.percorso);
+      let canonico = percorso;
+      try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
+      if (catena.includes(canonico))
+        throw new ErroreDante(
+          `import circolare: ${[...catena, canonico].map((f) => path.basename(f)).join(' importa ')}: i moduli non possono importarsi a vicenda`,
+          istr.span);
+      if (caricati.has(canonico)) continue;
+      let testoModulo;
+      try {
+        testoModulo = leggiFile(percorso);
+      } catch (e) {
+        if (e && e.code === 'ENOENT')
+          throw new ErroreDante(
+            `modulo non trovato: "${istr.percorso}" (cercato in ${path.dirname(percorso)})`, istr.span);
+        throw new ErroreDante(`non riesco a leggere il modulo "${istr.percorso}": ${e.message}`, istr.span);
+      }
+      if (testoModulo === null || testoModulo === undefined)
+        throw new ErroreDante(
+          '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
+          istr.span);
+      caricati.add(canonico);
+      const istrModulo = analizzaSintassi(testoModulo, percorso);
+      carica(istrModulo, percorso, [...catena, canonico]);
+      // visibilità: private rinominate modulo.nome, pubbliche senza prefisso
+      let prefisso = path.basename(percorso).replace(/\.dante$/, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
+      if (prefissiUsati.has(prefisso)) {
+        let n = 2;
+        while (prefissiUsati.has(prefisso + n)) n++;
+        prefisso = prefisso + n;
+      }
+      prefissiUsati.add(prefisso);
+      const mappa = new Map();
+      const nomiPubblici = new Set();
+      for (const decl of dichiarazioniModulo(istrModulo)) {
+        if (decl.pubblica) {
+          if (pubblici.has(decl.nome))
+            throw new ErroreDante(
+              `il nome pubblico "${decl.nome}" è esportato da due moduli (${path.basename(pubblici.get(decl.nome))} e ${path.basename(percorso)}): rinomina uno dei due`,
+              decl.nodo.span);
+          pubblici.set(decl.nome, percorso);
+          nomiPubblici.add(decl.nome);
+        } else if (['funzione', 'struttura', 'enumerazione'].includes(decl.nodo.tipo)) {
+          mappa.set(decl.nome, `${prefisso}.${decl.nome}`);
+          decl.nodo.nome = `${prefisso}.${decl.nome}`;
+        }
+      }
+      for (const nome of globaliModulo(istrModulo))
+        if (!nomiPubblici.has(nome) && !mappa.has(nome))
+          mappa.set(nome, `${prefisso}.${nome}`);
+      // una dichiarazione pubblica non può esporre un tipo privato del modulo
+      const tipiPrivati = new Set([...mappa.keys()].filter((n) =>
+        istrModulo.some((i) => ['struttura', 'enumerazione'].includes(i.tipo) &&
+          i.nome === `${prefisso}.${n}`)));
+      for (const istr of istrModulo) {
+        if (!istr.pubblica) continue;
+        const tipiEsposti = istr.tipo === 'funzione'
+          ? [...istr.parametri.map((p) => p.tipo), istr.tipoRestituito]
+          : istr.tipo === 'struttura' ? istr.campi.map((c) => c.tipo)
+          : istr.tipo === 'enumerazione' ? istr.varianti.flatMap((v) => v.tipi)
+          : [istr.tipoDichiarato];
+        for (const t of tipiEsposti)
+          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^A-Za-zÀ-ÖØ-öø-ÿ0-9_])${p}([^A-Za-zÀ-ÖØ-öø-ÿ0-9_]|$)`).test(t)))
+            throw new ErroreDante(
+              `"${istr.nome}" è pubblica ma usa un tipo privato del modulo in "${t}": rendi pubblico anche quel tipo o cambia la firma`,
+              istr.span);
+      }
+      if (mappa.size) rinominaIstruzioni(istrModulo, mappa, new Set());
+      uniti.push(...istrModulo.filter((i) => i.tipo !== 'importa'));
+    }
+  }
+  const filePrincipale = nomeFile && path ? path.resolve(nomeFile) : nomeFile;
+  carica(istruzioni, filePrincipale, filePrincipale ? [filePrincipale] : []);
+  // un nome pubblico importato non può collidere con una dichiarazione del
+  // programma principale
+  for (const decl of dichiarazioniModulo(istruzioni)) {
+    if (pubblici.has(decl.nome))
+      throw new ErroreDante(
+        `"${decl.nome}" è già importato da ${path.basename(pubblici.get(decl.nome))}: scegli un altro nome nel programma principale`,
+        decl.nodo.span);
+  }
+  return [...uniti, ...istruzioni.filter((i) => i.tipo !== 'importa')];
+}
+
+module.exports = { caricaProgramma };
+
+});
 __danteDefinisci("src/tipi.js", function (module, exports, require) {
 'use strict';
 // Controllo dei tipi statico (0.2): definisce la semantica supportata in modo
@@ -435,26 +888,56 @@ __danteDefinisci("src/tipi.js", function (module, exports, require) {
 // Tipi: numero, testo, booleano, lista[T], forse T, niente, sconosciuto
 // (solo interno: lista vuota non ancora raffinata). Niente null.
 const { ErroreDante } = require('./errori.js');
-const { analizzaSintassi } = require('./parser.js');
+const { caricaProgramma } = require('./moduli.js');
 
 const TIPI_BASE = new Set(['numero', 'testo', 'booleano']);
 const NOMI_RISERVATI = new Set([
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
   'booleano', 'lista',
+  // 0.6
+  'successo', 'errore', 'chiavi', 'contiene', 'rimuovi', 'dizionario', 'esito',
 ]);
-const INCORPORATE = ['lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure'];
+const INCORPORATE = [
+  'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
+  'successo', 'errore', 'chiavi', 'contiene', 'rimuovi',
+];
 const eForse = (t) => typeof t === 'string' && t.startsWith('forse ');
 const dentroForse = (t) => t.slice(6);
 const eLista = (t) => typeof t === 'string' && t.startsWith('lista[');
 const dentroLista = (t) => t.slice(6, -1);
+const eEsito = (t) => typeof t === 'string' && t.startsWith('esito[');
+const dentroEsito = (t) => t.slice(6, -1);
+const eDizionario = (t) => typeof t === 'string' && t.startsWith('dizionario[');
+function partiDizionario(t) {
+  const dentro = t.slice(11, -1);
+  let profondita = 0;
+  for (let i = 0; i < dentro.length; i++) {
+    if (dentro[i] === '[') profondita++;
+    else if (dentro[i] === ']') profondita--;
+    else if (dentro[i] === ',' && profondita === 0)
+      return [dentro.slice(0, i).trim(), dentro.slice(i + 1).trim()];
+  }
+  return [dentro, 'sconosciuto'];
+}
 
 function compatibile(atteso, ottenuto) {
   if (!atteso || !ottenuto || atteso === 'sconosciuto' || ottenuto === 'sconosciuto') return true;
   if (atteso === ottenuto) return true;
+  if (eForse(atteso) && eForse(ottenuto)) return compatibile(dentroForse(atteso), dentroForse(ottenuto));
   if (eForse(atteso) && (ottenuto === 'niente' || compatibile(dentroForse(atteso), ottenuto))) return true;
   // lista vuota non raffinata: compatibile con qualunque lista (il tipo si raffina)
   if (eLista(atteso) && eLista(ottenuto) &&
       (dentroLista(atteso) === 'sconosciuto' || dentroLista(ottenuto) === 'sconosciuto')) return true;
+  if (eDizionario(atteso) && eDizionario(ottenuto)) {
+    const [ca, va] = partiDizionario(atteso);
+    const [co, vo] = partiDizionario(ottenuto);
+    return (ca === co || ca === 'sconosciuto' || co === 'sconosciuto') &&
+      compatibile(va, vo);
+  }
+  // errore("...") è esito[sconosciuto]: compatibile con ogni esito[T]
+  if (eEsito(atteso) && eEsito(ottenuto))
+    return dentroEsito(ottenuto) === 'sconosciuto' ||
+      compatibile(dentroEsito(atteso), dentroEsito(ottenuto));
   return false;
 }
 // tipo comune di due elementi di lista, o null se incompatibili
@@ -466,9 +949,24 @@ function unifica(a, b) {
   if (b === 'niente') return eForse(a) ? a : `forse ${a}`;
   if (eForse(a) && dentroForse(a) === b) return a;
   if (eForse(b) && dentroForse(b) === a) return b;
+  if (eForse(a) && eForse(b)) {
+    const dentro = unifica(dentroForse(a), dentroForse(b));
+    return dentro ? `forse ${dentro}` : null;
+  }
   if (eLista(a) && eLista(b)) {
     const dentro = unifica(dentroLista(a), dentroLista(b));
     return dentro ? `lista[${dentro}]` : null;
+  }
+  if (eDizionario(a) && eDizionario(b)) {
+    const [ca, va] = partiDizionario(a);
+    const [co, vo] = partiDizionario(b);
+    const chiave = unifica(ca, co);
+    const valore = unifica(va, vo);
+    return chiave && valore ? `dizionario[${chiave}, ${valore}]` : null;
+  }
+  if (eEsito(a) && eEsito(b)) {
+    const dentro = unifica(dentroEsito(a), dentroEsito(b));
+    return dentro ? `esito[${dentro}]` : null;
   }
   return null;
 }
@@ -483,19 +981,57 @@ function copiaAmbiente(ambiente) {
 function raffina(attuale, nuovo) {
   if (!attuale || attuale === 'sconosciuto') return nuovo;
   if (attuale === 'lista[sconosciuto]' && eLista(nuovo)) return nuovo;
+  if (attuale === 'dizionario[sconosciuto, sconosciuto]' && eDizionario(nuovo)) return nuovo;
+  if (attuale === 'esito[sconosciuto]' && eEsito(nuovo)) return nuovo;
   return attuale;
 }
 
 class ControlloreTipi {
   constructor() {
     this.funzioni = new Map(); // nome -> { parametri: [tipi], restituisce, nodo }
+    this.strutture = new Map(); // nome -> { campi: [{nome, tipo}], nodo }
+    this.enumerazioni = new Map(); // nome -> { varianti: [{nome, tipi}], nodo }
   }
   errore(messaggio, nodo) { throw new ErroreDante(messaggio, nodo && nodo.span ? nodo.span : nodo); }
   controlla(istruzioni) {
-    // prima passata: firme delle funzioni di primo livello (ricorsione e
-    // chiamate in avanti tra funzioni sono ammesse)
+    // prima passata: strutture ed enumerazioni di primo livello (i tipi
+    // possono riferirsi tra loro in avanti)
+    for (const istr of istruzioni) {
+      if (istr.tipo !== 'struttura' && istr.tipo !== 'enumerazione') continue;
+      this.controllaNomeDichiarabile(istr.nome, istr, 'tipo');
+      if (this.strutture.has(istr.nome) || this.enumerazioni.has(istr.nome))
+        this.errore(`il tipo "${istr.nome}" è già definito: ogni struttura/enumerazione si definisce una volta sola`, istr);
+      if (istr.tipo === 'struttura') {
+        const visti = new Set();
+        for (const campo of istr.campi) {
+          if (visti.has(campo.nome))
+            this.errore(`campo "${campo.nome}" ripetuto nella struttura "${istr.nome}"`, campo);
+          visti.add(campo.nome);
+        }
+        this.strutture.set(istr.nome, { campi: istr.campi, nodo: istr });
+      } else {
+        if (!istr.varianti.length)
+          this.errore(`l'enumerazione "${istr.nome}" non ha varianti: aggiungi almeno una variante`, istr);
+        const viste = new Set();
+        for (const variante of istr.varianti) {
+          if (viste.has(variante.nome))
+            this.errore(`variante "${variante.nome}" ripetuta nella enumerazione "${istr.nome}"`, variante);
+          viste.add(variante.nome);
+        }
+        this.enumerazioni.set(istr.nome, { varianti: istr.varianti, nodo: istr });
+      }
+    }
+    for (const [nome, def] of this.strutture)
+      def.campi.forEach((c) => this.validaTipo(c.tipo, c));
+    for (const [nome, def] of this.enumerazioni)
+      def.varianti.forEach((v) => v.tipi.forEach((t) => this.validaTipo(t, v)));
+    this.controllaCicliTipi();
+    // firme delle funzioni di primo livello (ricorsione e chiamate in
+    // avanti tra funzioni sono ammesse)
     for (const istr of istruzioni) {
       if (istr.tipo !== 'funzione') continue;
+      if (this.strutture.has(istr.nome) || this.enumerazioni.has(istr.nome))
+        this.errore(`"${istr.nome}" è già il nome di un tipo: una funzione non può chiamarsi così`, istr);
       this.controllaNomeDichiarabile(istr.nome, istr, 'funzione');
       if (this.funzioni.has(istr.nome))
         this.errore(`la funzione "${istr.nome}" è già definita: ogni funzione si definisce una volta sola`, istr);
@@ -517,7 +1053,33 @@ class ControlloreTipi {
     }
     const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
+    istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
     return istruzioni;
+  }
+  // un valore predefinito deve essere costruibile: niente cicli diretti
+  // struttura->campo o enumerazione->prima variante (passa da forse/lista/
+  // dizionario per i tipi ricorsivi, esempio lista[Nodo])
+  controllaCicliTipi() {
+    const archi = new Map();
+    const diretti = (tipi) => tipi.filter((t) => this.strutture.has(t) || this.enumerazioni.has(t));
+    for (const [nome, def] of this.strutture)
+      archi.set(nome, diretti(def.campi.map((c) => c.tipo)));
+    for (const [nome, def] of this.enumerazioni)
+      archi.set(nome, diretti(def.varianti[0].tipi));
+    const stato = new Map(); // 1 = in visita, 2 = fatto
+    const visita = (nome, percorso) => {
+      if (stato.get(nome) === 2) return;
+      if (stato.get(nome) === 1) {
+        const def = this.strutture.get(nome) || this.enumerazioni.get(nome);
+        this.errore(
+          `tipo ricorsivo diretto (${[...percorso, nome].join(' contiene ')}): un valore predefinito sarebbe infinito, usa forse ${nome} o lista[${nome}] per il riferimento ricorsivo`,
+          def.nodo);
+      }
+      stato.set(nome, 1);
+      for (const vicino of archi.get(nome) || []) visita(vicino, [...percorso, nome]);
+      stato.set(nome, 2);
+    };
+    for (const nome of archi.keys()) visita(nome, []);
   }
   haRestituzioneConValore(istruzioni) {
     for (const istr of istruzioni) {
@@ -527,6 +1089,7 @@ class ControlloreTipi {
         if (istr.altrimenti && this.haRestituzioneConValore(istr.altrimenti)) return true;
       }
       if (['mentre', 'ripeti', 'per'].includes(istr.tipo) && this.haRestituzioneConValore(istr.corpo)) return true;
+      if (istr.tipo === 'scegli' && istr.casi.some((c) => this.haRestituzioneConValore(c.corpo))) return true;
     }
     return false;
   }
@@ -536,6 +1099,9 @@ class ControlloreTipi {
       if (istr.tipo === 'se' && istr.altrimenti &&
           istr.rami.every((r) => this.garantisceRestituzione(r.corpo)) &&
           this.garantisceRestituzione(istr.altrimenti)) return true;
+      // scegli è esaustivo per controllo tipi: garantisce se ogni caso garantisce
+      if (istr.tipo === 'scegli' && istr.casi.length &&
+          istr.casi.every((c) => this.garantisceRestituzione(c.corpo))) return true;
     }
     return false;
   }
@@ -547,6 +1113,8 @@ class ControlloreTipi {
     this.controllaNomeDichiarabile(nome, nodo, 'la variabile');
     if (this.funzioni.has(nome))
       this.errore(`"${nome}" è già il nome di una funzione: una variabile non può chiamarsi così`, nodo);
+    if (this.strutture.has(nome) || this.enumerazioni.has(nome))
+      this.errore(`"${nome}" è già il nome di un tipo: una variabile non può chiamarsi così`, nodo);
     if (contesto.inFunzione && contesto.globali.has(nome) && !contesto.locali.has(nome))
       this.errore(`"${nome}" è una variabile globale: dentro una funzione le globali si leggono ma non si riassegnano, usa un altro nome per la variabile locale`, nodo);
   }
@@ -556,7 +1124,39 @@ class ControlloreTipi {
   istruzione(istr, ambiente, contesto, primoLivello) {
     switch (istr.tipo) {
       case 'scrivi': istr.argomenti.forEach((a) => this.tipoDi(a, ambiente, contesto)); break;
+      case 'struttura': case 'enumerazione': {
+        if (!primoLivello)
+          this.errore(`le ${istr.tipo === 'struttura' ? 'strutture' : 'enumerazioni'} si definiscono solo a primo livello del programma`, istr);
+        if (ambiente.has(istr.nome))
+          this.errore(`"${istr.nome}" è già una variabile: un tipo non può chiamarsi così`, istr);
+        break;
+      }
+      case 'importa':
+        this.errore('"importa" si usa solo a primo livello del programma', istr);
+        break;
+      case 'scegli': this.controllaScegli(istr, ambiente, contesto); break;
       case 'assegna': {
+        if (istr.destinazione) {
+          // campo di struttura o elemento di lista/dizionario: si modifica
+          // il contenuto, anche di una globale dentro una funzione (come
+          // aggiungi su una lista globale); il nome non viene riassegnato
+          const tipoDest = this.tipoDestinazione(istr, ambiente, contesto);
+          const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
+          if (istr.operatore !== '=') {
+            const risultato = this.tipoBinaria(istr.operatore[0], tipoDest, ottenuto, istr);
+            if (!compatibile(tipoDest, risultato))
+              this.errore(`questa destinazione è di tipo ${tipoDest}, non puoi aggiornarla con un ${risultato}`, istr);
+          } else if (!compatibile(tipoDest, ottenuto)) {
+            this.errore(`questa destinazione è di tipo ${tipoDest} ma le assegni un ${ottenuto}: in Dante i tipi non si mescolano`, istr);
+          }
+          // dizionario vuoto non raffinato: la prima assegnazione a chiave
+          // ne fissa chiave e valore (come aggiungi per le liste vuote)
+          const dest = istr.destinazione;
+          if (dest.tipo === 'indice' && dest.lista.tipo === 'nome' &&
+              ambiente.get(dest.lista.nome) === 'dizionario[sconosciuto, sconosciuto]')
+            ambiente.set(dest.lista.nome, `dizionario[${dest.tipoIndice}, ${ottenuto}]`);
+          break;
+        }
         const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
@@ -627,10 +1227,12 @@ class ControlloreTipi {
       }
       case 'per': {
         const t = this.tipoDi(istr.lista, ambiente, contesto);
+        istr.tipoSorgente = t;
         let elemento;
         if (eLista(t)) elemento = dentroLista(t);
         else if (t === 'testo') elemento = 'testo';
-        else this.errore(`per...in vuole una lista o un testo, non ${t}`, istr.lista);
+        else if (eDizionario(t)) elemento = partiDizionario(t)[0]; // chiavi, in ordine di inserimento
+        else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${t}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
@@ -683,6 +1285,126 @@ class ControlloreTipi {
         break;
       case 'espressione': this.tipoDi(istr.expr, ambiente, contesto); break;
     }
+  }
+  // tipo della destinazione di un'assegnazione a campo/elemento; annota
+  // istr.tipoDestinazione e i tipi di oggetto/indice per IR e interprete
+  tipoDestinazione(istr, ambiente, contesto) {
+    const dest = istr.destinazione;
+    if (dest.tipo === 'campo') {
+      const tOggetto = this.tipoDi(dest.oggetto, ambiente, contesto);
+      const def = this.strutture.get(tOggetto);
+      if (!def)
+        this.errore(`puoi assegnare un campo solo a una struttura, non a ${tOggetto}`, dest);
+      const indice = def.campi.findIndex((c) => c.nome === dest.campo);
+      if (indice < 0)
+        this.errore(`la struttura ${tOggetto} non ha un campo "${dest.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, dest);
+      dest.indiceCampo = indice;
+      dest.nomeTipoStruttura = tOggetto;
+      istr.tipoDestinazione = def.campi[indice].tipo;
+      return istr.tipoDestinazione;
+    }
+    // indice: lista[...] o dizionario[...]
+    const tOggetto = this.tipoDi(dest.lista, ambiente, contesto);
+    const tIndice = this.tipoDi(dest.indice, ambiente, contesto);
+    dest.tipoOggetto = tOggetto;
+    if (eLista(tOggetto)) {
+      if (tIndice !== 'numero')
+        this.errore(`l'indice di una lista deve essere un numero, non ${tIndice}`, dest.indice);
+      istr.tipoDestinazione = dentroLista(tOggetto);
+      return istr.tipoDestinazione;
+    }
+    if (eDizionario(tOggetto)) {
+      const [chiave, valore] = partiDizionario(tOggetto);
+      if (chiave !== 'sconosciuto' && tIndice !== chiave)
+        this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${tIndice}`, dest.indice);
+      dest.tipoIndice = tIndice;
+      istr.tipoDestinazione = valore;
+      return valore;
+    }
+    this.errore(`puoi assegnare un elemento solo a una lista o un dizionario, non a ${tOggetto}`, dest);
+  }
+  registraCattura(nome, tipo, ambiente, contesto, nodo) {
+    if (nome === '_') return;
+    this.controllaNomeVariabile(nome, nodo, contesto);
+    if (contesto.inFunzione) contesto.locali.add(nome);
+    const esistente = ambiente.get(nome);
+    if (esistente && raffina(esistente, tipo) !== tipo && esistente !== tipo)
+      this.errore(`"${nome}" è già di tipo ${esistente}, ma qui cattura un valore ${tipo}: usa un altro nome`, nodo);
+    ambiente.set(nome, tipo);
+  }
+  controllaScegli(istr, ambiente, contesto) {
+    const t = this.tipoDi(istr.valore, ambiente, contesto);
+    istr.tipoValore = t;
+    if (eLista(t) || eDizionario(t) || this.strutture.has(t) || t === 'niente')
+      this.errore(`"scegli" vuole un numero, un testo, un booleano, una enumerazione, un esito o un forse, non ${t}: per gli altri tipi usa "se"`, istr.valore);
+    if (!istr.casi.length)
+      this.errore('"scegli" senza casi: aggiungi almeno un "caso" o "altrimenti"', istr);
+    const visti = new Set();
+    let esaustivo = false;
+    let copertoNiente = false;
+    istr.casi.forEach((caso, indiceCaso) => {
+      const modello = caso.modello;
+      if (esaustivo)
+        this.errore('questo caso non si raggiunge mai: un caso precedente cattura già tutti i valori', modello.span ? modello : istr);
+      const ambCaso = copiaAmbiente(ambiente);
+      const segna = (chiave) => {
+        if (visti.has(chiave))
+          this.errore('caso ripetuto in "scegli": questo valore è già coperto da un caso precedente', modello);
+        visti.add(chiave);
+      };
+      if (modello.tipo === 'altrimenti') {
+        if (indiceCaso !== istr.casi.length - 1)
+          this.errore('"altrimenti" in "scegli" deve essere l\'ultimo caso', istr);
+        esaustivo = true;
+      } else if (modello.tipo === 'cattura') {
+        const tipoCattura = copertoNiente && eForse(t) ? dentroForse(t) : t;
+        modello.tipoCattura = tipoCattura;
+        this.registraCattura(modello.nome, tipoCattura, ambCaso, contesto, modello);
+        esaustivo = true;
+      } else if (modello.tipo === 'letterale') {
+        const tv = modello.valore === null ? 'niente'
+          : typeof modello.valore === 'number' ? 'numero'
+          : typeof modello.valore === 'string' ? 'testo' : 'booleano';
+        if (modello.valore === null) {
+          if (!eForse(t))
+            this.errore(`caso niente: il valore di "scegli" è ${t}, non un forse: niente non può capitare`, modello);
+          copertoNiente = true;
+        } else if (!compatibile(t, tv) && !(eForse(t) && dentroForse(t) === tv)) {
+          this.errore(`caso ${JSON.stringify(modello.valore)}: il valore di "scegli" è ${t}, non ${tv}`, modello);
+        }
+        segna('letterale:' + JSON.stringify(modello.valore));
+        if (t === 'booleano' && visti.has('letterale:true') && visti.has('letterale:false'))
+          esaustivo = true;
+      } else if (modello.tipo === 'variante') {
+        const def = this.enumerazioni.get(t);
+        if (!def || modello.nomeTipo !== t)
+          this.errore(`caso ${modello.nomeTipo}.${modello.variante}: il valore di "scegli" è ${t}, non ${modello.nomeTipo}`, modello);
+        const indiceVariante = def.varianti.findIndex((v) => v.nome === modello.variante);
+        if (indiceVariante < 0)
+          this.errore(`l'enumerazione ${t} non ha una variante "${modello.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, modello);
+        const variante = def.varianti[indiceVariante];
+        if (modello.nomi.length !== variante.tipi.length)
+          this.errore(`la variante ${t}.${variante.nome} porta ${variante.tipi.length} valori, nel caso ne hai nominati ${modello.nomi.length}: scrivi caso ${t}.${variante.nome}(${variante.tipi.map(() => 'nome').join(', ')})`, modello);
+        modello.indiceVariante = indiceVariante;
+        modello.tipiValori = variante.tipi;
+        modello.nomi.forEach((nome, i) =>
+          this.registraCattura(nome, variante.tipi[i], ambCaso, contesto, modello));
+        segna('variante:' + modello.variante);
+        if (def.varianti.every((v) => visti.has('variante:' + v.nome))) esaustivo = true;
+      } else if (modello.tipo === 'successo' || modello.tipo === 'errore') {
+        if (!eEsito(t))
+          this.errore(`caso ${modello.tipo}(...): il valore di "scegli" è ${t}, non un esito`, modello);
+        const tipoCattura = modello.tipo === 'successo' ? dentroEsito(t) : 'testo';
+        modello.tipoCattura = tipoCattura;
+        this.registraCattura(modello.nome, tipoCattura, ambCaso, contesto, modello);
+        segna(modello.tipo);
+        if (visti.has('successo') && visti.has('errore')) esaustivo = true;
+      }
+      this.blocco(caso.corpo, ambCaso, contesto);
+      this.fondiRamo(ambiente, ambCaso, contesto);
+    });
+    if (!esaustivo)
+      this.errore('"scegli" non copre tutti i casi possibili: aggiungi "altrimenti { ... }" o i casi mancanti', istr);
   }
   // Le variabili dichiarate in un ramo/ciclo restano visibili dopo (scope =
   // funzione o programma), con valore predefinito se il ramo non è eseguito.
@@ -741,7 +1463,22 @@ class ControlloreTipi {
         this.errore(`tipo non valido "${t}": una lista di niente non ha senso, usa lista[forse numero]`, nodo);
       this.validaTipo(dentro, nodo); return;
     }
-    this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...] o forse numero`, nodo);
+    if (eDizionario(t)) {
+      const [chiave, valore] = partiDizionario(t);
+      if (!TIPI_BASE.has(chiave))
+        this.errore(`tipo non valido "${t}": la chiave di un dizionario deve essere testo, numero o booleano`, nodo);
+      if (valore === 'niente')
+        this.errore(`tipo non valido "${t}": un dizionario di niente non ha senso, usa dizionario[testo, forse numero]`, nodo);
+      this.validaTipo(valore, nodo); return;
+    }
+    if (eEsito(t)) {
+      const dentro = dentroEsito(t);
+      if (dentro === 'niente' || eEsito(dentro))
+        this.errore(`tipo non valido "${t}": dentro esito[...] serve il tipo del valore in caso di successo, esempio esito[numero]`, nodo);
+      this.validaTipo(dentro, nodo); return;
+    }
+    if (this.strutture.has(t) || this.enumerazioni.has(t)) return;
+    this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o una struttura/enumerazione definita`, nodo);
   }
   tipoDi(expr, ambiente, contesto) {
     const t = this.tipoDiInterno(expr, ambiente, contesto);
@@ -759,8 +1496,69 @@ class ControlloreTipi {
         if (t) return t;
         if (this.funzioni.has(expr.nome) || INCORPORATE.includes(expr.nome))
           this.errore(`"${expr.nome}" è una funzione: chiamala con le parentesi, esempio ${expr.nome}(...)`, expr);
+        if (this.strutture.has(expr.nome))
+          this.errore(`"${expr.nome}" è una struttura: creala con i campi nominati, esempio ${expr.nome}(campo: valore)`, expr);
+        if (this.enumerazioni.has(expr.nome))
+          this.errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.${this.enumerazioni.get(expr.nome).varianti[0].nome}`, expr);
         this.errore(`la variabile "${expr.nome}" non esiste: l'hai creata prima di usarla?`, expr);
         break;
+      }
+      case 'dizionario': {
+        if (!expr.coppie.length) {
+          expr.tipoChiave = 'sconosciuto'; expr.tipoValore = 'sconosciuto';
+          return 'dizionario[sconosciuto, sconosciuto]';
+        }
+        let chiave = null, valore = null;
+        for (const coppia of expr.coppie) {
+          const tc = this.tipoDi(coppia.chiave, ambiente, contesto);
+          const tv = this.tipoDi(coppia.valore, ambiente, contesto);
+          if (!TIPI_BASE.has(tc))
+            this.errore(`la chiave di un dizionario deve essere testo, numero o booleano, non ${tc}`, coppia.chiave);
+          chiave = chiave === null ? tc : unifica(chiave, tc);
+          if (!chiave) this.errore('dizionario con chiavi di tipi misti: un dizionario ha un solo tipo di chiave', expr);
+          valore = valore === null ? tv : unifica(valore, tv);
+          if (!valore) this.errore('dizionario con valori di tipi misti: un dizionario ha un solo tipo di valore', expr);
+        }
+        if (valore === 'niente')
+          this.errore('un dizionario di soli niente non ha senso: dichiara il tipo, esempio d: dizionario[testo, forse numero] = {"a": niente}', expr);
+        expr.tipoChiave = chiave; expr.tipoValore = valore;
+        return `dizionario[${chiave}, ${valore}]`;
+      }
+      case 'campo': {
+        // Nome.Variante di una enumerazione (senza valori)
+        if (expr.oggetto.tipo === 'nome' && this.enumerazioni.has(expr.oggetto.nome)) {
+          const def = this.enumerazioni.get(expr.oggetto.nome);
+          const indice = def.varianti.findIndex((v) => v.nome === expr.campo);
+          if (indice < 0)
+            this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.campo}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr);
+          if (def.varianti[indice].tipi.length)
+            this.errore(`la variante ${expr.oggetto.nome}.${expr.campo} porta ${def.varianti[indice].tipi.length} valori: scrivi ${expr.oggetto.nome}.${expr.campo}(...)`, expr);
+          expr.varianteInfo = { nomeTipo: expr.oggetto.nome, variante: expr.campo, indice };
+          return expr.oggetto.nome;
+        }
+        const tOggetto = this.tipoDi(expr.oggetto, ambiente, contesto);
+        if (eForse(tOggetto))
+          this.errore(`questo valore è "${tOggetto}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }"`, expr);
+        const def = this.strutture.get(tOggetto);
+        if (!def)
+          this.errore(`puoi leggere un campo solo da una struttura, non da ${tOggetto}`, expr);
+        const indice = def.campi.findIndex((c) => c.nome === expr.campo);
+        if (indice < 0)
+          this.errore(`la struttura ${tOggetto} non ha un campo "${expr.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, expr);
+        expr.indiceCampo = indice;
+        expr.nomeTipoStruttura = tOggetto;
+        return def.campi[indice].tipo;
+      }
+      case 'prova': {
+        const t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (!eEsito(t))
+          this.errore(`"prova" vuole un esito[...], non ${t}: esempio x = prova dividi(10, 2)`, expr);
+        if (!contesto.inFunzione)
+          this.errore('"prova" si usa solo dentro una funzione che restituisce un esito[...]: nel programma principale gestisci l\'esito con "scegli"', expr);
+        if (!eEsito(contesto.tipoRestituito))
+          this.errore(`"prova" propaga l'errore restituendolo, quindi la funzione "${contesto.nomeFunzione}" deve restituire un esito[...], non ${contesto.tipoRestituito}`, expr);
+        expr.tipoEsito = t;
+        return dentroEsito(t);
       }
       case 'lista': {
         if (!expr.elementi.length) return 'lista[sconosciuto]';
@@ -779,6 +1577,14 @@ class ControlloreTipi {
       case 'indice': {
         const t = this.tipoDi(expr.lista, ambiente, contesto);
         const ti = this.tipoDi(expr.indice, ambiente, contesto);
+        expr.tipoOggetto = t;
+        if (eDizionario(t)) {
+          const [chiave, valore] = partiDizionario(t);
+          if (chiave !== 'sconosciuto' && ti !== chiave)
+            this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${ti}`, expr.indice);
+          // chiave assente = niente: leggere un dizionario dà un forse
+          return `forse ${valore}`;
+        }
         if (ti !== 'numero')
           this.errore(`l'indice di una lista deve essere un numero, non ${ti}`, expr.indice);
         if (eLista(t)) return dentroLista(t);
@@ -819,7 +1625,9 @@ class ControlloreTipi {
     if (op === '==' || op === '!=') {
       const ok = sx === dx || sx === 'niente' || dx === 'niente' ||
         (eForse(sx) && compatibile(sx, dx)) || (eForse(dx) && compatibile(dx, sx)) ||
-        (eLista(sx) && eLista(dx) && compatibile(sx, dx));
+        (eLista(sx) && eLista(dx) && compatibile(sx, dx)) ||
+        (eDizionario(sx) && eDizionario(dx) && compatibile(sx, dx)) ||
+        (eEsito(sx) && eEsito(dx) && compatibile(sx, dx));
       if (!ok) this.errore(`non posso confrontare ${sx} con ${dx}: tipi diversi`, nodo);
       return 'booleano';
     }
@@ -843,6 +1651,54 @@ class ControlloreTipi {
     return 'numero';
   }
   tipoChiamata(expr, ambiente, contesto) {
+    // costruzione di una variante con valori: Forma.Cerchio(3)
+    if (expr.oggetto) {
+      if (expr.oggetto.tipo !== 'nome' || !this.enumerazioni.has(expr.oggetto.nome))
+        this.errore('qui puoi chiamare solo una variante di enumerazione, esempio Forma.Cerchio(3): i campi di una struttura non sono funzioni', expr);
+      if (expr.argomentiNominati && expr.argomentiNominati.length)
+        this.errore('i valori di una variante si danno in ordine, senza nome', expr);
+      const def = this.enumerazioni.get(expr.oggetto.nome);
+      const indice = def.varianti.findIndex((v) => v.nome === expr.variante);
+      if (indice < 0)
+        this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr);
+      const variante = def.varianti[indice];
+      if (expr.argomenti.length !== variante.tipi.length)
+        this.errore(`la variante ${expr.oggetto.nome}.${variante.nome} vuole ${variante.tipi.length} valori (${variante.tipi.join(', ') || 'nessuno'}), ne hai dati ${expr.argomenti.length}`, expr);
+      expr.argomenti.forEach((a, i) => {
+        const t = this.tipoDi(a, ambiente, contesto);
+        if (!compatibile(variante.tipi[i], t))
+          this.errore(`valore ${i + 1} di ${expr.oggetto.nome}.${variante.nome}: serve ${variante.tipi[i]}, hai dato ${t}`, a);
+      });
+      expr.varianteInfo = { nomeTipo: expr.oggetto.nome, variante: variante.nome, indice, tipi: variante.tipi };
+      return expr.oggetto.nome;
+    }
+    // costruzione di una struttura: Persona(nome: "Tushi", eta: 20)
+    if (this.strutture.has(expr.nome)) {
+      const def = this.strutture.get(expr.nome);
+      if (expr.argomenti.length)
+        this.errore(`per creare una ${expr.nome} i campi si danno con il nome: ${expr.nome}(${def.campi.map((c) => c.nome + ': ...').join(', ')})`, expr);
+      const dati = new Map();
+      for (const arg of expr.argomentiNominati || []) {
+        if (dati.has(arg.nome))
+          this.errore(`campo "${arg.nome}" dato due volte per ${expr.nome}`, arg);
+        const campo = def.campi.find((c) => c.nome === arg.nome);
+        if (!campo)
+          this.errore(`la struttura ${expr.nome} non ha un campo "${arg.nome}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, arg);
+        const t = this.tipoDi(arg.valore, ambiente, contesto);
+        if (!compatibile(campo.tipo, t))
+          this.errore(`campo "${arg.nome}" di ${expr.nome}: serve ${campo.tipo}, hai dato ${t}`, arg.valore);
+        dati.set(arg.nome, arg.valore);
+      }
+      const mancanti = def.campi.filter((c) => !dati.has(c.nome));
+      if (mancanti.length)
+        this.errore(`per creare una ${expr.nome} mancano i campi: ${mancanti.map((c) => c.nome).join(', ')}`, expr);
+      expr.costruzione = { nomeTipo: expr.nome, campi: def.campi };
+      return expr.nome;
+    }
+    if (this.enumerazioni.has(expr.nome))
+      this.errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.${this.enumerazioni.get(expr.nome).varianti[0].nome}`, expr);
+    if (expr.argomentiNominati && expr.argomentiNominati.length)
+      this.errore('gli argomenti con nome servono solo per creare una struttura, esempio Persona(eta: 20)', expr);
     const tipiArg = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
     const nome = expr.nome;
     const arity = (n) => {
@@ -853,9 +1709,34 @@ class ControlloreTipi {
       switch (nome) {
         case 'lunghezza':
           arity(1);
-          if (!eLista(tipiArg[0]) && tipiArg[0] !== 'testo')
-            this.errore(`lunghezza() vuole una lista o un testo, non ${tipiArg[0]}`, expr);
+          if (!eLista(tipiArg[0]) && !eDizionario(tipiArg[0]) && tipiArg[0] !== 'testo')
+            this.errore(`lunghezza() vuole una lista, un testo o un dizionario, non ${tipiArg[0]}`, expr);
           return 'numero';
+        case 'successo':
+          arity(1);
+          // successo(niente) vale per esito[forse T]: il tipo si raffina
+          // dall'assegnazione/ritorno, come errore(...)
+          if (tipiArg[0] === 'niente') return 'esito[forse sconosciuto]';
+          return `esito[${tipiArg[0]}]`;
+        case 'errore':
+          arity(1);
+          if (tipiArg[0] !== 'testo')
+            this.errore(`errore() vuole un messaggio di testo, non ${tipiArg[0]}`, expr);
+          return 'esito[sconosciuto]';
+        case 'chiavi':
+          arity(1);
+          if (!eDizionario(tipiArg[0]))
+            this.errore(`chiavi() vuole un dizionario, non ${tipiArg[0]}`, expr);
+          return `lista[${partiDizionario(tipiArg[0])[0]}]`;
+        case 'contiene': case 'rimuovi': {
+          arity(2);
+          if (!eDizionario(tipiArg[0]))
+            this.errore(`${nome}() vuole un dizionario come primo argomento, non ${tipiArg[0]}`, expr);
+          const chiave = partiDizionario(tipiArg[0])[0];
+          if (chiave !== 'sconosciuto' && tipiArg[1] !== chiave)
+            this.errore(`${nome}(): la chiave deve essere ${chiave}, hai dato ${tipiArg[1]}`, expr);
+          return 'booleano';
+        }
         case 'aggiungi': {
           arity(2);
           if (!eLista(tipiArg[0]))
@@ -915,15 +1796,16 @@ class ControlloreTipi {
   }
 }
 
-function controllaTipi(sorgente, nomeFile) {
-  const istruzioni = analizzaSintassi(sorgente, nomeFile);
+function controllaTipi(sorgente, nomeFile, opzioni = {}) {
+  const istruzioni = caricaProgramma(sorgente, nomeFile, opzioni);
   new ControlloreTipi().controlla(istruzioni);
   return istruzioni;
 }
 
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
-  eForse, dentroForse, eLista, dentroLista, INCORPORATE, NOMI_RISERVATI,
+  eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
+  eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI,
 };
 
 });
@@ -944,13 +1826,30 @@ class Fermati {}
 function nomeTipo(v) {
   if (v === null) return 'niente';
   if (Array.isArray(v)) return 'lista';
+  if (v instanceof Map) return 'dizionario';
+  if (v && v.__dante) return v.__dante;
   return { number: 'numero', string: 'testo', boolean: 'booleano' }[typeof v] || typeof v;
 }
-function inTesto(v) {
+// profondità massima di stampa: i valori ciclici (struttura che contiene
+// se stessa via lista) si stampano con ... invece di girare per sempre
+const PROFONDITA_STAMPA = 100;
+function inTesto(v, profondita = 0) {
   if (v === null) return 'niente';
   if (v === true) return 'vero';
   if (v === false) return 'falso';
-  if (Array.isArray(v)) return '[' + v.map(inTesto).join(', ') + ']';
+  if (profondita > PROFONDITA_STAMPA) return '...';
+  if (Array.isArray(v)) return '[' + v.map((e) => inTesto(e, profondita + 1)).join(', ') + ']';
+  if (v instanceof Map)
+    return '{' + [...v.entries()].map(([k, val]) =>
+      inTesto(k, profondita + 1) + ': ' + inTesto(val, profondita + 1)).join(', ') + '}';
+  if (v && v.__dante === 'struttura')
+    return v.tipo + ' { ' + Object.entries(v.campi).map(([k, val]) =>
+      k + ': ' + inTesto(val, profondita + 1)).join(', ') + (Object.keys(v.campi).length ? ' }' : '}');
+  if (v && v.__dante === 'enumerazione')
+    return v.tipo + '.' + v.variante + (v.valori.length
+      ? '(' + v.valori.map((e) => inTesto(e, profondita + 1)).join(', ') + ')' : '');
+  if (v && v.__dante === 'esito')
+    return v.riuscito ? inTesto(v.valore, profondita + 1) : 'errore: ' + v.valore;
   return String(v); // formato numero: stessa regola del backend C (stile JS)
 }
 function caratteri(testo) { return [...testo]; } // punti di codice Unicode
@@ -962,22 +1861,47 @@ function confrontaTesti(a, b) {
   }
   return ca.length - cb.length;
 }
-function uguali(sx, dx) {
-  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx; // liste: identità
+function uguali(sx, dx, profondita = 0) {
+  // liste, dizionari e strutture: identità (stesso oggetto), come le liste
+  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx;
+  if (sx instanceof Map || dx instanceof Map) return sx === dx;
+  if (sx && sx.__dante === 'struttura' || dx && dx.__dante === 'struttura') return sx === dx;
+  if (profondita > PROFONDITA_STAMPA) return false;
+  if (sx && sx.__dante === 'enumerazione' && dx && dx.__dante === 'enumerazione')
+    return sx.tipo === dx.tipo && sx.variante === dx.variante &&
+      sx.valori.length === dx.valori.length &&
+      sx.valori.every((v, i) => uguali(v, dx.valori[i], profondita + 1));
+  if (sx && sx.__dante === 'esito' && dx && dx.__dante === 'esito')
+    return sx.riuscito === dx.riuscito && uguali(sx.valore, dx.valore, profondita + 1);
   return sx === dx;
 }
-function valorePredefinito(tipo) {
+function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
   if (tipo === 'numero') return 0;
   if (tipo === 'testo') return '';
   if (tipo === 'booleano') return false;
   if (tipo.startsWith('lista[')) return [];
+  if (tipo.startsWith('dizionario[')) return new Map();
+  if (tipo.startsWith('esito[')) return { __dante: 'esito', riuscito: false, valore: 'nessun valore' };
+  if (definizioni && definizioni.strutture.has(tipo)) {
+    const campi = {};
+    for (const campo of definizioni.strutture.get(tipo).campi)
+      campi[campo.nome] = valorePredefinito(campo.tipo, definizioni);
+    return { __dante: 'struttura', tipo, campi };
+  }
+  if (definizioni && definizioni.enumerazioni.has(tipo)) {
+    const prima = definizioni.enumerazioni.get(tipo).varianti[0];
+    return {
+      __dante: 'enumerazione', tipo, variante: prima.nome,
+      valori: prima.tipi.map((t) => valorePredefinito(t, definizioni)),
+    };
+  }
   return null;
 }
 // slot dichiarati in un corpo (assegnazioni e variabili per), con tipo noto
 function raccogliSlot(istruzioni, slot = new Map()) {
   for (const istr of istruzioni) {
-    if (istr.tipo === 'assegna' && istr.operatore === '=' && !slot.has(istr.nome))
+    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !slot.has(istr.nome))
       slot.set(istr.nome, istr.tipoVariabile || 'sconosciuto');
     else if (istr.tipo === 'assegna' && slot.get(istr.nome) === 'lista[sconosciuto]' && istr.tipoVariabile)
       slot.set(istr.nome, istr.tipoVariabile);
@@ -988,6 +1912,18 @@ function raccogliSlot(istruzioni, slot = new Map()) {
     if (istr.tipo === 'se') {
       istr.rami.forEach((r) => raccogliSlot(r.corpo, slot));
       if (istr.altrimenti) raccogliSlot(istr.altrimenti, slot);
+    }
+    if (istr.tipo === 'scegli') {
+      for (const caso of istr.casi) {
+        const modello = caso.modello;
+        if (modello.nome && modello.nome !== '_' && !slot.has(modello.nome))
+          slot.set(modello.nome, modello.tipoCattura || 'sconosciuto');
+        if (modello.nomi) modello.nomi.forEach((nome, i) => {
+          if (nome !== '_' && !slot.has(nome))
+            slot.set(nome, (modello.tipiValori || [])[i] || 'sconosciuto');
+        });
+        raccogliSlot(caso.corpo, slot);
+      }
     }
     if (['mentre', 'ripeti'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
   }
@@ -1023,11 +1959,17 @@ class Interprete {
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.funzioni = new Map();
+    this.definizioni = opzioni.definizioni || null;
     this.installaIncorporate();
   }
   installaIncorporate() {
     const inc = {
-      lunghezza: (x) => (Array.isArray(x) ? x.length : caratteri(x).length),
+      lunghezza: (x) => (Array.isArray(x) || x instanceof Map ? (x.length ?? x.size) : caratteri(x).length),
+      successo: (x) => ({ __dante: 'esito', riuscito: true, valore: x }),
+      errore: (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio }),
+      chiavi: (d) => [...d.keys()],
+      contiene: (d, chiave) => d.has(chiave),
+      rimuovi: (d, chiave) => d.delete(chiave),
       aggiungi: (lista, elemento) => { lista.push(elemento); return lista; },
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
@@ -1054,10 +1996,11 @@ class Interprete {
       throw new ErroreDante('il programma gira da troppo tempo: forse un ciclo non finisce mai?', nodo && nodo.span);
   }
   eseguiIstruzioni(istruzioni) {
+    if (istruzioni.definizioni) this.definizioni = istruzioni.definizioni;
     for (const istr of istruzioni) if (istr.tipo === 'funzione') this.funzioni.set(istr.nome, istr);
     // globali pre-dichiarate con valore predefinito del loro tipo
     for (const [nome, tipo] of raccogliSlot(istruzioni.filter((i) => i.tipo !== 'funzione')))
-      if (!this.globale.valori.has(nome)) this.globale.definisci(nome, valorePredefinito(tipo));
+      if (!this.globale.valori.has(nome)) this.globale.definisci(nome, valorePredefinito(tipo, this.definizioni));
     this.eseguiBlocco(istruzioni, this.globale);
   }
   eseguiBlocco(istruzioni, ambiente) {
@@ -1070,12 +2013,14 @@ class Interprete {
         this.scrivi(istr.argomenti.map((a) => inTesto(this.valuta(a, ambiente))).join(' '));
         break;
       case 'assegna': {
+        if (istr.destinazione) { this.assegnaDestinazione(istr, ambiente); break; }
         let valore = this.valuta(istr.valore, ambiente);
         if (istr.operatore !== '=')
           valore = this.operatoreBinario(istr.operatore[0], ambiente.leggi(istr.nome, istr), valore, istr);
         ambiente.assegna(istr.nome, valore);
         break;
       }
+      case 'scegli': this.eseguiScegli(istr, ambiente); break;
       case 'se': {
         for (const ramo of istr.rami)
           if (this.valuta(ramo.condizione, ambiente) === true) { this.eseguiBlocco(ramo.corpo, ambiente); return; }
@@ -1100,7 +2045,9 @@ class Interprete {
       }
       case 'per': {
         const lista = this.valuta(istr.lista, ambiente); // valutata una volta sola
-        const elementi = typeof lista === 'string' ? caratteri(lista) : null;
+        // dizionario: chiavi in ordine di inserimento, fotografia all'inizio
+        const elementi = typeof lista === 'string' ? caratteri(lista)
+          : lista instanceof Map ? [...lista.keys()] : null;
         // lista: iterazione "viva", gli aggiungi durante il ciclo si vedono
         for (let i = 0; i < (elementi ? elementi.length : lista.length); i++) {
           this.passo(istr);
@@ -1110,7 +2057,8 @@ class Interprete {
         }
         break;
       }
-      case 'funzione': break; // già registrata: definizione a primo livello
+      case 'funzione': case 'struttura': case 'enumerazione': case 'importa':
+        break; // definizioni a primo livello, già registrate
       case 'restituisci':
         throw new Restituisci(istr.valore ? this.valuta(istr.valore, ambiente) : null);
       case 'salta': throw new Salta();
@@ -1118,15 +2066,96 @@ class Interprete {
       case 'espressione': this.valuta(istr.expr, ambiente); break;
     }
   }
+  // p.eta = 21, lista[0] = 9, diz["a"] = 1 (anche += ecc.): oggetto e
+  // indice/chiave si valutano una volta sola, prima del valore
+  eseguiScegli(istr, ambiente) {
+    const valore = this.valuta(istr.valore, ambiente);
+    for (const caso of istr.casi) {
+      const modello = caso.modello;
+      let corrisponde = false;
+      const catture = [];
+      if (modello.tipo === 'altrimenti') corrisponde = true;
+      else if (modello.tipo === 'cattura') {
+        corrisponde = true;
+        if (modello.nome !== '_') catture.push([modello.nome, valore]);
+      } else if (modello.tipo === 'letterale') {
+        corrisponde = uguali(valore, modello.valore);
+      } else if (modello.tipo === 'variante') {
+        corrisponde = valore && valore.__dante === 'enumerazione' &&
+          valore.tipo === modello.nomeTipo && valore.variante === modello.variante;
+        if (corrisponde) modello.nomi.forEach((nome, i) => {
+          if (nome !== '_') catture.push([nome, valore.valori[i]]);
+        });
+      } else if (modello.tipo === 'successo' || modello.tipo === 'errore') {
+        corrisponde = valore && valore.__dante === 'esito' &&
+          valore.riuscito === (modello.tipo === 'successo');
+        if (corrisponde && modello.nome !== '_') catture.push([modello.nome, valore.valore]);
+      }
+      if (corrisponde) {
+        for (const [nome, v] of catture) ambiente.assegna(nome, v);
+        this.eseguiBlocco(caso.corpo, ambiente);
+        return;
+      }
+    }
+  }
+  assegnaDestinazione(istr, ambiente) {
+    const dest = istr.destinazione;
+    let leggi, scrivi;
+    if (dest.tipo === 'campo') {
+      const oggetto = this.valuta(dest.oggetto, ambiente);
+      leggi = () => oggetto.campi[dest.campo];
+      scrivi = (v) => { oggetto.campi[dest.campo] = v; };
+    } else {
+      const oggetto = this.valuta(dest.lista, ambiente);
+      const indice = this.valuta(dest.indice, ambiente);
+      if (oggetto instanceof Map) {
+        leggi = () => {
+          if (!oggetto.has(indice))
+            throw new ErroreDante(`la chiave ${inTesto(indice)} non è nel dizionario`, dest.span);
+          return oggetto.get(indice);
+        };
+        scrivi = (v) => oggetto.set(indice, v);
+      } else {
+        const controlla = () => {
+          if (!Number.isInteger(indice) || indice < 0 || indice >= oggetto.length)
+            throw new ErroreDante(`indice ${inTesto(indice)} fuori dalla lista (ha ${oggetto.length} elementi, da 0 a ${oggetto.length - 1})`, dest.span);
+        };
+        leggi = () => { controlla(); return oggetto[indice]; };
+        scrivi = (v) => { controlla(); oggetto[indice] = v; };
+      }
+    }
+    const attuale = istr.operatore !== '=' ? leggi() : null;
+    let valore = this.valuta(istr.valore, ambiente);
+    if (istr.operatore !== '=')
+      valore = this.operatoreBinario(istr.operatore[0], attuale, valore, istr);
+    scrivi(valore);
+  }
   valuta(expr, ambiente) {
     switch (expr.tipo) {
       case 'letterale': return expr.valore;
       case 'nome': return ambiente.leggi(expr.nome, expr);
       case 'lista': return expr.elementi.map((e) => this.valuta(e, ambiente));
+      case 'dizionario': {
+        const d = new Map();
+        for (const coppia of expr.coppie)
+          d.set(this.valuta(coppia.chiave, ambiente), this.valuta(coppia.valore, ambiente));
+        return d;
+      }
+      case 'campo': {
+        if (expr.varianteInfo)
+          return { __dante: 'enumerazione', tipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante, valori: [] };
+        return this.valuta(expr.oggetto, ambiente).campi[expr.campo];
+      }
+      case 'prova': {
+        const esito = this.valuta(expr.expr, ambiente);
+        if (!esito.riuscito) throw new Restituisci(esito); // propaga l'errore
+        return esito.valore;
+      }
       case 'chiedi': return this.chiedi(expr.domanda);
       case 'indice': {
         const lista = this.valuta(expr.lista, ambiente);
         const indice = this.valuta(expr.indice, ambiente);
+        if (lista instanceof Map) return lista.has(indice) ? lista.get(indice) : null;
         const elementi = typeof lista === 'string' ? caratteri(lista) : lista;
         if (!Number.isInteger(indice) || indice < 0 || indice >= elementi.length)
           throw new ErroreDante(`indice ${inTesto(indice)} fuori dalla lista (ha ${elementi.length} elementi, da 0 a ${elementi.length - 1})`, expr.span);
@@ -1143,26 +2172,51 @@ class Interprete {
           return this.valuta(expr.sx, ambiente) === true || this.valuta(expr.dx, ambiente) === true;
         return this.operatoreBinario(expr.op, this.valuta(expr.sx, ambiente), this.valuta(expr.dx, ambiente), expr);
       }
-      case 'chiamata': {
-        const argomenti = expr.argomenti.map((a) => this.valuta(a, ambiente));
-        if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
-        const fn = this.funzioni.get(expr.nome);
-        if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
-        if (++this.profondita > LIMITE_PROFONDITA) {
-          this.profondita--;
-          throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
-        }
-        const locale = new Ambiente(this.globale, true);
-        fn.parametri.forEach((p, i) => locale.definisci(p.nome, argomenti[i]));
-        for (const [nome, tipo] of raccogliSlot(fn.corpo))
-          if (!locale.valori.has(nome)) locale.definisci(nome, valorePredefinito(tipo));
-        try { this.eseguiBlocco(fn.corpo, locale); }
-        catch (e) { if (e instanceof Restituisci) return e.valore; throw e; }
-        finally { this.profondita--; }
-        return null;
-      }
+      case 'chiamata': return this.valutaChiamata(expr, ambiente);
     }
     throw new ErroreDante('espressione non riconosciuta', expr.span);
+  }
+  valutaChiamata(expr, ambiente) {
+    if (expr.costruzione) {
+      const campi = {};
+      // i campi si valutano nell'ordine scritto, si conservano in
+      // ordine di definizione (stampa stabile)
+      const valori = new Map(expr.argomentiNominati.map((a) =>
+        [a.nome, this.valuta(a.valore, ambiente)]));
+      for (const campo of expr.costruzione.campi) campi[campo.nome] = valori.get(campo.nome);
+      return { __dante: 'struttura', tipo: expr.costruzione.nomeTipo, campi };
+    }
+    if (expr.varianteInfo) {
+      return {
+        __dante: 'enumerazione', tipo: expr.varianteInfo.nomeTipo,
+        variante: expr.varianteInfo.variante,
+        valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
+      };
+    }
+    const argomenti = [];
+    for (const a of expr.argomenti) argomenti.push(this.valuta(a, ambiente));
+    if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
+    const fn = this.funzioni.get(expr.nome);
+    if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
+    if (++this.profondita > LIMITE_PROFONDITA) {
+      this.profondita--;
+      throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
+    }
+    const locale = new Ambiente(this.globale, true);
+    fn.parametri.forEach((p, i) => locale.definisci(p.nome, argomenti[i]));
+    for (const [nome, tipo] of raccogliSlot(fn.corpo))
+      if (!locale.valori.has(nome)) locale.definisci(nome, valorePredefinito(tipo, this.definizioni));
+    try {
+      for (const istr of fn.corpo) this.eseguiIstruzione(istr, locale);
+    } catch (e) {
+      if (e instanceof Restituisci) return e.valore;
+      // rete di sicurezza: se lo stack JS finisce prima del limite Dante
+      // (frame più grandi dopo l'ottimizzazione JIT), stesso errore italiano
+      if (e instanceof RangeError && this.profondita > 100)
+        throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
+      throw e;
+    } finally { this.profondita--; }
+    return null;
   }
   operatoreBinario(op, sx, dx, nodo) {
     const span = nodo && nodo.span;
@@ -1184,7 +2238,7 @@ class Interprete {
 
 function eseguiDante(sorgente, opzioni = {}) {
   const righe = [];
-  const istruzioni = controllaTipi(sorgente, opzioni.nomeFile);
+  const istruzioni = controllaTipi(sorgente, opzioni.nomeFile, opzioni);
   const interprete = new Interprete({
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),
@@ -1208,8 +2262,11 @@ __danteDefinisci("src/ir.js", function (module, exports, require) {
 // e/o a cortocircuito diventano salti; forse diventa crea_forse/oppure/
 // forse_valore espliciti. Verificatore e stampante indipendenti dal backend.
 const { ErroreDante } = require('./errori.js');
-const { controllaTipi, eForse, dentroForse, eLista, dentroLista, compatibile, INCORPORATE } = require('./tipi.js');
-const { raccogliSlot, valorePredefinito } = require('./interprete.js');
+const {
+  controllaTipi, eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
+  eDizionario, partiDizionario, compatibile, INCORPORATE,
+} = require('./tipi.js');
+const { raccogliSlot } = require('./interprete.js');
 
 const OPS_BINARIE = {
   '+': 'somma', '-': 'sottrai', '*': 'moltiplica', '/': 'dividi', '%': 'modulo',
@@ -1218,8 +2275,9 @@ const OPS_BINARIE = {
 };
 
 class GeneratoreFunzione {
-  constructor(nome, parametri, tipoRestituito, locali, globali, firme, principale, span) {
+  constructor(nome, parametri, tipoRestituito, locali, globali, firme, principale, span, definizioni) {
     this.nome = nome; this.parametri = parametri; this.tipoRestituito = tipoRestituito;
+    this.definizioni = definizioni || { strutture: new Map(), enumerazioni: new Map() };
     this.locali = locali; // Map nome -> tipo (parametri inclusi)
     this.globali = globali; this.firme = firme; this.principale = principale; this.span = span;
     this.blocchi = []; this.contatoreTemp = 0; this.contatoreBlocco = 0; this.contatoreSlot = 0;
@@ -1268,16 +2326,71 @@ class GeneratoreFunzione {
       nome, ambito, operandi: [valore.temp], tipiOperandi: [valore.tipo], span,
     });
   }
-  // rende esplicita la conversione verso il tipo atteso (forse, lista vuota)
+  // rende esplicita la conversione verso il tipo atteso (forse, contenitori
+  // vuoti non raffinati, errore(...) verso esito[T])
   converti(valore, atteso, span) {
     if (!atteso || valore.tipo === atteso) return valore;
-    if (eForse(atteso) && valore.tipo === dentroForse(atteso))
-      return { temp: this.emetti('crea_forse', { operandi: [valore.temp], tipiOperandi: [valore.tipo], tipo: atteso, span }), tipo: atteso };
-    if (eForse(atteso) && valore.tipo === 'niente')
-      return this.costante(null, atteso, span);
-    if (eLista(atteso) && valore.tipo === 'lista[sconosciuto]')
+    if (eForse(atteso)) {
+      if (valore.tipo === 'niente') return this.costante(null, atteso, span);
+      const dentro = this.converti(valore, dentroForse(atteso), span);
+      if (dentro.tipo === dentroForse(atteso))
+        return { temp: this.emetti('crea_forse', { operandi: [dentro.temp], tipiOperandi: [dentro.tipo], tipo: atteso, span }), tipo: atteso };
+      return valore;
+    }
+    if ((eLista(atteso) && valore.tipo === 'lista[sconosciuto]') ||
+        (eDizionario(atteso) && valore.tipo === 'dizionario[sconosciuto, sconosciuto]') ||
+        (eEsito(atteso) && valore.tipo === 'esito[sconosciuto]') ||
+        (eDizionario(atteso) && eDizionario(valore.tipo) && compatibile(atteso, valore.tipo)) ||
+        (eEsito(atteso) && eEsito(valore.tipo) && compatibile(atteso, valore.tipo)))
       return { temp: this.emetti('copia', { operandi: [valore.temp], tipiOperandi: [valore.tipo], tipo: atteso, span }), tipo: atteso };
     return valore;
+  }
+  // valore predefinito di un tipo come operazioni IR esplicite
+  predefinito(tipo, span) {
+    if (!tipo || tipo === 'sconosciuto' || tipo === 'niente')
+      return this.costante(null, tipo || 'niente', span);
+    if (eForse(tipo)) return this.costante(null, tipo, span);
+    if (tipo === 'numero') return this.costante(0, tipo, span);
+    if (tipo === 'testo') return this.costante('', tipo, span);
+    if (tipo === 'booleano') return this.costante(false, tipo, span);
+    if (eLista(tipo))
+      return { temp: this.emetti('lista', { operandi: [], tipiOperandi: [], tipo, span }), tipo };
+    if (eDizionario(tipo))
+      return { temp: this.emetti('dizionario', { operandi: [], tipiOperandi: [], tipo, span }), tipo };
+    if (eEsito(tipo)) {
+      const messaggio = this.costante('nessun valore', 'testo', span);
+      return {
+        temp: this.emetti('esito_errore', {
+          operandi: [messaggio.temp], tipiOperandi: ['testo'], tipo, span,
+        }),
+        tipo,
+      };
+    }
+    if (this.definizioni.strutture.has(tipo)) {
+      const def = this.definizioni.strutture.get(tipo);
+      const valori = def.campi.map((c) => this.predefinito(c.tipo, span));
+      return {
+        temp: this.emetti('struttura', {
+          nomeTipo: tipo, campi: def.campi.map((c) => c.nome),
+          operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo),
+          tipo, span,
+        }),
+        tipo,
+      };
+    }
+    if (this.definizioni.enumerazioni.has(tipo)) {
+      const prima = this.definizioni.enumerazioni.get(tipo).varianti[0];
+      const valori = prima.tipi.map((t) => this.predefinito(t, span));
+      return {
+        temp: this.emetti('enumerazione', {
+          nomeTipo: tipo, variante: prima.nome, indiceVariante: 0,
+          operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo),
+          tipo, span,
+        }),
+        tipo,
+      };
+    }
+    return this.costante(null, tipo, span);
   }
   ambitoDi(nome) { return this.principale ? 'globale' : 'locale'; }
 
@@ -1298,6 +2411,7 @@ class GeneratoreFunzione {
         break;
       }
       case 'assegna': {
+        if (istr.destinazione) { this.assegnaDestinazione(istr); break; }
         let valore = this.espressione(istr.valore);
         if (istr.operatore !== '=') {
           const attuale = this.leggi(istr.nome, istr.tipoVista || istr.tipoVariabile, span);
@@ -1307,6 +2421,7 @@ class GeneratoreFunzione {
         this.scriviSlot(istr.nome, this.ambitoDi(istr.nome), valore, span);
         break;
       }
+      case 'scegli': this.scegli(istr); break;
       case 'se': {
         const fine = this.nuovoBlocco('se.fine');
         istr.rami.forEach((ramo, i) => {
@@ -1373,7 +2488,17 @@ class GeneratoreFunzione {
         break;
       }
       case 'per': {
-        const lista = this.espressione(istr.lista);
+        let lista = this.espressione(istr.lista);
+        if (eDizionario(lista.tipo)) {
+          // per su dizionario visita le chiavi (fotografia all'inizio)
+          const tipoChiavi = `lista[${partiDizionario(lista.tipo)[0]}]`;
+          lista = {
+            temp: this.emetti('chiavi', {
+              operandi: [lista.temp], tipiOperandi: [lista.tipo], tipo: tipoChiavi, span,
+            }),
+            tipo: tipoChiavi,
+          };
+        }
         const slotLista = this.slotInterno('lista', lista.tipo);
         const slotIndice = this.slotInterno('indice', 'numero');
         this.scriviSlot(slotLista, 'locale', lista, span);
@@ -1430,8 +2555,164 @@ class GeneratoreFunzione {
         this.termina({ tipo: 'salto', destinazione: this.cicli[this.cicli.length - 1].esci, span });
         break;
       case 'espressione': this.espressione(istr.expr); break;
-      case 'funzione': break;
+      case 'funzione': case 'struttura': case 'enumerazione': case 'importa': break;
     }
+  }
+  assegnaDestinazione(istr) {
+    const dest = istr.destinazione;
+    const span = dest.span || istr.span; // stessa posizione dell'interprete
+    const tipoDest = istr.tipoDestinazione;
+    let imposta;
+    if (dest.tipo === 'campo') {
+      const oggetto = this.espressione(dest.oggetto);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('campo', {
+            campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
+            operandi: [oggetto.temp], tipiOperandi: [oggetto.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_campo', {
+        campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
+        operandi: [oggetto.temp, valore.temp], tipiOperandi: [oggetto.tipo, valore.tipo], span,
+      });
+    } else if (eDizionario(dest.tipoOggetto)) {
+      const oggetto = this.espressione(dest.lista);
+      const chiave = this.espressione(dest.indice);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('chiave_valore', {
+            operandi: [oggetto.temp, chiave.temp],
+            tipiOperandi: [oggetto.tipo, chiave.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_chiave', {
+        operandi: [oggetto.temp, chiave.temp, valore.temp],
+        tipiOperandi: [oggetto.tipo, chiave.tipo, valore.tipo], span,
+      });
+    } else {
+      const oggetto = this.espressione(dest.lista);
+      const indice = this.espressione(dest.indice);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('indice', {
+            operandi: [oggetto.temp, indice.temp],
+            tipiOperandi: [oggetto.tipo, indice.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_indice', {
+        operandi: [oggetto.temp, indice.temp, valore.temp],
+        tipiOperandi: [oggetto.tipo, indice.tipo, valore.tipo], span,
+      });
+    }
+    imposta();
+  }
+  scegli(istr) {
+    const span = istr.span;
+    const valore = this.espressione(istr.valore);
+    const slot = this.slotInterno('scegli', istr.tipoValore);
+    this.scriviSlot(slot, 'locale', valore, span);
+    const fine = this.nuovoBlocco('scegli.fine');
+    const assegnaCattura = (nome, valoreCattura) => {
+      if (nome === '_') return;
+      const tipoSlot = this.locali.get(nome) || this.globali.get(nome);
+      this.scriviSlot(nome, this.ambitoDi(nome),
+        this.converti(valoreCattura, tipoSlot, span), span);
+    };
+    istr.casi.forEach((caso, indiceCaso) => {
+      const modello = caso.modello;
+      const ultimo = indiceCaso === istr.casi.length - 1;
+      let bloccoCorpo = null;
+      let bloccoProssimo = null;
+      if (modello.tipo !== 'altrimenti' && modello.tipo !== 'cattura') {
+        const scrutinee = this.leggi(slot, istr.tipoValore, span);
+        let condizione;
+        if (modello.tipo === 'letterale') {
+          const tipoCostante = modello.valore === null ? istr.tipoValore
+            : typeof modello.valore === 'number' ? 'numero'
+            : typeof modello.valore === 'string' ? 'testo' : 'booleano';
+          condizione = this.binaria('==', scrutinee,
+            this.costante(modello.valore, tipoCostante, span), istr);
+        } else if (modello.tipo === 'variante') {
+          condizione = {
+            temp: this.emetti('variante_uguale', {
+              indiceVariante: modello.indiceVariante,
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+        } else { // successo / errore
+          const riuscito = {
+            temp: this.emetti('esito_riuscito', {
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+          condizione = modello.tipo === 'successo' ? riuscito : {
+            temp: this.emetti('non', {
+              operandi: [riuscito.temp], tipiOperandi: ['booleano'],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+        }
+        bloccoCorpo = this.nuovoBlocco('caso.vero');
+        bloccoProssimo = ultimo ? fine : this.nuovoBlocco('caso.prossimo');
+        this.termina({
+          tipo: 'salto_se', condizione: condizione.temp,
+          vero: bloccoCorpo.nome, falso: bloccoProssimo.nome, span,
+        });
+        this.vaiA(bloccoCorpo);
+      }
+      // catture del modello
+      if (modello.tipo === 'cattura') {
+        assegnaCattura(modello.nome, this.leggi(slot, modello.tipoCattura, span));
+      } else if (modello.tipo === 'successo' || modello.tipo === 'errore') {
+        const scrutinee = this.leggi(slot, istr.tipoValore, span);
+        assegnaCattura(modello.nome, {
+          temp: this.emetti(modello.tipo === 'successo' ? 'esito_valore' : 'esito_messaggio', {
+            operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+            tipo: modello.tipoCattura, span,
+          }),
+          tipo: modello.tipoCattura,
+        });
+      } else if (modello.tipo === 'variante') {
+        modello.nomi.forEach((nome, i) => {
+          if (nome === '_') return;
+          const scrutinee = this.leggi(slot, istr.tipoValore, span);
+          assegnaCattura(nome, {
+            temp: this.emetti('variante_valore', {
+              indiceValore: i,
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: modello.tipiValori[i], span,
+            }),
+            tipo: modello.tipiValori[i],
+          });
+        });
+      }
+      this.blocco(caso.corpo);
+      if (!this.corrente.terminatore)
+        this.termina({ tipo: 'salto', destinazione: fine.nome, span });
+      if (bloccoProssimo && bloccoProssimo !== fine) this.vaiA(bloccoProssimo);
+    });
+    this.vaiA(fine);
   }
   binaria(op, sx, dx, nodo) {
     const nomeOp = op === '+' && (sx.tipo === 'testo' || dx.tipo === 'testo') ? 'concatena' : OPS_BINARIE[op];
@@ -1462,11 +2743,59 @@ class GeneratoreFunzione {
           tipo: expr.tipoInferito,
         };
       }
+      case 'dizionario': {
+        const operandi = [];
+        const tipiOperandi = [];
+        for (const coppia of expr.coppie) {
+          const chiave = this.espressione(coppia.chiave);
+          const valore = this.converti(this.espressione(coppia.valore), expr.tipoValore, span);
+          operandi.push(chiave.temp, valore.temp);
+          tipiOperandi.push(chiave.tipo, valore.tipo);
+        }
+        return {
+          temp: this.emetti('dizionario', {
+            operandi, tipiOperandi, tipo: expr.tipoInferito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
+      case 'campo': {
+        if (expr.varianteInfo) {
+          return {
+            temp: this.emetti('enumerazione', {
+              nomeTipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante,
+              indiceVariante: expr.varianteInfo.indice,
+              operandi: [], tipiOperandi: [], tipo: expr.tipoInferito, span,
+            }),
+            tipo: expr.tipoInferito,
+          };
+        }
+        const oggetto = this.espressione(expr.oggetto);
+        return {
+          temp: this.emetti('campo', {
+            campo: expr.campo, indiceCampo: expr.indiceCampo, nomeTipo: expr.nomeTipoStruttura,
+            operandi: [oggetto.temp], tipiOperandi: [oggetto.tipo],
+            tipo: expr.tipoInferito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
+      case 'prova': {
+        const esito = this.espressione(expr.expr);
+        return {
+          temp: this.emetti('prova', {
+            operandi: [esito.temp], tipiOperandi: [esito.tipo],
+            tipo: expr.tipoInferito, tipoRestituito: this.tipoRestituito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
       case 'indice': {
         const lista = this.espressione(expr.lista);
         const indice = this.espressione(expr.indice);
+        const op = eDizionario(lista.tipo) ? 'chiave' : 'indice';
         return {
-          temp: this.emetti('indice', {
+          temp: this.emetti(op, {
             operandi: [lista.temp, indice.temp], tipiOperandi: [lista.tipo, indice.tipo],
             tipo: expr.tipoInferito, span,
           }),
@@ -1516,13 +2845,50 @@ class GeneratoreFunzione {
   chiamata(expr) {
     const span = expr.span;
     const nome = expr.nome;
+    if (expr.costruzione) {
+      // campi valutati nell'ordine scritto, operandi in ordine di definizione
+      const valori = new Map(expr.argomentiNominati.map((a) => {
+        const campo = expr.costruzione.campi.find((c) => c.nome === a.nome);
+        return [a.nome, this.converti(this.espressione(a.valore), campo.tipo, span)];
+      }));
+      const ordinati = expr.costruzione.campi.map((c) => valori.get(c.nome));
+      return {
+        temp: this.emetti('struttura', {
+          nomeTipo: expr.costruzione.nomeTipo,
+          campi: expr.costruzione.campi.map((c) => c.nome),
+          operandi: ordinati.map((v) => v.temp),
+          tipiOperandi: ordinati.map((v) => v.tipo),
+          tipo: expr.tipoInferito, span,
+        }),
+        tipo: expr.tipoInferito,
+      };
+    }
+    if (expr.varianteInfo) {
+      const argomenti = expr.argomenti.map((a, i) =>
+        this.converti(this.espressione(a), expr.varianteInfo.tipi[i], span));
+      return {
+        temp: this.emetti('enumerazione', {
+          nomeTipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante,
+          indiceVariante: expr.varianteInfo.indice,
+          operandi: argomenti.map((a) => a.temp),
+          tipiOperandi: argomenti.map((a) => a.tipo),
+          tipo: expr.tipoInferito, span,
+        }),
+        tipo: expr.tipoInferito,
+      };
+    }
     if (INCORPORATE.includes(nome)) {
       const argomenti = expr.argomenti.map((a) => this.espressione(a));
       const op = { lunghezza: 'lunghezza', aggiungi: 'aggiungi', numero: 'converti_numero',
-        testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure' }[nome];
+        testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure',
+        successo: 'esito_successo', errore: 'esito_errore', chiavi: 'chiavi',
+        contiene: 'contiene', rimuovi: 'rimuovi' }[nome];
       let args = argomenti;
-      if (nome === 'aggiungi' && argomenti[0].tipo === 'lista[sconosciuto]')
-        args = [this.converti(argomenti[0], expr.tipoInferito, span), argomenti[1]];
+      if (nome === 'aggiungi') {
+        const lista = argomenti[0].tipo === 'lista[sconosciuto]'
+          ? this.converti(argomenti[0], expr.tipoInferito, span) : argomenti[0];
+        args = [lista, this.converti(argomenti[1], dentroLista(expr.tipoInferito), span)];
+      }
       if (nome === 'oppure' && argomenti[0].tipo === 'niente')
         args = [this.costante(null, `forse ${expr.tipoInferito}`, span), argomenti[1]];
       return {
@@ -1549,7 +2915,7 @@ class GeneratoreFunzione {
       else if (this.tipoRestituito === 'niente') this.termina({ tipo: 'restituisci', valore: null, span: this.span });
       else {
         // irraggiungibile se il controllo tipi ha garantito la restituzione
-        const v = this.costante(valorePredefinito(this.tipoRestituito), this.tipoRestituito, this.span);
+        const v = this.predefinito(this.tipoRestituito, this.span);
         this.termina({ tipo: 'restituisci', valore: v.temp, tipoValore: v.tipo, span: this.span });
       }
     }
@@ -1577,6 +2943,8 @@ class GeneratoreFunzione {
 }
 
 function abbassaProgramma(istruzioni) {
+  const definizioni = istruzioni.definizioni ||
+    { strutture: new Map(), enumerazioni: new Map() };
   const firme = new Map();
   for (const istr of istruzioni) if (istr.tipo === 'funzione') firme.set(istr.nome, istr.firma);
   const corpoPrincipale = istruzioni.filter((i) => i.tipo !== 'funzione');
@@ -1589,36 +2957,58 @@ function abbassaProgramma(istruzioni) {
     const gen = new GeneratoreFunzione(
       istr.nome,
       istr.parametri.map((p) => ({ nome: p.nome, tipo: p.tipoRisolto })),
-      istr.firma.restituisce, locali, globali, firme, false, istr.span);
+      istr.firma.restituisce, locali, globali, firme, false, istr.span, definizioni);
     for (const [nome, tipo] of locali)
       if (!istr.parametri.some((p) => p.nome === nome))
-        gen.scriviSlot(nome, 'locale', gen.costante(valorePredefinito(tipo), tipo, istr.span), istr.span);
+        gen.scriviSlot(nome, 'locale', gen.predefinito(tipo, istr.span), istr.span);
     gen.blocco(istr.corpo);
     funzioni.push(gen.chiudi());
   }
-  const genMain = new GeneratoreFunzione('principale', [], 'niente', new Map(), globali, firme, true, null);
+  const genMain = new GeneratoreFunzione('principale', [], 'niente', new Map(), globali, firme, true, null, definizioni);
   for (const [nome, tipo] of globali)
-    genMain.scriviSlot(nome, 'globale', genMain.costante(valorePredefinito(tipo), tipo, null), null);
+    genMain.scriviSlot(nome, 'globale', genMain.predefinito(tipo, null), null);
   genMain.blocco(corpoPrincipale);
   funzioni.push(genMain.chiudi());
   return {
     funzioni,
     globali: [...globali.entries()].map(([nome, tipo]) => ({ nome, tipo })),
+    definizioni: {
+      strutture: [...definizioni.strutture.entries()].map(([nome, def]) => ({
+        nome, campi: def.campi.map((c) => ({ nome: c.nome, tipo: c.tipo })),
+      })),
+      enumerazioni: [...definizioni.enumerazioni.entries()].map(([nome, def]) => ({
+        nome, varianti: def.varianti.map((v) => ({ nome: v.nome, tipi: v.tipi })),
+      })),
+    },
   };
 }
 
-function generaIR(sorgente, nomeFile) {
-  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile));
+function generaIR(sorgente, nomeFile, opzioni = {}) {
+  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile, opzioni));
   verificaIR(programma);
   return programma;
 }
 
 // ---------- Verificatore IR ----------
-function tipoValidoIR(t) {
+function tipoValidoIR(t, definizioni) {
   if (['numero', 'testo', 'booleano', 'niente', 'sconosciuto'].includes(t)) return true;
-  if (eForse(t)) return dentroForse(t) !== 'niente' && !eForse(dentroForse(t)) && tipoValidoIR(dentroForse(t));
-  if (eLista(t)) return tipoValidoIR(dentroLista(t));
+  if (eForse(t)) return dentroForse(t) !== 'niente' && !eForse(dentroForse(t)) && tipoValidoIR(dentroForse(t), definizioni);
+  if (eLista(t)) return tipoValidoIR(dentroLista(t), definizioni);
+  if (eEsito(t)) return dentroEsito(t) !== 'niente' && tipoValidoIR(dentroEsito(t), definizioni);
+  if (eDizionario(t)) {
+    const [chiave, valore] = partiDizionario(t);
+    return ['numero', 'testo', 'booleano', 'sconosciuto'].includes(chiave) &&
+      valore !== 'niente' && tipoValidoIR(valore, definizioni);
+  }
+  if (definizioni && (definizioni.strutture.has(t) || definizioni.enumerazioni.has(t))) return true;
   return false;
+}
+function definizioniIR(programma) {
+  const def = programma.definizioni || { strutture: [], enumerazioni: [] };
+  return {
+    strutture: new Map((def.strutture || []).map((s) => [s.nome, s])),
+    enumerazioni: new Map((def.enumerazioni || []).map((e) => [e.nome, e])),
+  };
 }
 function verificaIR(programma) {
   const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null); };
@@ -1630,21 +3020,30 @@ function verificaIR(programma) {
     firme.set(fn.nome, fn);
   }
   if (![...firme.values()].some((f) => f.principale)) errore('manca la funzione principale');
+  const definizioni = definizioniIR(programma);
+  for (const [nome, def] of definizioni.strutture)
+    def.campi.forEach((c) => {
+      if (!tipoValidoIR(c.tipo, definizioni)) errore(`campo ${nome}.${c.nome} di tipo non valido "${c.tipo}"`);
+    });
+  for (const [nome, def] of definizioni.enumerazioni)
+    def.varianti.forEach((v) => v.tipi.forEach((t) => {
+      if (!tipoValidoIR(t, definizioni)) errore(`variante ${nome}.${v.nome} con tipo non valido "${t}"`);
+    }));
   const globali = new Map();
   for (const g of programma.globali || []) {
     if (globali.has(g.nome)) errore(`variabile globale "${g.nome}" duplicata`);
-    if (!tipoValidoIR(g.tipo)) errore(`tipo globale non valido "${g.tipo}"`);
+    if (!tipoValidoIR(g.tipo, definizioni)) errore(`tipo globale non valido "${g.tipo}"`);
     globali.set(g.nome, g.tipo);
   }
-  for (const fn of programma.funzioni) verificaFunzione(fn, firme, globali, errore);
+  for (const fn of programma.funzioni) verificaFunzione(fn, firme, globali, definizioni, errore);
   return true;
 }
-function verificaFunzione(fn, firme, globali, errore) {
-  if (!tipoValidoIR(fn.tipoRestituito)) errore(`tipo restituito non valido in "${fn.nome}"`, fn.span);
+function verificaFunzione(fn, firme, globali, definizioni, errore) {
+  if (!tipoValidoIR(fn.tipoRestituito, definizioni)) errore(`tipo restituito non valido in "${fn.nome}"`, fn.span);
   const locali = new Map();
   for (const l of fn.locali) {
     if (locali.has(l.nome)) errore(`slot locale "${l.nome}" duplicato in "${fn.nome}"`, fn.span);
-    if (!tipoValidoIR(l.tipo)) errore(`tipo locale non valido "${l.tipo}"`, fn.span);
+    if (!tipoValidoIR(l.tipo, definizioni)) errore(`tipo locale non valido "${l.tipo}"`, fn.span);
     locali.set(l.nome, l.tipo);
   }
   for (const p of fn.parametri)
@@ -1666,7 +3065,7 @@ function verificaFunzione(fn, firme, globali, errore) {
       return tipiTemp.get(temp);
     };
     for (const istr of blocco.istruzioni) {
-      verificaIstruzione(istr, { fn, firme, globali, locali, usa, errore });
+      verificaIstruzione(istr, { fn, firme, globali, locali, definizioni, usa, errore });
       if (istr.risultato) {
         if (definiti.has(istr.risultato)) errore(`temporaneo ${istr.risultato} definito due volte`, istr.span);
         definiti.add(istr.risultato);
@@ -1696,7 +3095,7 @@ function verificaFunzione(fn, firme, globali, errore) {
   }
 }
 function verificaIstruzione(istr, ctx) {
-  const { fn, firme, globali, locali, usa, errore } = ctx;
+  const { fn, firme, globali, locali, definizioni, usa, errore } = ctx;
   const tipi = istr.operandi.map((o) => usa(o, istr.span));
   if (tipi.length !== (istr.tipiOperandi || []).length)
     errore(`operazione ${istr.op}: tipiOperandi incoerenti`, istr.span);
@@ -1708,7 +3107,7 @@ function verificaIstruzione(istr, ctx) {
   const risultato = (atteso) => {
     if (!istr.risultato) errore(`operazione ${istr.op} senza risultato`, istr.span);
     if (atteso && istr.tipo !== atteso) errore(`operazione ${istr.op}: tipo risultato ${istr.tipo}, atteso ${atteso}`, istr.span);
-    if (!tipoValidoIR(istr.tipo)) errore(`operazione ${istr.op}: tipo risultato non valido "${istr.tipo}"`, istr.span);
+    if (!tipoValidoIR(istr.tipo, definizioni)) errore(`operazione ${istr.op}: tipo risultato non valido "${istr.tipo}"`, istr.span);
   };
   switch (istr.op) {
     case 'costante': arity(0); risultato(); break;
@@ -1741,7 +3140,9 @@ function verificaIstruzione(istr, ctx) {
       if (!(tipi[0] === tipi[1] || tipi.includes('niente') ||
             (eForse(tipi[0]) && compatibile(tipi[0], tipi[1])) ||
             (eForse(tipi[1]) && compatibile(tipi[1], tipi[0])) ||
-            (eLista(tipi[0]) && eLista(tipi[1]) && compatibile(tipi[0], tipi[1]))))
+            (eLista(tipi[0]) && eLista(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
+            (eDizionario(tipi[0]) && eDizionario(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
+            (eEsito(tipi[0]) && eEsito(tipi[1]) && compatibile(tipi[0], tipi[1]))))
         errore(`${istr.op} tra tipi incompatibili ${tipi[0]} e ${tipi[1]}`, istr.span);
       break;
     case 'maggiore': case 'minore': case 'maggiore_uguale': case 'minore_uguale':
@@ -1763,7 +3164,8 @@ function verificaIstruzione(istr, ctx) {
     }
     case 'lunghezza':
       arity(1); risultato('numero');
-      if (!eLista(tipi[0]) && tipi[0] !== 'testo') errore('lunghezza vuole lista o testo', istr.span);
+      if (!eLista(tipi[0]) && !eDizionario(tipi[0]) && tipi[0] !== 'testo')
+        errore('lunghezza vuole lista, testo o dizionario', istr.span);
       break;
     case 'aggiungi':
       arity(2); risultato();
@@ -1818,6 +3220,150 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato();
       if (!compatibile(istr.tipo, tipi[0]) && istr.tipo !== tipi[0]) errore(`copia incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
+    case 'struttura': {
+      risultato(istr.nomeTipo);
+      const def = definizioni.strutture.get(istr.nomeTipo);
+      if (!def) errore(`struttura sconosciuta "${istr.nomeTipo}"`, istr.span);
+      arity(def.campi.length);
+      def.campi.forEach((campo, i) => {
+        if (!compatibile(campo.tipo, tipi[i]))
+          errore(`campo ${istr.nomeTipo}.${campo.nome}: ${tipi[i]} invece di ${campo.tipo}`, istr.span);
+      });
+      break;
+    }
+    case 'enumerazione': {
+      risultato(istr.nomeTipo);
+      const def = definizioni.enumerazioni.get(istr.nomeTipo);
+      if (!def) errore(`enumerazione sconosciuta "${istr.nomeTipo}"`, istr.span);
+      const variante = def.varianti[istr.indiceVariante];
+      if (!variante || variante.nome !== istr.variante)
+        errore(`variante ${istr.nomeTipo}.${istr.variante} incoerente`, istr.span);
+      arity(variante.tipi.length);
+      variante.tipi.forEach((t, i) => {
+        if (!compatibile(t, tipi[i]))
+          errore(`valore ${i + 1} di ${istr.nomeTipo}.${istr.variante}: ${tipi[i]} invece di ${t}`, istr.span);
+      });
+      break;
+    }
+    case 'campo': {
+      arity(1); risultato();
+      const def = definizioni.strutture.get(tipi[0]);
+      if (!def) errore(`campo su tipo non struttura ${tipi[0]}`, istr.span);
+      const campo = def.campi[istr.indiceCampo];
+      if (!campo || campo.nome !== istr.campo || istr.tipo !== campo.tipo)
+        errore(`campo ${tipi[0]}.${istr.campo} incoerente`, istr.span);
+      break;
+    }
+    case 'imposta_campo': {
+      arity(2);
+      if (istr.risultato) errore('imposta_campo non deve avere risultato', istr.span);
+      const def = definizioni.strutture.get(tipi[0]);
+      if (!def) errore(`imposta_campo su tipo non struttura ${tipi[0]}`, istr.span);
+      const campo = def.campi[istr.indiceCampo];
+      if (!campo || campo.nome !== istr.campo || !compatibile(campo.tipo, tipi[1]))
+        errore(`imposta_campo ${tipi[0]}.${istr.campo} con ${tipi[1]} incoerente`, istr.span);
+      break;
+    }
+    case 'dizionario': {
+      risultato();
+      if (!eDizionario(istr.tipo)) errore('dizionario con tipo risultato non dizionario', istr.span);
+      if (tipi.length % 2) errore('dizionario con operandi dispari (servono coppie chiave/valore)', istr.span);
+      const [chiave, valore] = partiDizionario(istr.tipo);
+      for (let i = 0; i < tipi.length; i += 2) {
+        if (chiave !== 'sconosciuto' && tipi[i] !== chiave)
+          errore(`chiave ${tipi[i]} in ${istr.tipo}`, istr.span);
+        if (valore !== 'sconosciuto' && !compatibile(valore, tipi[i + 1]))
+          errore(`valore ${tipi[i + 1]} in ${istr.tipo}`, istr.span);
+      }
+      break;
+    }
+    case 'chiave': case 'chiave_valore': {
+      arity(2); risultato();
+      if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}, non un dizionario`, istr.span);
+      const [chiave, valore] = partiDizionario(tipi[0]);
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      const atteso = istr.op === 'chiave' ? `forse ${valore}` : valore;
+      if (istr.tipo !== atteso) errore(`${istr.op} di ${tipi[0]} restituisce ${istr.tipo}, atteso ${atteso}`, istr.span);
+      break;
+    }
+    case 'imposta_chiave': {
+      arity(3);
+      if (istr.risultato) errore('imposta_chiave non deve avere risultato', istr.span);
+      if (!eDizionario(tipi[0])) errore(`imposta_chiave su ${tipi[0]}`, istr.span);
+      const [chiave, valore] = partiDizionario(tipi[0]);
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`imposta_chiave con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      if (!compatibile(valore, tipi[2]))
+        errore(`imposta_chiave con valore ${tipi[2]} in ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'imposta_indice': {
+      arity(3);
+      if (istr.risultato) errore('imposta_indice non deve avere risultato', istr.span);
+      if (!eLista(tipi[0]) || tipi[1] !== 'numero' || !compatibile(dentroLista(tipi[0]), tipi[2]))
+        errore(`imposta_indice incoerente: ${tipi.join(', ')}`, istr.span);
+      break;
+    }
+    case 'esito_successo':
+      arity(1); risultato();
+      if (!eEsito(istr.tipo) ||
+          (dentroEsito(istr.tipo) !== tipi[0] &&
+           !(tipi[0] === 'niente' && dentroEsito(istr.tipo) === 'forse sconosciuto')))
+        errore(`esito_successo incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_errore':
+      arity(1); risultato();
+      if (tipi[0] !== 'testo' || !eEsito(istr.tipo))
+        errore(`esito_errore incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_riuscito':
+      arity(1); risultato('booleano');
+      if (!eEsito(tipi[0])) errore(`esito_riuscito su ${tipi[0]}`, istr.span);
+      break;
+    case 'esito_valore':
+      arity(1); risultato();
+      if (!eEsito(tipi[0]) || dentroEsito(tipi[0]) !== istr.tipo)
+        errore(`esito_valore incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_messaggio':
+      arity(1); risultato('testo');
+      if (!eEsito(tipi[0])) errore(`esito_messaggio su ${tipi[0]}`, istr.span);
+      break;
+    case 'prova':
+      arity(1); risultato();
+      if (!eEsito(tipi[0]) || dentroEsito(tipi[0]) !== istr.tipo)
+        errore(`prova incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      if (!eEsito(istr.tipoRestituito) || istr.tipoRestituito !== fn.tipoRestituito)
+        errore('prova fuori da una funzione che restituisce esito[...]', istr.span);
+      break;
+    case 'variante_uguale': {
+      arity(1); risultato('booleano');
+      const def = definizioni.enumerazioni.get(tipi[0]);
+      if (!def || !def.varianti[istr.indiceVariante])
+        errore(`variante_uguale incoerente su ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'variante_valore': {
+      arity(1); risultato();
+      const def = definizioni.enumerazioni.get(tipi[0]);
+      if (!def || !def.varianti.some((v) => v.tipi[istr.indiceValore] === istr.tipo))
+        errore(`variante_valore incoerente su ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'chiavi':
+      arity(1); risultato();
+      if (!eDizionario(tipi[0]) || istr.tipo !== `lista[${partiDizionario(tipi[0])[0]}]`)
+        errore(`chiavi incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'contiene': case 'rimuovi': {
+      arity(2); risultato('booleano');
+      if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}`, istr.span);
+      const chiave = partiDizionario(tipi[0])[0];
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      break;
+    }
     case 'stampa':
       if (istr.risultato) errore('stampa non deve avere risultato', istr.span);
       if (!tipi.length) errore('stampa senza valori', istr.span);
@@ -1836,6 +3382,12 @@ function formattaCostante(valore, tipo) {
 }
 function stampaIR(programma) {
   const righe = [];
+  const def = programma.definizioni || { strutture: [], enumerazioni: [] };
+  for (const s of def.strutture || [])
+    righe.push(`struttura ${s.nome} { ${s.campi.map((c) => `${c.nome}: ${c.tipo}`).join(', ')} }`);
+  for (const e of def.enumerazioni || [])
+    righe.push(`enumerazione ${e.nome} { ${e.varianti.map((v) =>
+      v.nome + (v.tipi.length ? `(${v.tipi.join(', ')})` : '')).join(', ')} }`);
   for (const g of programma.globali) righe.push(`globale ${g.nome}: ${g.tipo}`);
   if (programma.globali.length) righe.push('');
   for (const fn of programma.funzioni) {
@@ -1852,6 +3404,9 @@ function stampaIR(programma) {
           dettaglio = ` ${istr.ambito} ${istr.nome}`;
         else if (istr.op === 'chiamata') dettaglio = ' ' + istr.nome;
         else if (istr.op === 'chiedi') dettaglio = ' ' + JSON.stringify(istr.domanda);
+        else if (istr.op === 'struttura') dettaglio = ' ' + istr.nomeTipo;
+        else if (istr.op === 'enumerazione') dettaglio = ` ${istr.nomeTipo}.${istr.variante}`;
+        else if (istr.op === 'campo' || istr.op === 'imposta_campo') dettaglio = ' .' + istr.campo;
         const operandi = istr.operandi.length ? ' ' + istr.operandi.join(', ') : '';
         const tipo = istr.tipo ? ` : ${istr.tipo}` : '';
         righe.push(istr.risultato
@@ -1874,11 +3429,12 @@ module.exports = { generaIR, abbassaProgramma, verificaIR, stampaIR };
 });
 __danteDefinisci("src/backend-c.js", function (module, exports, require) {
 'use strict';
-// Backend C (0.4): traduce la IR verificata in C11 + runtime Dante minimo.
-// Copre tutto il linguaggio di questa versione, liste incluse.
-// ABI: vedi docs/ABI.md. In breve ogni valore Dante è una struct DanteValore
-// passata per valore; testo e lista sono puntatori (testo immutabile, lista
-// condivisa tra alias), forse contiene un puntatore al valore presente.
+// Backend C (0.4/0.5/0.6): traduce la IR verificata in C11 + runtime Dante.
+// Memoria (0.5, docs/MEMORIA.md): conteggio dei riferimenti automatico.
+// Ogni DanteValore temporaneo/slot possiede un riferimento: chi copia
+// ritiene (dante_ritieni), chi sovrascrive o esce di scope rilascia
+// (dante_rilascia). Allocazione/riallocazione/rilascio sono centralizzati
+// in dante_alloc/dante_rialloca/dante_libera. ABI: docs/ABI.md.
 const { generaIR, verificaIR } = require('./ir.js');
 
 const RUNTIME_C = String.raw`
@@ -1888,6 +3444,7 @@ const RUNTIME_C = String.raw`
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
+#include <stdint.h>
 #if defined(__GNUC__) || defined(__clang__)
 #define DANTE_RUNTIME static __attribute__((unused))
 #define DANTE_MAI_USATA __attribute__((unused))
@@ -1897,65 +3454,304 @@ const RUNTIME_C = String.raw`
 #endif
 
 typedef struct DanteValore DanteValore;
-typedef struct {
-    DanteValore* elementi;
-    size_t lunghezza;
-    size_t capacita;
-} DanteLista;
+typedef struct DanteOggetto DanteOggetto;
 struct DanteValore {
     int tipo;
-    int presente;
     union {
         double numero;
-        char* testo;
         int booleano;
-        DanteLista* lista;
-        DanteValore* dentro;
+        DanteOggetto* oggetto; /* tipi heap: testo, lista, forse, dizionario,
+                                  struttura, enumerazione, esito */
     } v;
 };
-enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA, DANTE_FORSE };
+struct DanteOggetto {
+    long riferimenti;
+    int tipo;
+    union {
+        char* testo; /* UTF-8, NUL-terminato, immutabile */
+        struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
+        struct { DanteValore* chiavi; DanteValore* valori;
+                 size_t lunghezza; size_t capacita; } dizionario;
+        struct { const char* nome; const char** nomi_campi;
+                 DanteValore* campi; size_t numero_campi; } struttura;
+        struct { const char* nome_tipo; const char* nome_variante; int indice;
+                 DanteValore* valori; size_t numero_valori; } enumerazione;
+        struct { DanteValore dentro; int riuscito; } contenitore; /* forse/esito */
+    } v;
+};
+enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA,
+       DANTE_FORSE, DANTE_DIZIONARIO, DANTE_STRUTTURA, DANTE_ENUMERAZIONE, DANTE_ESITO };
 
 DANTE_RUNTIME int dante_profondita = 0;
+DANTE_RUNTIME long dante_allocazioni_vive = 0;
+DANTE_RUNTIME long dante_limite_allocazioni = -2; /* -2 da leggere, -1 nessuno */
 
+#ifndef DANTE_VERIFICA_MEMORIA
+/* Registro dei blocchi vivi: solo per liberare tutto in caso di errore
+   fatale (uscita pulita). Con DANTE_VERIFICA_MEMORIA (test sanitizer) il
+   registro è spento, così LeakSanitizer vede i leak veri del conteggio. */
+typedef struct DanteBlocco {
+    struct DanteBlocco* precedente;
+    struct DanteBlocco* successivo;
+    union { long double allineamento; void* puntatore; } u;
+} DanteBlocco;
+DANTE_RUNTIME DanteBlocco* dante_blocchi = NULL;
+DANTE_RUNTIME void dante_pulisci_tutto(void) {
+    while (dante_blocchi) {
+        DanteBlocco* b = dante_blocchi;
+        dante_blocchi = b->successivo;
+        free(b);
+    }
+    dante_allocazioni_vive = 0;
+}
+#else
+DANTE_RUNTIME void dante_pulisci_tutto(void) { }
+#endif
+DANTE_RUNTIME void dante_uscita_errore(void) {
+    dante_pulisci_tutto();
+    exit(1);
+}
+DANTE_RUNTIME void dante_memoria_esaurita(void) {
+    fprintf(stderr, "Errore: memoria esaurita\n");
+    dante_uscita_errore();
+}
+/* Gancio di test: DANTE_LIMITE_ALLOCAZIONI=N fa fallire l'allocazione N+1,
+   per verificare il percorso di memoria esaurita (docs/MEMORIA.md). */
+DANTE_RUNTIME int dante_puo_allocare(void) {
+    if (dante_limite_allocazioni == -2) {
+        const char* env = getenv("DANTE_LIMITE_ALLOCAZIONI");
+        dante_limite_allocazioni = env ? atol(env) : -1;
+    }
+    if (dante_limite_allocazioni < 0) return 1;
+    if (dante_limite_allocazioni == 0) return 0;
+    dante_limite_allocazioni--;
+    return 1;
+}
 DANTE_RUNTIME void* dante_alloc(size_t n) {
-    void* p = malloc(n ? n : 1);
-    if (!p) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
+    if (n == 0) n = 1;
+    if (!dante_puo_allocare()) dante_memoria_esaurita();
+#ifdef DANTE_VERIFICA_MEMORIA
+    void* p = malloc(n);
+    if (!p) dante_memoria_esaurita();
+#else
+    DanteBlocco* b = (DanteBlocco*)malloc(sizeof(DanteBlocco) + n);
+    if (!b) dante_memoria_esaurita();
+    b->precedente = NULL;
+    b->successivo = dante_blocchi;
+    if (dante_blocchi) dante_blocchi->precedente = b;
+    dante_blocchi = b;
+    void* p = (void*)(b + 1);
+#endif
+    dante_allocazioni_vive++;
     return p;
+}
+DANTE_RUNTIME void* dante_alloc_array(size_t quanti, size_t dimensione) {
+    if (dimensione && quanti > SIZE_MAX / dimensione) dante_memoria_esaurita();
+    return dante_alloc(quanti * dimensione);
+}
+DANTE_RUNTIME void* dante_rialloca(void* p, size_t n) {
+    if (!p) return dante_alloc(n);
+    if (n == 0) n = 1;
+    if (!dante_puo_allocare()) dante_memoria_esaurita();
+#ifdef DANTE_VERIFICA_MEMORIA
+    void* nuovo = realloc(p, n);
+    if (!nuovo) dante_memoria_esaurita();
+    return nuovo;
+#else
+    DanteBlocco* b = ((DanteBlocco*)p) - 1;
+    DanteBlocco* nuovo = (DanteBlocco*)realloc(b, sizeof(DanteBlocco) + n);
+    if (!nuovo) dante_memoria_esaurita();
+    if (nuovo->precedente) nuovo->precedente->successivo = nuovo;
+    else dante_blocchi = nuovo;
+    if (nuovo->successivo) nuovo->successivo->precedente = nuovo;
+    return (void*)(nuovo + 1);
+#endif
+}
+DANTE_RUNTIME void* dante_rialloca_array(void* p, size_t quanti, size_t dimensione) {
+    if (dimensione && quanti > SIZE_MAX / dimensione) dante_memoria_esaurita();
+    return dante_rialloca(p, quanti * dimensione);
+}
+DANTE_RUNTIME void dante_libera(void* p) {
+    if (!p) return;
+    dante_allocazioni_vive--;
+#ifdef DANTE_VERIFICA_MEMORIA
+    free(p);
+#else
+    DanteBlocco* b = ((DanteBlocco*)p) - 1;
+    if (b->precedente) b->precedente->successivo = b->successivo;
+    else dante_blocchi = b->successivo;
+    if (b->successivo) b->successivo->precedente = b->precedente;
+    free(b);
+#endif
 }
 DANTE_RUNTIME void dante_errore(int riga, int colonna, const char* messaggio) {
     fprintf(stderr, "Errore: Riga %d, colonna %d: %s\n", riga, colonna, messaggio);
-    exit(1);
+    dante_uscita_errore();
 }
-DANTE_RUNTIME DanteValore dante_niente(void) { DanteValore r; r.tipo = DANTE_NIENTE; r.presente = 0; r.v.numero = 0; return r; }
-DANTE_RUNTIME DanteValore dante_numero(double n) { DanteValore r; r.tipo = DANTE_NUMERO; r.presente = 1; r.v.numero = n; return r; }
-DANTE_RUNTIME DanteValore dante_testo(char* s) { DanteValore r; r.tipo = DANTE_TESTO; r.presente = 1; r.v.testo = s; return r; }
-DANTE_RUNTIME DanteValore dante_booleano(int b) { DanteValore r; r.tipo = DANTE_BOOLEANO; r.presente = 1; r.v.booleano = b ? 1 : 0; return r; }
+
+/* --- conteggio dei riferimenti --- */
+#if defined(__GNUC__) || defined(__clang__)
+#define DANTE_NOINLINE __attribute__((noinline))
+#else
+#define DANTE_NOINLINE
+#endif
+DANTE_RUNTIME DANTE_NOINLINE int dante_e_heap(DanteValore x) {
+    /* heap: testo e da lista in poi (booleano ha tag tra testo e lista) */
+    return (x.tipo == DANTE_TESTO || x.tipo >= DANTE_LISTA) && x.v.oggetto != NULL;
+}
+DANTE_RUNTIME DANTE_NOINLINE DanteValore dante_ritieni(DanteValore x) {
+    if (dante_e_heap(x)) x.v.oggetto->riferimenti++;
+    return x;
+}
+DANTE_RUNTIME DANTE_NOINLINE void dante_rilascia(DanteValore x) {
+    if (!dante_e_heap(x)) return;
+    DanteOggetto* o = x.v.oggetto;
+    if (--o->riferimenti > 0) return;
+    switch (o->tipo) {
+        case DANTE_TESTO: dante_libera(o->v.testo); break;
+        case DANTE_LISTA:
+            for (size_t i = 0; i < o->v.lista.lunghezza; i++)
+                dante_rilascia(o->v.lista.elementi[i]);
+            dante_libera(o->v.lista.elementi);
+            break;
+        case DANTE_DIZIONARIO:
+            for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
+                dante_rilascia(o->v.dizionario.chiavi[i]);
+                dante_rilascia(o->v.dizionario.valori[i]);
+            }
+            dante_libera(o->v.dizionario.chiavi);
+            dante_libera(o->v.dizionario.valori);
+            break;
+        case DANTE_STRUTTURA:
+            for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
+                dante_rilascia(o->v.struttura.campi[i]);
+            dante_libera(o->v.struttura.campi);
+            break;
+        case DANTE_ENUMERAZIONE:
+            for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++)
+                dante_rilascia(o->v.enumerazione.valori[i]);
+            dante_libera(o->v.enumerazione.valori);
+            break;
+        case DANTE_FORSE: case DANTE_ESITO:
+            dante_rilascia(o->v.contenitore.dentro);
+            break;
+        default: break;
+    }
+    dante_libera(o);
+}
+/* assegnazione a slot: ritiene il nuovo, rilascia il vecchio */
+DANTE_RUNTIME void dante_assegna_slot(DanteValore* slot, DanteValore valore) {
+    dante_ritieni(valore);
+    dante_rilascia(*slot);
+    *slot = valore;
+}
+DANTE_RUNTIME DanteOggetto* dante_nuovo_oggetto(int tipo) {
+    DanteOggetto* o = (DanteOggetto*)dante_alloc(sizeof(DanteOggetto));
+    o->riferimenti = 1;
+    o->tipo = tipo;
+    memset(&o->v, 0, sizeof(o->v));
+    return o;
+}
+DANTE_RUNTIME DanteValore dante_valore_heap(int tipo, DanteOggetto* o) {
+    DanteValore r; r.tipo = tipo; r.v.oggetto = o; return r;
+}
+DANTE_RUNTIME DanteValore dante_niente(void) { DanteValore r; r.tipo = DANTE_NIENTE; r.v.numero = 0; return r; }
+DANTE_RUNTIME DanteValore dante_numero(double n) { DanteValore r; r.tipo = DANTE_NUMERO; r.v.numero = n; return r; }
+DANTE_RUNTIME DanteValore dante_booleano(int b) { DanteValore r; r.tipo = DANTE_BOOLEANO; r.v.booleano = b ? 1 : 0; return r; }
+DANTE_RUNTIME DanteValore dante_testo_prendi(char* buffer) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_TESTO);
+    o->v.testo = buffer;
+    return dante_valore_heap(DANTE_TESTO, o);
+}
+DANTE_RUNTIME DanteValore dante_testo_copia(const char* s) {
+    char* buffer = (char*)dante_alloc(strlen(s) + 1);
+    strcpy(buffer, s);
+    return dante_testo_prendi(buffer);
+}
 DANTE_RUNTIME DanteValore dante_forse(DanteValore dentro) {
-    DanteValore r; r.tipo = DANTE_FORSE; r.presente = 1;
-    r.v.dentro = (DanteValore*)dante_alloc(sizeof(DanteValore)); *r.v.dentro = dentro; return r;
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
+    o->v.contenitore.dentro = dante_ritieni(dentro);
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_FORSE, o);
 }
-DANTE_RUNTIME DanteValore dante_forse_assente(void) { DanteValore r; r.tipo = DANTE_FORSE; r.presente = 0; r.v.dentro = NULL; return r; }
+DANTE_RUNTIME DanteValore dante_forse_assente(void) {
+    return dante_valore_heap(DANTE_FORSE, NULL);
+}
+/* prende possesso di x: lo avvolge in un forse se non lo è già */
+DANTE_RUNTIME DanteValore dante_como_forse(DanteValore x) {
+    if (x.tipo == DANTE_FORSE) return x;
+    if (x.tipo == DANTE_NIENTE) return dante_forse_assente();
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
+    o->v.contenitore.dentro = x;
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_FORSE, o);
+}
 DANTE_RUNTIME DanteValore dante_forse_valore(DanteValore x, int riga, int colonna) {
-    if (!x.presente) dante_errore(riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
-    return *x.v.dentro;
+    if (x.tipo == DANTE_FORSE) {
+        if (!x.v.oggetto)
+            dante_errore(riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
+        return dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+    }
+    return dante_ritieni(x);
 }
+DANTE_RUNTIME DanteValore dante_oppure(DanteValore x, DanteValore riserva) {
+    if (x.tipo == DANTE_FORSE)
+        return x.v.oggetto ? dante_ritieni(x.v.oggetto->v.contenitore.dentro)
+                           : dante_ritieni(riserva);
+    return dante_ritieni(x);
+}
+DANTE_RUNTIME DanteValore dante_esito_successo(DanteValore valore) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ESITO);
+    o->v.contenitore.dentro = dante_ritieni(valore);
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_ESITO, o);
+}
+DANTE_RUNTIME DanteValore dante_esito_errore(DanteValore messaggio) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ESITO);
+    o->v.contenitore.dentro = dante_ritieni(messaggio);
+    o->v.contenitore.riuscito = 0;
+    return dante_valore_heap(DANTE_ESITO, o);
+}
+DANTE_RUNTIME DanteValore dante_esito_valore(DanteValore x, int avvolgi_forse) {
+    DanteValore dentro = dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+    return avvolgi_forse ? dante_como_forse(dentro) : dentro;
+}
+DANTE_RUNTIME DanteValore dante_esito_messaggio(DanteValore x) {
+    return dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+}
+
+/* --- liste --- */
 DANTE_RUNTIME DanteValore dante_lista_vuota(void) {
-    DanteLista* l = (DanteLista*)dante_alloc(sizeof(DanteLista));
-    l->elementi = NULL; l->lunghezza = 0; l->capacita = 0;
-    DanteValore r; r.tipo = DANTE_LISTA; r.presente = 1; r.v.lista = l; return r;
+    return dante_valore_heap(DANTE_LISTA, dante_nuovo_oggetto(DANTE_LISTA));
+}
+DANTE_RUNTIME void dante_lista_aggiungi_interno(DanteOggetto* o, DanteValore elemento) {
+    if (o->v.lista.lunghezza == o->v.lista.capacita) {
+        size_t nuova = o->v.lista.capacita ? o->v.lista.capacita * 2 : 8;
+        if (nuova < o->v.lista.capacita) dante_memoria_esaurita();
+        o->v.lista.elementi = (DanteValore*)dante_rialloca_array(
+            o->v.lista.elementi, nuova, sizeof(DanteValore));
+        o->v.lista.capacita = nuova;
+    }
+    o->v.lista.elementi[o->v.lista.lunghezza++] = dante_ritieni(elemento);
 }
 DANTE_RUNTIME DanteValore dante_aggiungi(DanteValore lista, DanteValore elemento) {
-    DanteLista* l = lista.v.lista;
-    if (l->lunghezza == l->capacita) {
-        l->capacita = l->capacita ? l->capacita * 2 : 8;
-        l->elementi = (DanteValore*)realloc(l->elementi, l->capacita * sizeof(DanteValore));
-        if (!l->elementi) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
-    }
-    l->elementi[l->lunghezza++] = elemento;
-    return lista;
+    dante_lista_aggiungi_interno(lista.v.oggetto, elemento);
+    return dante_ritieni(lista);
 }
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna);
+DANTE_RUNTIME void dante_imposta_indice(DanteValore lista, DanteValore indice,
+                                         DanteValore valore, int riga, int colonna) {
+    DanteOggetto* o = lista.v.oggetto;
+    dante_controlla_indice(indice.v.numero, (double)o->v.lista.lunghezza, riga, colonna);
+    size_t i = (size_t)indice.v.numero;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.lista.elementi[i]);
+    o->v.lista.elementi[i] = valore;
+}
+
 /* formato numero identico all'interprete (stile JS: cifra più corta che
-   riletta dà lo stesso double; notazione decimale tra 1e-6 e 1e21) */
+   riletta dà lo stesso double; notazione decimale tra 1e-6 e 1e21).
+   Il buffer restituito va liberato con dante_libera. */
 DANTE_RUNTIME char* dante_formatta_numero(double n) {
     char* r = (char*)dante_alloc(64);
     if (isnan(n)) { strcpy(r, "NaN"); return r; }
@@ -1995,34 +3791,86 @@ DANTE_RUNTIME char* dante_formatta_numero(double n) {
     *o = '\0';
     return r;
 }
-DANTE_RUNTIME void dante_stampa_valore(DanteValore x) {
+DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
+    if (profondita > 100) { fputs("...", stdout); return; }
     switch (x.tipo) {
-        case DANTE_NUMERO: { char* s = dante_formatta_numero(x.v.numero); fputs(s, stdout); break; }
-        case DANTE_TESTO: fputs(x.v.testo, stdout); break;
+        case DANTE_NUMERO: {
+            char* s = dante_formatta_numero(x.v.numero);
+            fputs(s, stdout); dante_libera(s); break;
+        }
+        case DANTE_TESTO: fputs(x.v.oggetto->v.testo, stdout); break;
         case DANTE_BOOLEANO: fputs(x.v.booleano ? "vero" : "falso", stdout); break;
-        case DANTE_LISTA:
+        case DANTE_LISTA: {
+            DanteOggetto* o = x.v.oggetto;
             putchar('[');
-            for (size_t i = 0; i < x.v.lista->lunghezza; i++) {
+            for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
                 if (i) fputs(", ", stdout);
-                dante_stampa_valore(x.v.lista->elementi[i]);
+                dante_stampa_prof(o->v.lista.elementi[i], profondita + 1);
             }
             putchar(']');
             break;
+        }
+        case DANTE_DIZIONARIO: {
+            DanteOggetto* o = x.v.oggetto;
+            putchar('{');
+            for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
+                if (i) fputs(", ", stdout);
+                dante_stampa_prof(o->v.dizionario.chiavi[i], profondita + 1);
+                fputs(": ", stdout);
+                dante_stampa_prof(o->v.dizionario.valori[i], profondita + 1);
+            }
+            putchar('}');
+            break;
+        }
+        case DANTE_STRUTTURA: {
+            DanteOggetto* o = x.v.oggetto;
+            printf("%s { ", o->v.struttura.nome);
+            for (size_t i = 0; i < o->v.struttura.numero_campi; i++) {
+                if (i) fputs(", ", stdout);
+                printf("%s: ", o->v.struttura.nomi_campi[i]);
+                dante_stampa_prof(o->v.struttura.campi[i], profondita + 1);
+            }
+            fputs(o->v.struttura.numero_campi ? " }" : "}", stdout);
+            break;
+        }
+        case DANTE_ENUMERAZIONE: {
+            DanteOggetto* o = x.v.oggetto;
+            printf("%s.%s", o->v.enumerazione.nome_tipo, o->v.enumerazione.nome_variante);
+            if (o->v.enumerazione.numero_valori) {
+                putchar('(');
+                for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++) {
+                    if (i) fputs(", ", stdout);
+                    dante_stampa_prof(o->v.enumerazione.valori[i], profondita + 1);
+                }
+                putchar(')');
+            }
+            break;
+        }
         case DANTE_FORSE:
-            if (x.presente) dante_stampa_valore(*x.v.dentro); else fputs("niente", stdout);
+            if (x.v.oggetto) dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            else fputs("niente", stdout);
+            break;
+        case DANTE_ESITO:
+            if (x.v.oggetto->v.contenitore.riuscito)
+                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            else {
+                fputs("errore: ", stdout);
+                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            }
             break;
         default: fputs("niente", stdout); break;
     }
 }
-DANTE_RUNTIME char* dante_copia_testo(const char* s) {
-    char* r = (char*)dante_alloc(strlen(s) + 1); strcpy(r, s); return r;
-}
+DANTE_RUNTIME void dante_stampa_valore(DanteValore x) { dante_stampa_prof(x, 0); }
 DANTE_RUNTIME DanteValore dante_concatena(DanteValore a, DanteValore b) {
-    const char* sa = a.tipo == DANTE_TESTO ? a.v.testo : dante_formatta_numero(a.v.numero);
-    const char* sb = b.tipo == DANTE_TESTO ? b.v.testo : dante_formatta_numero(b.v.numero);
+    char* fa = a.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(a.v.numero);
+    char* fb = b.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(b.v.numero);
+    const char* sa = a.tipo == DANTE_TESTO ? a.v.oggetto->v.testo : fa;
+    const char* sb = b.tipo == DANTE_TESTO ? b.v.oggetto->v.testo : fb;
     char* r = (char*)dante_alloc(strlen(sa) + strlen(sb) + 1);
     strcpy(r, sa); strcat(r, sb);
-    return dante_testo(r);
+    dante_libera(fa); dante_libera(fb);
+    return dante_testo_prendi(r);
 }
 DANTE_RUNTIME unsigned long dante_prossimo_carattere(const char** p) {
     const unsigned char* s = (const unsigned char*)*p;
@@ -2038,8 +3886,9 @@ DANTE_RUNTIME unsigned long dante_prossimo_carattere(const char** p) {
     return cp;
 }
 DANTE_RUNTIME double dante_lunghezza(DanteValore x) {
-    if (x.tipo == DANTE_LISTA) return (double)x.v.lista->lunghezza;
-    double n = 0; const char* p = x.v.testo;
+    if (x.tipo == DANTE_LISTA) return (double)x.v.oggetto->v.lista.lunghezza;
+    if (x.tipo == DANTE_DIZIONARIO) return (double)x.v.oggetto->v.dizionario.lunghezza;
+    double n = 0; const char* p = x.v.oggetto->v.testo;
     while (*p) { dante_prossimo_carattere(&p); n++; }
     return n;
 }
@@ -2053,42 +3902,213 @@ DANTE_RUNTIME int dante_confronta_testi(const char* a, const char* b) {
     if (*b) return -1;
     return 0;
 }
-DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
+DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita) {
+    if (profondita > 100) return 0;
     if (a.tipo == DANTE_FORSE || b.tipo == DANTE_FORSE) {
         if (a.tipo == DANTE_FORSE && b.tipo == DANTE_FORSE)
-            return a.presente == b.presente && (!a.presente || dante_uguali(*a.v.dentro, *b.v.dentro));
+            return (!a.v.oggetto && !b.v.oggetto) ||
+                (a.v.oggetto && b.v.oggetto &&
+                 dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
+                                   b.v.oggetto->v.contenitore.dentro, profondita + 1));
         DanteValore f = a.tipo == DANTE_FORSE ? a : b;
         DanteValore altro = a.tipo == DANTE_FORSE ? b : a;
-        if (altro.tipo == DANTE_NIENTE) return !f.presente;
-        return f.presente && dante_uguali(*f.v.dentro, altro);
+        if (altro.tipo == DANTE_NIENTE) return !f.v.oggetto;
+        return f.v.oggetto &&
+            dante_uguali_prof(f.v.oggetto->v.contenitore.dentro, altro, profondita + 1);
     }
     if (a.tipo != b.tipo) return 0;
     switch (a.tipo) {
         case DANTE_NUMERO: return a.v.numero == b.v.numero;
-        case DANTE_TESTO: return strcmp(a.v.testo, b.v.testo) == 0;
+        case DANTE_TESTO: return strcmp(a.v.oggetto->v.testo, b.v.oggetto->v.testo) == 0;
         case DANTE_BOOLEANO: return a.v.booleano == b.v.booleano;
-        case DANTE_LISTA: return a.v.lista == b.v.lista;
+        case DANTE_LISTA: case DANTE_DIZIONARIO: case DANTE_STRUTTURA:
+            return a.v.oggetto == b.v.oggetto; /* identità, come le liste */
+        case DANTE_ENUMERAZIONE: {
+            DanteOggetto* oa = a.v.oggetto;
+            DanteOggetto* ob = b.v.oggetto;
+            if (strcmp(oa->v.enumerazione.nome_tipo, ob->v.enumerazione.nome_tipo) != 0 ||
+                oa->v.enumerazione.indice != ob->v.enumerazione.indice ||
+                oa->v.enumerazione.numero_valori != ob->v.enumerazione.numero_valori)
+                return 0;
+            for (size_t i = 0; i < oa->v.enumerazione.numero_valori; i++)
+                if (!dante_uguali_prof(oa->v.enumerazione.valori[i],
+                                       ob->v.enumerazione.valori[i], profondita + 1))
+                    return 0;
+            return 1;
+        }
+        case DANTE_ESITO:
+            return a.v.oggetto->v.contenitore.riuscito ==
+                       b.v.oggetto->v.contenitore.riuscito &&
+                dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
+                                  b.v.oggetto->v.contenitore.dentro, profondita + 1);
         default: return 1;
     }
 }
-DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice, int riga, int colonna) {
-    double i = indice.v.numero;
-    double lunghezza = dante_lunghezza(x);
+DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
+    return dante_uguali_prof(a, b, 0);
+}
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna) {
     if (!(i == floor(i)) || i < 0 || i >= lunghezza) {
         char* si = dante_formatta_numero(i);
         fprintf(stderr, "Errore: Riga %d, colonna %d: indice %s fuori dalla lista (ha %d elementi, da 0 a %d)\n",
                 riga, colonna, si, (int)lunghezza, (int)lunghezza - 1);
-        exit(1);
+        dante_libera(si);
+        dante_uscita_errore();
     }
-    if (x.tipo == DANTE_LISTA) return x.v.lista->elementi[(size_t)i];
-    const char* p = x.v.testo;
+}
+DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
+                                       int riga, int colonna, int avvolgi_forse) {
+    double i = indice.v.numero;
+    dante_controlla_indice(i, dante_lunghezza(x), riga, colonna);
+    if (x.tipo == DANTE_LISTA) {
+        DanteValore elemento = dante_ritieni(x.v.oggetto->v.lista.elementi[(size_t)i]);
+        return avvolgi_forse ? dante_como_forse(elemento) : elemento;
+    }
+    const char* p = x.v.oggetto->v.testo;
     for (long n = 0; n < (long)i; n++) dante_prossimo_carattere(&p);
     const char* fine = p;
     dante_prossimo_carattere(&fine);
     char* r = (char*)dante_alloc((size_t)(fine - p) + 1);
     memcpy(r, p, (size_t)(fine - p)); r[fine - p] = '\0';
-    return dante_testo(r);
+    DanteValore carattere = dante_testo_prendi(r);
+    return avvolgi_forse ? dante_como_forse(carattere) : carattere;
 }
+
+/* --- dizionari --- */
+DANTE_RUNTIME DanteValore dante_dizionario_vuoto(void) {
+    return dante_valore_heap(DANTE_DIZIONARIO, dante_nuovo_oggetto(DANTE_DIZIONARIO));
+}
+DANTE_RUNTIME long dante_dizionario_trova(DanteOggetto* o, DanteValore chiave) {
+    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+        if (dante_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
+    return -1;
+}
+DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chiave,
+                                        DanteValore valore) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i >= 0) {
+        dante_ritieni(valore);
+        dante_rilascia(o->v.dizionario.valori[i]);
+        o->v.dizionario.valori[i] = valore;
+        return;
+    }
+    if (o->v.dizionario.lunghezza == o->v.dizionario.capacita) {
+        size_t nuova = o->v.dizionario.capacita ? o->v.dizionario.capacita * 2 : 8;
+        if (nuova < o->v.dizionario.capacita) dante_memoria_esaurita();
+        o->v.dizionario.chiavi = (DanteValore*)dante_rialloca_array(
+            o->v.dizionario.chiavi, nuova, sizeof(DanteValore));
+        o->v.dizionario.valori = (DanteValore*)dante_rialloca_array(
+            o->v.dizionario.valori, nuova, sizeof(DanteValore));
+        o->v.dizionario.capacita = nuova;
+    }
+    size_t pos = o->v.dizionario.lunghezza++;
+    o->v.dizionario.chiavi[pos] = dante_ritieni(chiave);
+    o->v.dizionario.valori[pos] = dante_ritieni(valore);
+}
+DANTE_RUNTIME DanteValore dante_chiave(DanteValore dizionario, DanteValore chiave) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) return dante_forse_assente();
+    return dante_como_forse(dante_ritieni(o->v.dizionario.valori[i]));
+}
+DANTE_RUNTIME DanteValore dante_chiave_valore(DanteValore dizionario, DanteValore chiave,
+                                              int riga, int colonna, int avvolgi_forse) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) {
+        if (chiave.tipo == DANTE_TESTO)
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, chiave.v.oggetto->v.testo);
+        else if (chiave.tipo == DANTE_BOOLEANO)
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, chiave.v.booleano ? "vero" : "falso");
+        else {
+            char* s = dante_formatta_numero(chiave.v.numero);
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, s);
+            dante_libera(s);
+        }
+        dante_uscita_errore();
+    }
+    DanteValore valore = dante_ritieni(o->v.dizionario.valori[i]);
+    return avvolgi_forse ? dante_como_forse(valore) : valore;
+}
+DANTE_RUNTIME DanteValore dante_contiene(DanteValore dizionario, DanteValore chiave) {
+    return dante_booleano(dante_dizionario_trova(dizionario.v.oggetto, chiave) >= 0);
+}
+DANTE_RUNTIME DanteValore dante_rimuovi(DanteValore dizionario, DanteValore chiave) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) return dante_booleano(0);
+    dante_rilascia(o->v.dizionario.chiavi[i]);
+    dante_rilascia(o->v.dizionario.valori[i]);
+    for (size_t j = (size_t)i + 1; j < o->v.dizionario.lunghezza; j++) {
+        o->v.dizionario.chiavi[j - 1] = o->v.dizionario.chiavi[j];
+        o->v.dizionario.valori[j - 1] = o->v.dizionario.valori[j];
+    }
+    o->v.dizionario.lunghezza--;
+    return dante_booleano(1);
+}
+DANTE_RUNTIME DanteValore dante_chiavi(DanteValore dizionario) {
+    DanteValore lista = dante_lista_vuota();
+    DanteOggetto* o = dizionario.v.oggetto;
+    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+        dante_lista_aggiungi_interno(lista.v.oggetto, o->v.dizionario.chiavi[i]);
+    return lista;
+}
+
+/* --- strutture ed enumerazioni --- */
+DANTE_RUNTIME DanteValore dante_struttura(const char* nome, size_t numero_campi,
+                                          const char** nomi_campi) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_STRUTTURA);
+    o->v.struttura.nome = nome;
+    o->v.struttura.nomi_campi = nomi_campi;
+    o->v.struttura.numero_campi = numero_campi;
+    o->v.struttura.campi = numero_campi
+        ? (DanteValore*)dante_alloc_array(numero_campi, sizeof(DanteValore)) : NULL;
+    for (size_t i = 0; i < numero_campi; i++) o->v.struttura.campi[i] = dante_niente();
+    return dante_valore_heap(DANTE_STRUTTURA, o);
+}
+DANTE_RUNTIME void dante_imposta_campo(DanteValore struttura, size_t indice,
+                                       DanteValore valore) {
+    DanteOggetto* o = struttura.v.oggetto;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.struttura.campi[indice]);
+    o->v.struttura.campi[indice] = valore;
+}
+DANTE_RUNTIME DanteValore dante_campo(DanteValore struttura, size_t indice,
+                                      int avvolgi_forse) {
+    DanteValore campo = dante_ritieni(struttura.v.oggetto->v.struttura.campi[indice]);
+    return avvolgi_forse ? dante_como_forse(campo) : campo;
+}
+DANTE_RUNTIME DanteValore dante_enumerazione(const char* nome_tipo,
+                                             const char* nome_variante, int indice,
+                                             size_t numero_valori) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ENUMERAZIONE);
+    o->v.enumerazione.nome_tipo = nome_tipo;
+    o->v.enumerazione.nome_variante = nome_variante;
+    o->v.enumerazione.indice = indice;
+    o->v.enumerazione.numero_valori = numero_valori;
+    o->v.enumerazione.valori = numero_valori
+        ? (DanteValore*)dante_alloc_array(numero_valori, sizeof(DanteValore)) : NULL;
+    for (size_t i = 0; i < numero_valori; i++) o->v.enumerazione.valori[i] = dante_niente();
+    return dante_valore_heap(DANTE_ENUMERAZIONE, o);
+}
+DANTE_RUNTIME void dante_imposta_valore_variante(DanteValore enumerazione, size_t indice,
+                                                 DanteValore valore) {
+    DanteOggetto* o = enumerazione.v.oggetto;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.enumerazione.valori[indice]);
+    o->v.enumerazione.valori[indice] = valore;
+}
+DANTE_RUNTIME DanteValore dante_variante_valore(DanteValore enumerazione, size_t indice,
+                                                int avvolgi_forse) {
+    DanteValore valore = dante_ritieni(
+        enumerazione.v.oggetto->v.enumerazione.valori[indice]);
+    return avvolgi_forse ? dante_como_forse(valore) : valore;
+}
+
 DANTE_RUNTIME DanteValore dante_dividi(DanteValore a, DanteValore b, int riga, int colonna) {
     if (b.v.numero == 0) dante_errore(riga, colonna, "divisione per zero: non si può dividere per 0");
     return dante_numero(a.v.numero / b.v.numero);
@@ -2099,7 +4119,7 @@ DANTE_RUNTIME DanteValore dante_modulo(DanteValore a, DanteValore b, int riga, i
 }
 DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, int riga, int colonna) {
     if (x.tipo == DANTE_NUMERO) return x;
-    const char* s = x.v.testo;
+    const char* s = x.v.oggetto->v.testo;
     while (isspace((unsigned char)*s)) s++;
     const char* p = s;
     if (*p == '+' || *p == '-') p++;
@@ -2108,15 +4128,17 @@ DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, int riga, int col
     double n = valido ? strtod(s, &fine) : 0;
     if (valido) { while (fine && isspace((unsigned char)*fine)) fine++; }
     if (!valido || !fine || *fine || fine == s) {
-        fprintf(stderr, "Errore: Riga %d, colonna %d: \"%s\" non è un numero valido\n", riga, colonna, x.v.testo);
-        exit(1);
+        fprintf(stderr, "Errore: Riga %d, colonna %d: \"%s\" non è un numero valido\n",
+                riga, colonna, x.v.oggetto->v.testo);
+        dante_uscita_errore();
     }
     return dante_numero(n);
 }
 DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
-    if (x.tipo == DANTE_TESTO) return x;
-    if (x.tipo == DANTE_BOOLEANO) return dante_testo(dante_copia_testo(x.v.booleano ? "vero" : "falso"));
-    return dante_testo(dante_formatta_numero(x.v.numero));
+    if (x.tipo == DANTE_TESTO) return dante_ritieni(x);
+    if (x.tipo == DANTE_BOOLEANO)
+        return dante_testo_copia(x.v.booleano ? "vero" : "falso");
+    return dante_testo_prendi(dante_formatta_numero(x.v.numero));
 }
 DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, int riga, int colonna) {
     double a = min.v.numero, b = max.v.numero;
@@ -2124,7 +4146,8 @@ DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, int ri
         char* sa = dante_formatta_numero(a); char* sb = dante_formatta_numero(b);
         fprintf(stderr, "Errore: Riga %d, colonna %d: casuale() vuole due numeri interi con minimo <= massimo, non %s e %s\n",
                 riga, colonna, sa, sb);
-        exit(1);
+        dante_libera(sa); dante_libera(sb);
+        dante_uscita_errore();
     }
     double intervallo = b - a + 1;
     double r = intervallo <= 2147483647.0
@@ -2144,14 +4167,13 @@ DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
     while ((c = getchar()) != EOF && c != '\n') {
         if (lunghezza + 1 >= capacita) {
             capacita *= 2;
-            r = (char*)realloc(r, capacita);
-            if (!r) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
+            r = (char*)dante_rialloca(r, capacita);
         }
         r[lunghezza++] = (char)c;
     }
     if (lunghezza && r[lunghezza - 1] == '\r') lunghezza--;
     r[lunghezza] = '\0';
-    return dante_testo(r);
+    return dante_testo_prendi(r);
 }
 DANTE_RUNTIME void dante_controlla_profondita(int riga, int colonna) {
     if (++dante_profondita > 1000)
@@ -2171,10 +4193,11 @@ const tempC = (t) => t.replace('%', '');
 function posizione(span) {
   return span ? [span.riga || 1, span.colonna || 1] : [1, 1];
 }
+const avvolgi = (tipo) => (tipo && tipo.startsWith('forse ') ? 1 : 0);
 function costanteC(istr) {
   const v = istr.valore;
   if (v === null) return istr.tipo && istr.tipo.startsWith('forse ') ? 'dante_forse_assente()' : 'dante_niente()';
-  if (typeof v === 'string') return `dante_testo(dante_copia_testo(${JSON.stringify(v)}))`;
+  if (typeof v === 'string') return `dante_testo_copia(${JSON.stringify(v)})`;
   if (typeof v === 'boolean') return `dante_booleano(${v ? 1 : 0})`;
   if (Array.isArray(v)) return 'dante_lista_vuota()';
   if (Number.isNaN(v)) return 'dante_numero(NAN)';
@@ -2182,16 +4205,17 @@ function costanteC(istr) {
   return `dante_numero(${String(v)})`;
 }
 
-function istruzioneC(istr, pad) {
+function istruzioneC(istr, pad, ctx) {
   const [riga, colonna] = posizione(istr.span);
   const ops = istr.operandi.map(tempC);
-  const decl = (expr) => `${pad}DanteValore ${tempC(istr.risultato)} DANTE_MAI_USATA = ${expr};`;
+  const risultato = istr.risultato ? tempC(istr.risultato) : null;
+  const decl = (expr) => `${pad}DanteValore ${risultato} DANTE_MAI_USATA = ${expr};`;
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
-      return decl(istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome));
+      return decl(`dante_ritieni(${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)})`);
     case 'scrivi_variabile':
-      return `${pad}${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)} = ${ops[0]};`;
+      return `${pad}dante_assegna_slot(&${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)}, ${ops[0]});`;
     case 'somma': return decl(`dante_numero(${ops[0]}.v.numero + ${ops[1]}.v.numero)`);
     case 'sottrai': return decl(`dante_numero(${ops[0]}.v.numero - ${ops[1]}.v.numero)`);
     case 'moltiplica': return decl(`dante_numero(${ops[0]}.v.numero * ${ops[1]}.v.numero)`);
@@ -2203,7 +4227,7 @@ function istruzioneC(istr, pad) {
     case 'maggiore': case 'minore': case 'maggiore_uguale': case 'minore_uguale': {
       const segno = { maggiore: '>', minore: '<', maggiore_uguale: '>=', minore_uguale: '<=' }[istr.op];
       const confronto = istr.tipiOperandi[0] === 'testo'
-        ? `dante_confronta_testi(${ops[0]}.v.testo, ${ops[1]}.v.testo) ${segno} 0`
+        ? `dante_confronta_testi(${ops[0]}.v.oggetto->v.testo, ${ops[1]}.v.oggetto->v.testo) ${segno} 0`
         : `${ops[0]}.v.numero ${segno} ${ops[1]}.v.numero`;
       return decl(`dante_booleano(${confronto})`);
     }
@@ -2221,18 +4245,79 @@ function istruzioneC(istr, pad) {
     case 'converti_testo': return decl(`dante_converti_testo(${ops[0]})`);
     case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
     case 'arrotonda': return decl(`dante_arrotonda(${ops[0]})`);
-    case 'oppure': return decl(`(${ops[0]}.presente ? *${ops[0]}.v.dentro : ${ops[1]})`);
+    case 'oppure': return decl(`dante_oppure(${ops[0]}, ${ops[1]})`);
     case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda)})`);
     case 'lista': {
       const righe = [decl('dante_lista_vuota()')];
-      for (const op of ops) righe.push(`${pad}dante_aggiungi(${tempC(istr.risultato)}, ${op});`);
+      for (const op of ops) righe.push(`${pad}dante_lista_aggiungi_interno(${risultato}.v.oggetto, ${op});`);
       return righe.join('\n');
     }
-    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_indice':
+      return `${pad}dante_imposta_indice(${ops[0]}, ${ops[1]}, ${ops[2]}, ${riga}, ${colonna});`;
     case 'crea_forse': return decl(`dante_forse(${ops[0]})`);
-    case 'forse_presente': return decl(`dante_booleano(${ops[0]}.presente)`);
+    case 'forse_presente':
+      return decl(`dante_booleano(${ops[0]}.tipo != DANTE_FORSE || ${ops[0]}.v.oggetto != NULL)`);
     case 'forse_valore': return decl(`dante_forse_valore(${ops[0]}, ${riga}, ${colonna})`);
-    case 'copia': return decl(ops[0]);
+    case 'copia': return decl(`dante_ritieni(${ops[0]})`);
+    case 'dizionario': {
+      const righe = [decl('dante_dizionario_vuoto()')];
+      for (let i = 0; i < ops.length; i += 2)
+        righe.push(`${pad}dante_imposta_chiave(${risultato}, ${ops[i]}, ${ops[i + 1]});`);
+      return righe.join('\n');
+    }
+    case 'chiave': return decl(`dante_chiave(${ops[0]}, ${ops[1]})`);
+    case 'chiave_valore':
+      return decl(`dante_chiave_valore(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_chiave':
+      return `${pad}dante_imposta_chiave(${ops[0]}, ${ops[1]}, ${ops[2]});`;
+    case 'chiavi': return decl(`dante_chiavi(${ops[0]})`);
+    case 'contiene': return decl(`dante_contiene(${ops[0]}, ${ops[1]})`);
+    case 'rimuovi': return decl(`dante_rimuovi(${ops[0]}, ${ops[1]})`);
+    case 'struttura': {
+      const righe = [];
+      let nomi = 'NULL';
+      if (istr.campi.length) {
+        nomi = `dante_nomi_${risultato}`;
+        righe.push(`${pad}static const char* ${nomi}[] = { ${istr.campi.map((c) => JSON.stringify(c)).join(', ')} };`);
+      }
+      righe.push(decl(`dante_struttura(${JSON.stringify(istr.nomeTipo)}, ${istr.campi.length}, ${nomi})`));
+      ops.forEach((op, i) => righe.push(`${pad}dante_imposta_campo(${risultato}, ${i}, ${op});`));
+      return righe.join('\n');
+    }
+    case 'campo': return decl(`dante_campo(${ops[0]}, ${istr.indiceCampo}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_campo':
+      return `${pad}dante_imposta_campo(${ops[0]}, ${istr.indiceCampo}, ${ops[1]});`;
+    case 'enumerazione': {
+      const righe = [decl(
+        `dante_enumerazione(${JSON.stringify(istr.nomeTipo)}, ${JSON.stringify(istr.variante)}, ${istr.indiceVariante}, ${ops.length})`)];
+      ops.forEach((op, i) =>
+        righe.push(`${pad}dante_imposta_valore_variante(${risultato}, ${i}, ${op});`));
+      return righe.join('\n');
+    }
+    case 'variante_uguale':
+      return decl(`dante_booleano(${ops[0]}.v.oggetto->v.enumerazione.indice == ${istr.indiceVariante})`);
+    case 'variante_valore':
+      return decl(`dante_variante_valore(${ops[0]}, ${istr.indiceValore}, ${avvolgi(istr.tipo)})`);
+    case 'esito_successo': return decl(`dante_esito_successo(${ops[0]})`);
+    case 'esito_errore': return decl(`dante_esito_errore(${ops[0]})`);
+    case 'esito_riuscito':
+      return decl(`dante_booleano(${ops[0]}.v.oggetto->v.contenitore.riuscito)`);
+    case 'esito_valore': return decl(`dante_esito_valore(${ops[0]}, ${avvolgi(istr.tipo)})`);
+    case 'esito_messaggio': return decl(`dante_esito_messaggio(${ops[0]})`);
+    case 'prova': {
+      // se l'esito è un errore lo restituisce subito (propagazione),
+      // liberando gli slot locali; altrimenti ne estrae il valore
+      const righe = [`${pad}DanteValore ${risultato} DANTE_MAI_USATA;`];
+      righe.push(`${pad}if (!${ops[0]}.v.oggetto->v.contenitore.riuscito) {`);
+      for (const locale of ctx.locali)
+        righe.push(`${pad}    dante_rilascia(${nomeC('dv_', locale.nome)});`);
+      righe.push(`${pad}    return ${ops[0]};`);
+      righe.push(`${pad}}`);
+      righe.push(`${pad}${risultato} = dante_esito_valore(${ops[0]}, ${avvolgi(istr.tipo)});`);
+      righe.push(`${pad}dante_rilascia(${ops[0]});`);
+      return righe.join('\n');
+    }
     case 'stampa': {
       const righe = [];
       ops.forEach((op, i) => {
@@ -2246,7 +4331,7 @@ function istruzioneC(istr, pad) {
   }
 }
 
-function funzioneC(fn) {
+function funzioneC(fn, globali) {
   const pad = '    ';
   const nomeFn = fn.principale ? 'dante_principale' : nomeC('df_', fn.nome);
   const params = fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void';
@@ -2258,19 +4343,45 @@ function funzioneC(fn) {
   }
   const righe = [`DANTE_RUNTIME DanteValore ${nomeFn}(${params}) {`];
   for (const locale of fn.locali) {
-    const init = locale.parametro ? nomeC('dp_', locale.nome) : 'dante_niente()';
+    const init = locale.parametro
+      ? `dante_ritieni(${nomeC('dp_', locale.nome)})` : 'dante_niente()';
     righe.push(`${pad}DanteValore ${nomeC('dv_', locale.nome)} DANTE_MAI_USATA = ${init};`);
   }
+  const liberaLocali = () => fn.locali.map((l) => `${pad}dante_rilascia(${nomeC('dv_', l.nome)});`);
   for (const blocco of fn.blocchi) {
     if (destinazioni.has(blocco.nome)) righe.push(`${blocco.nome.replace(/\./g, '_')}:;`);
-    for (const istr of blocco.istruzioni) righe.push(istruzioneC(istr, pad));
+    // ultimo uso di ogni temporaneo nel blocco: dopo, si rilascia il
+    // riferimento posseduto dal temporaneo (docs/MEMORIA.md)
+    const ultimoUso = new Map();
+    blocco.istruzioni.forEach((istr, i) => {
+      for (const op of istr.operandi) ultimoUso.set(op, i);
+    });
+    blocco.istruzioni.forEach((istr, i) => {
+      righe.push(istruzioneC(istr, pad, { locali: fn.locali }));
+      for (const op of istr.operandi) {
+        if (ultimoUso.get(op) === i && istr.op !== 'prova')
+          righe.push(`${pad}dante_rilascia(${tempC(op)});`);
+      }
+      if (istr.risultato && !ultimoUso.has(istr.risultato) &&
+          !(blocco.terminatore.valore === istr.risultato) &&
+          !(blocco.terminatore.condizione === istr.risultato))
+        righe.push(`${pad}dante_rilascia(${tempC(istr.risultato)});`);
+    });
     const t = blocco.terminatore;
     if (t.tipo === 'salto') righe.push(`${pad}goto ${t.destinazione.replace(/\./g, '_')};`);
-    else if (t.tipo === 'salto_se')
-      righe.push(`${pad}if (${tempC(t.condizione)}.v.booleano) goto ${t.vero.replace(/\./g, '_')}; else goto ${t.falso.replace(/\./g, '_')};`);
-    else if (t.tipo === 'restituisci')
+    else if (t.tipo === 'salto_se') {
+      righe.push(`${pad}{ int dante_condizione = ${tempC(t.condizione)}.v.booleano;`);
+      righe.push(`${pad}  dante_rilascia(${tempC(t.condizione)});`);
+      righe.push(`${pad}  if (dante_condizione) goto ${t.vero.replace(/\./g, '_')}; else goto ${t.falso.replace(/\./g, '_')}; }`);
+    } else if (t.tipo === 'restituisci') {
+      righe.push(...liberaLocali());
       righe.push(`${pad}return ${t.valore ? tempC(t.valore) : 'dante_niente()'};`);
-    else righe.push(`${pad}return dante_niente();`);
+    } else { /* fine: programma principale, libera locali e globali */
+      righe.push(...liberaLocali());
+      for (const g of [...globali].reverse())
+        righe.push(`${pad}dante_rilascia(${nomeC('dg_', g.nome)});`);
+      righe.push(`${pad}return dante_niente();`);
+    }
   }
   righe.push('}');
   return righe.join('\n');
@@ -2285,8 +4396,9 @@ function generaCDaIR(programma) {
   const globali = programma.globali
     .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
     .join('\n');
-  const funzioni = programma.funzioni.map(funzioneC).join('\n\n');
-  return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md).
+  const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali)).join('\n\n');
+  return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
+   memoria a conteggio dei riferimenti in docs/MEMORIA.md).
    Non modificare a mano: rigenera dal sorgente .dante. */
 ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
@@ -2294,13 +4406,15 @@ ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni
 int main(void) {
     srand((unsigned)time(NULL));
     dante_principale();
+    if (getenv("DANTE_STATISTICHE_MEMORIA"))
+        fprintf(stderr, "allocazioni vive: %ld\\n", dante_allocazioni_vive);
     return 0;
 }
 `;
 }
 
-function generaC(sorgente, nomeFile) {
-  return generaCDaIR(generaIR(sorgente, nomeFile));
+function generaC(sorgente, nomeFile, opzioni = {}) {
+  return generaCDaIR(generaIR(sorgente, nomeFile, opzioni));
 }
 
 module.exports = { generaC, generaCDaIR };
@@ -2317,7 +4431,7 @@ const { eseguiDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 
-const VERSIONE = 'Dante 0.4.0';
+const VERSIONE = 'Dante 0.6.0';
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -2433,6 +4547,7 @@ __danteDefinisci("src/index.js", function (module, exports, require) {
 const { ErroreDante } = require('./errori.js');
 const { tokenizza } = require('./lexer.js');
 const { Parser, analizzaSintassi } = require('./parser.js');
+const { caricaProgramma } = require('./moduli.js');
 const { ControlloreTipi, controllaTipi } = require('./tipi.js');
 const { Interprete, eseguiDante } = require('./interprete.js');
 const { generaIR, abbassaProgramma, verificaIR, stampaIR } = require('./ir.js');
@@ -2440,7 +4555,7 @@ const { generaC, generaCDaIR } = require('./backend-c.js');
 const { avviaCLI, VERSIONE } = require('./cli.js');
 
 module.exports = {
-  ErroreDante, tokenizza, Parser, analizzaSintassi,
+  ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
   generaC, generaCDaIR, avviaCLI, VERSIONE,

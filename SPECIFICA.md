@@ -1,4 +1,4 @@
-# Specifica di Dante (v0.4)
+# Specifica di Dante (v0.6)
 
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
@@ -8,7 +8,10 @@ Questa specifica descrive **solo** ciò che è implementato e testato
 conformità in `test/conformita.js` li confronta programma per programma).
 
 Stato roadmap: **0.2 stabilizzazione, 0.3 frontend modulare e IR,
-0.4 backend nativo completate** (vedi `docs/ROADMAP_TECNICA.md`).
+0.4 backend nativo, 0.5 runtime e memoria (conteggio dei riferimenti,
+`docs/MEMORIA.md`), 0.6 funzionalità general purpose completate**
+(generics definiti dall'utente rimandati, vedi sotto;
+`docs/ROADMAP_TECNICA.md`).
 Piattaforma nativa verificata: **Linux** (cc/gcc). macOS e Windows:
 **NOT TESTED** (vedi sotto).
 
@@ -16,7 +19,12 @@ Piattaforma nativa verificata: **Linux** (cc/gcc). macOS e Windows:
 
 ```ebnf
 programma     := { istruzione }
-istruzione    := "scrivi" espressione { "," espressione }
+istruzione    := "importa" TESTO
+               | "pubblica" (funzione | struttura | enumerazione | assegnazione)
+               | "struttura" NOME "{" { NOME ":" tipo } "}"
+               | "enumerazione" NOME "{" { NOME [ "(" tipo { "," tipo } ")" ] } "}"
+               | "scegli" espressione "{" { caso } "}"
+               | "scrivi" espressione { "," espressione }
                | "se" espressione blocco
                  { "altrimenti" "se" espressione blocco }
                  [ "altrimenti" blocco ]
@@ -27,23 +35,37 @@ istruzione    := "scrivi" espressione { "," espressione }
                  [ "->" tipo ] blocco
                | "restituisci" [ espressione ]
                | "salta" | "fermati"
-               | NOME [ ":" tipo ] ("=" | "+=" | "-=" | "*=" | "/=") espressione
+               | destinazione ("=" | "+=" | "-=" | "*=" | "/=") espressione
+               | NOME ":" tipo "=" espressione
                | espressione
+caso          := "caso" modello blocco | "altrimenti" blocco
+modello       := NUMERO | "-" NUMERO | TESTO | "vero" | "falso" | "niente"
+               | NOME "." NOME [ "(" [ NOME { "," NOME } ] ")" ]
+               | ("successo" | "errore") "(" NOME ")"
+               | NOME
+destinazione  := NOME { "." NOME | "[" espressione "]" }
 parametro     := NOME [ ":" tipo ]
 blocco        := "{" { istruzione } "}"
 tipo          := "numero" | "testo" | "booleano" | "niente"
                | "lista" "[" tipo "]" | "forse" tipo   (* forse niente è vietato *)
+               | "dizionario" "[" tipo "," tipo "]" | "esito" "[" tipo "]"
+               | NOME [ "." NOME ]   (* struttura/enumerazione, anche di modulo *)
 espressione   := o_logico
 o_logico      := e_logico { "o" e_logico }
 e_logico      := confronto { "e" confronto }
 confronto     := addizione { ("=="|"!="|">"|"<"|">="|"<=") addizione }
 addizione     := moltiplicazione { ("+"|"-") moltiplicazione }
 moltiplicazione := unaria { ("*"|"/"|"%") unaria }
-unaria        := ("-" | "non") unaria | postfissa
-postfissa     := primaria { "[" espressione "]" | "(" [ argomenti ] ")" }
+unaria        := ("-" | "non" | "prova") unaria | postfissa
+postfissa     := primaria { "[" espressione "]" | "." NOME
+               | "(" [ argomenti ] ")" }
+argomenti     := argomento { "," argomento }
+argomento     := espressione | NOME ":" espressione  (* solo strutture *)
 primaria      := NUMERO | TESTO | "vero" | "falso" | "niente" | NOME
                | "chiedi" [ TESTO ] | "(" espressione ")"
                | "[" [ espressione { "," espressione } ] "]"
+               | "{" [ espressione ":" espressione
+                       { "," espressione ":" espressione } ] "}"
 ```
 
 - Le istruzioni finiscono a fine riga o con `;` opzionale; davanti a `}`
@@ -55,9 +77,11 @@ primaria      := NUMERO | TESTO | "vero" | "falso" | "niente" | NOME
   (un `\x` sconosciuto vale `x`). Un testo non può andare a capo.
 - Nomi: lettere (anche accentate), cifre e `_`, non iniziano con cifra.
   Parole chiave: `se altrimenti mentre ripeti volte per in funzione
-  restituisci scrivi chiedi vero falso niente forse e o non salta fermati`.
+  restituisci scrivi chiedi vero falso niente forse e o non salta fermati
+  importa pubblica struttura enumerazione scegli caso prova`.
   Nomi riservati (non dichiarabili): `lunghezza aggiungi numero testo
-  casuale arrotonda oppure booleano lista`.
+  casuale arrotonda oppure booleano lista successo errore chiavi contiene
+  rimuovi dizionario esito`.
 
 ### Precedenza degli operatori (dalla più debole)
 
@@ -69,7 +93,7 @@ primaria      := NUMERO | TESTO | "vero" | "falso" | "niente" | NOME
 | 4 | `+ -` | sinistra |
 | 5 | `* / %` | sinistra |
 | 6 | `-x`, `non x` (unari) | destra |
-| 7 | indice `x[i]`, chiamata `f(...)` | sinistra |
+| 7 | indice `x[i]`, campo `x.campo`, chiamata `f(...)` | sinistra |
 
 `e`/`o` sono a **cortocircuito**: la destra si valuta solo se serve.
 Gli argomenti e gli operandi si valutano da sinistra a destra.
@@ -77,7 +101,9 @@ Gli argomenti e gli operandi si valutano da sinistra a destra.
 ## Tipi
 
 `numero` (doppia precisione, interi e decimali), `testo` (Unicode),
-`booleano` (`vero`/`falso`), `lista[T]`, `forse T`, `niente`.
+`booleano` (`vero`/`falso`), `lista[T]`, `forse T`,
+`dizionario[K, V]`, `esito[T]`, strutture ed enumerazioni definite dal
+programma, `niente`.
 Il controllo dei tipi è statico e avviene prima dell'esecuzione, identico
 per interprete e compilatore.
 
@@ -101,7 +127,8 @@ per interprete e compilatore.
   Divisione o resto per zero: errore a runtime, in italiano, exit code 1.
 - Confronti di ordine: due numeri o due testi (ordine per punto di codice
   Unicode). `==`/`!=`: tipi uguali (o `forse` con il suo contenuto/`niente`);
-  i testi si confrontano per contenuto, le liste per identità (stessa lista).
+  i testi, le enumerazioni e gli esiti si confrontano per contenuto, liste,
+  dizionari e strutture per identità (stesso oggetto).
 - Assegnazioni composte `+= -= *= /=`: come `x = x <op> valore`, il tipo
   di `x` non cambia (`testo += numero` concatena). La variabile deve esistere.
 
@@ -120,14 +147,187 @@ Un valore che può mancare è `forse T`; il vuoto è `niente`. Usare un
 Assegnare un `T` o `niente` a uno slot `forse T` è lecito (conversione
 esplicita nella IR: `crea_forse`).
 
+### Strutture ed enumerazioni
+
+```dante
+struttura Persona {
+    nome: testo
+    eta: numero
+}
+p = Persona(nome: "Tushi", eta: 20)   # tutti i campi, con il nome
+p.eta += 1
+scrivi p, p.nome
+
+enumerazione Forma {
+    Cerchio(numero)
+    Quadrato(numero)
+}
+f = Forma.Cerchio(3)
+```
+
+- Definizioni solo a primo livello, una volta sola; i tipi possono
+  riferirsi tra loro in avanti. Campi/varianti ripetuti: errore.
+- Creazione struttura: tutti i campi esattamente una volta, con il nome,
+  tipi controllati; gli argomenti si valutano nell'ordine scritto.
+  Lettura/scrittura campo con `p.eta`; campo inesistente: errore statico
+  con l'elenco dei campi.
+- Varianti senza valori: `Colore.Rosso`; con valori:
+  `Forma.Cerchio(3)` (tipi e numero controllati).
+- Ricorsione diretta vietata (`struttura Nodo { figlio: Nodo }` darebbe un
+  valore predefinito infinito): passa da `forse Nodo`, `lista[Nodo]` o
+  `dizionario[...]`; stessa regola per la prima variante di una
+  enumerazione.
+- Valore predefinito: struttura con campi predefiniti, prima variante
+  della enumerazione (con valori predefiniti).
+- Stampa: `Persona { nome: Tushi, eta: 21 }`, `Forma.Cerchio(3)`,
+  `Colore.Rosso`. Profondità di stampa limitata a 100 (`...` oltre, per i
+  valori ciclici).
+
+### Pattern matching: `scegli`/`caso`
+
+```dante
+scegli forma {
+    caso Forma.Cerchio(raggio) { scrivi "cerchio", raggio }
+    caso Forma.Quadrato(lato) { scrivi "quadrato", lato }
+}
+scegli voto {
+    caso 30 { scrivi "eccellente" }
+    caso v { scrivi "voto", v }
+}
+```
+
+- Il valore scelto può essere numero, testo, booleano, enumerazione,
+  `esito` o `forse`; per liste/dizionari/strutture usa `se`.
+- Modelli: letterali (anche `-3`, `niente` per i `forse`), varianti con
+  catture dei valori (`_` per ignorare), `successo(nome)`/`errore(nome)`
+  per gli esiti, un nome che cattura tutto, `altrimenti` (ultimo).
+- **Esaustività obbligatoria**: enumerazione con tutte le varianti, esito
+  con `successo`+`errore`, booleano con `vero`+`falso`, oppure una cattura
+  totale/`altrimenti`; altrimenti errore statico. Casi ripetuti o
+  irraggiungibili: errore statico.
+- Le catture vivono nello scope corrente (come la variabile di `per`):
+  dopo `scegli` conservano l'ultimo valore o il predefinito. Dopo
+  `caso niente`, la cattura di un `forse T` è `T` (ristretta).
+- `scegli` in cui ogni caso restituisce garantisce la restituzione della
+  funzione.
+
+### Dizionari
+
+```dante
+prezzi = {"pane": 2, "latte": 1}
+prezzi["uova"] = 6
+scrivi oppure(prezzi["pane"], 0), prezzi["vino"]   # 2 niente
+per prodotto in prezzi { scrivi prodotto }
+```
+
+- Tipo `dizionario[K, V]`: chiave solo `testo`, `numero` o `booleano`;
+  un solo tipo di chiave e di valore (letterali misti: errore; valori
+  `niente` misti a valori veri danno `forse V`, come le liste).
+  `{}` vuoto prende il tipo dall'annotazione o si raffina con la prima
+  assegnazione a chiave, come `[]` con `aggiungi`.
+- Leggere `d[chiave]` dà **`forse V`**: chiave assente = `niente`, mai
+  un errore e mai null. Scrivere `d[chiave] = valore` inserisce o
+  sostituisce (la posizione di inserimento resta la prima).
+  `d[chiave] += 1` su chiave assente è un errore runtime italiano.
+- `lunghezza(d)`, `chiavi(d)` (lista in ordine di inserimento),
+  `contiene(d, chiave)`, `rimuovi(d, chiave)` (restituisce `booleano`).
+  `per k in d` visita le chiavi in ordine di inserimento, fotografate
+  all'inizio del ciclo.
+- Stampa: `{pane: 2, latte: 1}`; vuoto `{}`. Valore predefinito: `{}`.
+
+### Errori come valori: `esito` e `prova`
+
+Gli errori prevedibili sono valori, in coerenza con `forse`/niente null
+(niente eccezioni `prova/cattura/lancia`):
+
+```dante
+funzione dividi(a: numero, b: numero) -> esito[numero] {
+    se b == 0 { restituisci errore("divisione per zero") }
+    restituisci successo(a / b)
+}
+funzione calcola() -> esito[numero] {
+    x = prova dividi(10, 2)     # se è errore, lo restituisce subito
+    restituisci successo(x + 1)
+}
+scegli calcola() {
+    caso successo(valore) { scrivi valore }
+    caso errore(messaggio) { scrivi "errore:", messaggio }
+}
+```
+
+- `esito[T]` è `successo(valore)` oppure `errore("messaggio")` (messaggio
+  sempre `testo`). `errore(...)` è compatibile con ogni `esito[T]`.
+- `prova espressione`: se l'esito è un successo ne estrae il valore `T`;
+  se è un errore, la funzione corrente restituisce subito quell'errore
+  (propagazione, come il `?` di Rust). Solo dentro funzioni che
+  restituiscono `esito[...]`; nel programma principale gestisci l'esito
+  con `scegli`.
+- Stampa: successo stampa il valore, errore stampa `errore: messaggio`.
+  Valore predefinito: `errore("nessun valore")`.
+- Gli errori non prevedibili (divisione per zero non controllata, indice
+  fuori lista, memoria esaurita) restano errori runtime italiani con
+  posizione ed exit code 1.
+
+### Moduli e import
+
+```dante
+# matematica.dante
+funzione quadrato(n: numero) -> numero { restituisci n * n }
+pubblica funzione ipotenusa(a: numero, b: numero) -> numero {
+    restituisci quadrato(a) + quadrato(b)
+}
+pubblica struttura Punto { x: numero
+    y: numero }
+pubblica risposta = 42
+
+# principale.dante
+importa "matematica.dante"
+p = Punto(x: 3, y: 4)
+scrivi ipotenusa(p.x, p.y), risposta
+```
+
+- `importa "percorso.dante"` solo a primo livello; percorso relativo al
+  file che importa. Funziona da terminale (interprete, `--controlla`,
+  `--ir`, `--compila`); nel playground è un errore italiano chiaro.
+- **Visibilità**: solo le dichiarazioni con `pubblica` (funzione,
+  struttura, enumerazione, variabile globale) sono visibili fuori dal
+  modulo. Le altre sono private: rinominate internamente `modulo.nome`,
+  non accessibili né in collisione con altri moduli.
+- **Spazio dei nomi**: i nomi pubblici importati si usano senza prefisso;
+  se due moduli esportano lo stesso nome, o il programma principale lo
+  dichiara, è un errore statico. Una dichiarazione pubblica non può
+  esporre un tipo privato del modulo nella sua firma.
+- Gli import sono transitivi e ogni file si carica **una volta sola**
+  (import a diamante incluso); i cicli di import sono un errore con la
+  catena. Il codice di primo livello di un modulo gira prima di quello di
+  chi lo importa, in ordine di import; le funzioni di un modulo leggono
+  le globali del modulo dichiarate prima di loro, come nel programma
+  principale. Errori nei moduli riportano il file del modulo.
+- Esempio completo in `esempi/moduli/`.
+
+### Generics: decisione
+
+I generics definiti dall'utente (`struttura Scatola[T]`,
+`funzione primo[T](...)`) sono **rimandati**: la roadmap li prevede solo
+dopo aver stabilizzato il sistema dei tipi, e introdurli ora (inferenza,
+sostituzione, monomorfizzazione nella IR) rischierebbe di destabilizzare
+proprio i tipi appena aggiunti. Il sottoinsieme sicuro già disponibile
+sono i tipi parametrici incorporati `lista[T]`, `forse T`,
+`dizionario[K, V]`, `esito[T]`, controllati staticamente in interprete,
+IR e backend. Decisione da rivedere dopo la fase 0.7 (CLI/formatter/LSP),
+con il sistema dei tipi di 0.6 in uso reale.
+
 ## Scope, mutabilità, valori, return
 
 - **Scope = funzione o programma**: i blocchi `{ }` non creano scope.
   Una variabile dichiarata in un ramo o in un ciclo resta visibile dopo;
   se il ramo non è stato eseguito vale il **valore predefinito** del tipo
-  (`0`, `""`, `falso`, `[]`, `niente` per `forse`). Leggere una variabile
+  (`0`, `""`, `falso`, `[]`, `{}`, `niente` per `forse`,
+  `errore("nessun valore")` per `esito`, struttura con campi predefiniti,
+  prima variante per le enumerazioni). Leggere una variabile
   prima della sua prima assegnazione nel testo è un errore statico.
-- **Funzioni solo a primo livello**, definite una volta sola; possono
+- **Funzioni, strutture ed enumerazioni solo a primo livello**, definite
+  una volta sola; le funzioni possono
   chiamarsi tra loro anche in avanti (ricorsione mutua) e leggere le
   **globali dichiarate prima della definizione**. Dentro una funzione le
   globali si leggono ma **non si riassegnano** (errore statico: usa un nome
@@ -137,13 +337,19 @@ esplicita nella IR: `crea_forse`).
   l'ultimo valore; se esisteva già deve avere lo stesso tipo dell'elemento.
 - **Mutabilità**: tutte le variabili sono riassegnabili (stesso tipo);
   non c'è ancora una forma costante. I testi sono immutabili (`+` crea un
-  testo nuovo). Non esiste assegnazione a indice (`x[0] = ...`): si usa
-  `aggiungi`.
-- **Valori**: `numero`, `testo`, `booleano`, `forse` si copiano;
-  `lista` è per **riferimento condiviso**: `b = a; aggiungi(b, 2)` si vede
-  anche in `a`, anche passando la lista a una funzione. `per` su lista è
-  "vivo": gli `aggiungi` durante il ciclo vengono visitati. `per` su testo
-  itera i caratteri Unicode. La lista/testo di `per` e il numero di
+  testo nuovo). Si può assegnare a campo (`p.eta = 21`), a elemento di
+  lista (`x[0] = ...`, indice controllato) e a chiave di dizionario
+  (`d["a"] = ...`), anche con `+=` ecc.; oggetto e indice/chiave si
+  valutano una volta sola, prima del valore. Modificare il contenuto di
+  una globale dentro una funzione è lecito (come `aggiungi` su una lista
+  globale); riassegnare il nome no.
+- **Valori**: `numero`, `testo`, `booleano`, `forse`, `enumerazione` ed
+  `esito` si copiano (i valori contenuti condivisi restano condivisi);
+  `lista`, `dizionario` e `struttura` sono per **riferimento condiviso**:
+  `b = a; aggiungi(b, 2)` si vede anche in `a`, anche passando il valore a
+  una funzione. `per` su lista è "vivo": gli `aggiungi` durante il ciclo
+  vengono visitati. `per` su testo itera i caratteri Unicode, `per` su
+  dizionario le chiavi fotografate all'inizio. La sorgente di `per` e il numero di
   `ripeti` si valutano una volta sola; `ripeti 2.5 volte` fa 3 giri
   (`i < 2.5`), `ripeti` negativo o zero non gira.
 - `restituisci` solo dentro una funzione; `salta`/`fermati` solo dentro
@@ -156,7 +362,12 @@ esplicita nella IR: `crea_forse`).
 
 | Funzione | Tipo | Note |
 |---|---|---|
-| `lunghezza(x)` | lista/testo → numero | caratteri Unicode per il testo |
+| `lunghezza(x)` | lista/testo/dizionario → numero | caratteri Unicode per il testo |
+| `successo(x)` | T → esito[T] | |
+| `errore(messaggio)` | testo → esito[T] | compatibile con ogni esito |
+| `chiavi(d)` | dizionario[K, V] → lista[K] | ordine di inserimento |
+| `contiene(d, chiave)` | dizionario, K → booleano | |
+| `rimuovi(d, chiave)` | dizionario, K → booleano | vero se c'era |
 | `aggiungi(lista, el)` | lista[T], T → lista[T] | modifica in posto, restituisce la lista |
 | `numero(x)` | testo/numero → numero | spazi ai bordi ok, esponente ok; testo non valido = errore runtime |
 | `testo(x)` | numero/testo/booleano → testo | stesso formato di `scrivi` |
@@ -167,8 +378,10 @@ esplicita nella IR: `crea_forse`).
 `chiedi "domanda"` stampa `domanda ` (se non vuota) e legge una riga da
 stdin, restituita senza il newline finale (spazi conservati); a fine input
 restituisce `""`. Nel playground usa la finestra del browser.
-`scrivi a, b` stampa i valori separati da uno spazio e va a capo; liste e
-`forse` si stampano ricorsivamente (`[1, niente]`, `niente`).
+`scrivi a, b` stampa i valori separati da uno spazio e va a capo; liste,
+dizionari, strutture, enumerazioni, `forse` ed esiti si stampano
+ricorsivamente (`[1, niente]`, `{pane: 2}`, `Persona { eta: 21 }`,
+`Forma.Cerchio(3)`, `errore: zero`), con profondità massima 100.
 Formato dei numeri: cifra più corta che riletta dà lo stesso valore,
 notazione decimale tra `0.000001` e `1e21` escluso (come JavaScript),
 identico in interprete e nativo. Indici: interi da 0, fuori intervallo o
@@ -188,11 +401,12 @@ sbagliato o file non trovato).
 
 ## Architettura e compilazione nativa
 
-Pipeline: lexer → parser (AST con span sorgente) → controllo tipi →
-**IR tipizzata** (blocchi di base, terminatori, operazioni esplicite,
+Pipeline: lexer → parser (AST con span sorgente) → moduli/import →
+controllo tipi → **IR tipizzata** (blocchi di base, terminatori,
+operazioni esplicite incluse strutture/enumerazioni/dizionari/esiti,
 verificatore interno) → backend C → `cc`. Moduli in `src/`
-(`lexer.js`, `parser.js`, `tipi.js`, `interprete.js`, `ir.js`,
-`backend-c.js`, `cli.js`); `node costruisci.js` li concatena nel bundle
+(`lexer.js`, `parser.js`, `moduli.js`, `tipi.js`, `interprete.js`,
+`ir.js`, `backend-c.js`, `cli.js`); `node costruisci.js` li concatena nel bundle
 zero-dipendenze `dante.js` usato da CLI, test e playground.
 
 ```sh
@@ -202,8 +416,9 @@ node dante.js --ir programma.dante             # IR verificata, leggibile
 node dante.js --compila programma.dante [exe]  # nativo via C
 ```
 
-Il backend C copre **tutto** il linguaggio di questa versione, liste
-incluse. ABI e convenzione di chiamata: `docs/ABI.md`. Il compilatore C si
+Il backend C copre **tutto** il linguaggio di questa versione, moduli
+inclusi (uniti in un unico programma prima della IR). ABI e convenzione
+di chiamata: `docs/ABI.md`; memoria: `docs/MEMORIA.md`. Il compilatore C si
 sceglie con `DANTE_CC` (o `CC`), default `cc`, flag
 `-std=c11 -O2 -Wall -Wextra -Wno-infinite-recursion ... -lm`; il sorgente
 C generato resta accanto all'eseguibile (`<exe>.c`) ed è deterministico
@@ -217,9 +432,21 @@ ancora (roadmap 1.0). MSVC non è supportato.
 
 ## Ownership e limiti onesti
 
-Via di mezzo: sicurezza automatica di base, ownership esplicita opt-in in
-futuro dove servono prestazioni (design, non implementata). Oggi il
-runtime C alloca senza liberare (la strategia di memoria è la fase 0.5):
-**Dante non è ancora dichiarato memory-safe**. Niente classi/oggetti,
-dizionari, moduli, file o rete (fasi 0.6–0.8). L'interprete è il
-riferimento semantico per playground e sviluppo; la produzione è il nativo.
+Via di mezzo (fase 0.5, `docs/MEMORIA.md`): sicurezza automatica di base
+con **conteggio dei riferimenti** nel runtime nativo — allocazione
+centralizzata, rilascio deterministico a ogni sovrascrittura/uscita di
+scope/ritorno, errori fatali con uscita pulita — e ownership esplicita
+opt-in in futuro dove servono prestazioni (design, **non implementata**).
+Verifica: tutti i programmi di conformità compilati con ASan/UBSan/LSan
+in `test/memoria.js`, fallimenti di allocazione simulati a ogni punto,
+zero allocazioni vive a fine programma nei percorsi coperti. Limiti
+dichiarati: i **cicli di riferimenti non vengono raccolti** (restano
+allocati fino a fine processo), annidamenti estremi possono esaurire lo
+stack C nel rilascio ricorsivo, dizionari a ricerca lineare, niente
+thread. Dante dichiara sicurezza di memoria automatica nei percorsi
+coperti dai sanitizer, non una prova formale.
+
+Altri limiti: generics definiti dall'utente rimandati (vedi decisione
+sopra), niente classi/metodi, file, rete o libreria standard (fasi
+0.7–0.8), niente forma costante. L'interprete è il riferimento semantico
+per playground e sviluppo; la produzione è il nativo.

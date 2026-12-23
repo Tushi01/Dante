@@ -1,9 +1,10 @@
 'use strict';
-// Backend C (0.4): traduce la IR verificata in C11 + runtime Dante minimo.
-// Copre tutto il linguaggio di questa versione, liste incluse.
-// ABI: vedi docs/ABI.md. In breve ogni valore Dante è una struct DanteValore
-// passata per valore; testo e lista sono puntatori (testo immutabile, lista
-// condivisa tra alias), forse contiene un puntatore al valore presente.
+// Backend C (0.4/0.5/0.6): traduce la IR verificata in C11 + runtime Dante.
+// Memoria (0.5, docs/MEMORIA.md): conteggio dei riferimenti automatico.
+// Ogni DanteValore temporaneo/slot possiede un riferimento: chi copia
+// ritiene (dante_ritieni), chi sovrascrive o esce di scope rilascia
+// (dante_rilascia). Allocazione/riallocazione/rilascio sono centralizzati
+// in dante_alloc/dante_rialloca/dante_libera. ABI: docs/ABI.md.
 const { generaIR, verificaIR } = require('./ir.js');
 
 const RUNTIME_C = String.raw`
@@ -13,6 +14,7 @@ const RUNTIME_C = String.raw`
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
+#include <stdint.h>
 #if defined(__GNUC__) || defined(__clang__)
 #define DANTE_RUNTIME static __attribute__((unused))
 #define DANTE_MAI_USATA __attribute__((unused))
@@ -22,65 +24,304 @@ const RUNTIME_C = String.raw`
 #endif
 
 typedef struct DanteValore DanteValore;
-typedef struct {
-    DanteValore* elementi;
-    size_t lunghezza;
-    size_t capacita;
-} DanteLista;
+typedef struct DanteOggetto DanteOggetto;
 struct DanteValore {
     int tipo;
-    int presente;
     union {
         double numero;
-        char* testo;
         int booleano;
-        DanteLista* lista;
-        DanteValore* dentro;
+        DanteOggetto* oggetto; /* tipi heap: testo, lista, forse, dizionario,
+                                  struttura, enumerazione, esito */
     } v;
 };
-enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA, DANTE_FORSE };
+struct DanteOggetto {
+    long riferimenti;
+    int tipo;
+    union {
+        char* testo; /* UTF-8, NUL-terminato, immutabile */
+        struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
+        struct { DanteValore* chiavi; DanteValore* valori;
+                 size_t lunghezza; size_t capacita; } dizionario;
+        struct { const char* nome; const char** nomi_campi;
+                 DanteValore* campi; size_t numero_campi; } struttura;
+        struct { const char* nome_tipo; const char* nome_variante; int indice;
+                 DanteValore* valori; size_t numero_valori; } enumerazione;
+        struct { DanteValore dentro; int riuscito; } contenitore; /* forse/esito */
+    } v;
+};
+enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA,
+       DANTE_FORSE, DANTE_DIZIONARIO, DANTE_STRUTTURA, DANTE_ENUMERAZIONE, DANTE_ESITO };
 
 DANTE_RUNTIME int dante_profondita = 0;
+DANTE_RUNTIME long dante_allocazioni_vive = 0;
+DANTE_RUNTIME long dante_limite_allocazioni = -2; /* -2 da leggere, -1 nessuno */
 
+#ifndef DANTE_VERIFICA_MEMORIA
+/* Registro dei blocchi vivi: solo per liberare tutto in caso di errore
+   fatale (uscita pulita). Con DANTE_VERIFICA_MEMORIA (test sanitizer) il
+   registro è spento, così LeakSanitizer vede i leak veri del conteggio. */
+typedef struct DanteBlocco {
+    struct DanteBlocco* precedente;
+    struct DanteBlocco* successivo;
+    union { long double allineamento; void* puntatore; } u;
+} DanteBlocco;
+DANTE_RUNTIME DanteBlocco* dante_blocchi = NULL;
+DANTE_RUNTIME void dante_pulisci_tutto(void) {
+    while (dante_blocchi) {
+        DanteBlocco* b = dante_blocchi;
+        dante_blocchi = b->successivo;
+        free(b);
+    }
+    dante_allocazioni_vive = 0;
+}
+#else
+DANTE_RUNTIME void dante_pulisci_tutto(void) { }
+#endif
+DANTE_RUNTIME void dante_uscita_errore(void) {
+    dante_pulisci_tutto();
+    exit(1);
+}
+DANTE_RUNTIME void dante_memoria_esaurita(void) {
+    fprintf(stderr, "Errore: memoria esaurita\n");
+    dante_uscita_errore();
+}
+/* Gancio di test: DANTE_LIMITE_ALLOCAZIONI=N fa fallire l'allocazione N+1,
+   per verificare il percorso di memoria esaurita (docs/MEMORIA.md). */
+DANTE_RUNTIME int dante_puo_allocare(void) {
+    if (dante_limite_allocazioni == -2) {
+        const char* env = getenv("DANTE_LIMITE_ALLOCAZIONI");
+        dante_limite_allocazioni = env ? atol(env) : -1;
+    }
+    if (dante_limite_allocazioni < 0) return 1;
+    if (dante_limite_allocazioni == 0) return 0;
+    dante_limite_allocazioni--;
+    return 1;
+}
 DANTE_RUNTIME void* dante_alloc(size_t n) {
-    void* p = malloc(n ? n : 1);
-    if (!p) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
+    if (n == 0) n = 1;
+    if (!dante_puo_allocare()) dante_memoria_esaurita();
+#ifdef DANTE_VERIFICA_MEMORIA
+    void* p = malloc(n);
+    if (!p) dante_memoria_esaurita();
+#else
+    DanteBlocco* b = (DanteBlocco*)malloc(sizeof(DanteBlocco) + n);
+    if (!b) dante_memoria_esaurita();
+    b->precedente = NULL;
+    b->successivo = dante_blocchi;
+    if (dante_blocchi) dante_blocchi->precedente = b;
+    dante_blocchi = b;
+    void* p = (void*)(b + 1);
+#endif
+    dante_allocazioni_vive++;
     return p;
+}
+DANTE_RUNTIME void* dante_alloc_array(size_t quanti, size_t dimensione) {
+    if (dimensione && quanti > SIZE_MAX / dimensione) dante_memoria_esaurita();
+    return dante_alloc(quanti * dimensione);
+}
+DANTE_RUNTIME void* dante_rialloca(void* p, size_t n) {
+    if (!p) return dante_alloc(n);
+    if (n == 0) n = 1;
+    if (!dante_puo_allocare()) dante_memoria_esaurita();
+#ifdef DANTE_VERIFICA_MEMORIA
+    void* nuovo = realloc(p, n);
+    if (!nuovo) dante_memoria_esaurita();
+    return nuovo;
+#else
+    DanteBlocco* b = ((DanteBlocco*)p) - 1;
+    DanteBlocco* nuovo = (DanteBlocco*)realloc(b, sizeof(DanteBlocco) + n);
+    if (!nuovo) dante_memoria_esaurita();
+    if (nuovo->precedente) nuovo->precedente->successivo = nuovo;
+    else dante_blocchi = nuovo;
+    if (nuovo->successivo) nuovo->successivo->precedente = nuovo;
+    return (void*)(nuovo + 1);
+#endif
+}
+DANTE_RUNTIME void* dante_rialloca_array(void* p, size_t quanti, size_t dimensione) {
+    if (dimensione && quanti > SIZE_MAX / dimensione) dante_memoria_esaurita();
+    return dante_rialloca(p, quanti * dimensione);
+}
+DANTE_RUNTIME void dante_libera(void* p) {
+    if (!p) return;
+    dante_allocazioni_vive--;
+#ifdef DANTE_VERIFICA_MEMORIA
+    free(p);
+#else
+    DanteBlocco* b = ((DanteBlocco*)p) - 1;
+    if (b->precedente) b->precedente->successivo = b->successivo;
+    else dante_blocchi = b->successivo;
+    if (b->successivo) b->successivo->precedente = b->precedente;
+    free(b);
+#endif
 }
 DANTE_RUNTIME void dante_errore(int riga, int colonna, const char* messaggio) {
     fprintf(stderr, "Errore: Riga %d, colonna %d: %s\n", riga, colonna, messaggio);
-    exit(1);
+    dante_uscita_errore();
 }
-DANTE_RUNTIME DanteValore dante_niente(void) { DanteValore r; r.tipo = DANTE_NIENTE; r.presente = 0; r.v.numero = 0; return r; }
-DANTE_RUNTIME DanteValore dante_numero(double n) { DanteValore r; r.tipo = DANTE_NUMERO; r.presente = 1; r.v.numero = n; return r; }
-DANTE_RUNTIME DanteValore dante_testo(char* s) { DanteValore r; r.tipo = DANTE_TESTO; r.presente = 1; r.v.testo = s; return r; }
-DANTE_RUNTIME DanteValore dante_booleano(int b) { DanteValore r; r.tipo = DANTE_BOOLEANO; r.presente = 1; r.v.booleano = b ? 1 : 0; return r; }
+
+/* --- conteggio dei riferimenti --- */
+#if defined(__GNUC__) || defined(__clang__)
+#define DANTE_NOINLINE __attribute__((noinline))
+#else
+#define DANTE_NOINLINE
+#endif
+DANTE_RUNTIME DANTE_NOINLINE int dante_e_heap(DanteValore x) {
+    /* heap: testo e da lista in poi (booleano ha tag tra testo e lista) */
+    return (x.tipo == DANTE_TESTO || x.tipo >= DANTE_LISTA) && x.v.oggetto != NULL;
+}
+DANTE_RUNTIME DANTE_NOINLINE DanteValore dante_ritieni(DanteValore x) {
+    if (dante_e_heap(x)) x.v.oggetto->riferimenti++;
+    return x;
+}
+DANTE_RUNTIME DANTE_NOINLINE void dante_rilascia(DanteValore x) {
+    if (!dante_e_heap(x)) return;
+    DanteOggetto* o = x.v.oggetto;
+    if (--o->riferimenti > 0) return;
+    switch (o->tipo) {
+        case DANTE_TESTO: dante_libera(o->v.testo); break;
+        case DANTE_LISTA:
+            for (size_t i = 0; i < o->v.lista.lunghezza; i++)
+                dante_rilascia(o->v.lista.elementi[i]);
+            dante_libera(o->v.lista.elementi);
+            break;
+        case DANTE_DIZIONARIO:
+            for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
+                dante_rilascia(o->v.dizionario.chiavi[i]);
+                dante_rilascia(o->v.dizionario.valori[i]);
+            }
+            dante_libera(o->v.dizionario.chiavi);
+            dante_libera(o->v.dizionario.valori);
+            break;
+        case DANTE_STRUTTURA:
+            for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
+                dante_rilascia(o->v.struttura.campi[i]);
+            dante_libera(o->v.struttura.campi);
+            break;
+        case DANTE_ENUMERAZIONE:
+            for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++)
+                dante_rilascia(o->v.enumerazione.valori[i]);
+            dante_libera(o->v.enumerazione.valori);
+            break;
+        case DANTE_FORSE: case DANTE_ESITO:
+            dante_rilascia(o->v.contenitore.dentro);
+            break;
+        default: break;
+    }
+    dante_libera(o);
+}
+/* assegnazione a slot: ritiene il nuovo, rilascia il vecchio */
+DANTE_RUNTIME void dante_assegna_slot(DanteValore* slot, DanteValore valore) {
+    dante_ritieni(valore);
+    dante_rilascia(*slot);
+    *slot = valore;
+}
+DANTE_RUNTIME DanteOggetto* dante_nuovo_oggetto(int tipo) {
+    DanteOggetto* o = (DanteOggetto*)dante_alloc(sizeof(DanteOggetto));
+    o->riferimenti = 1;
+    o->tipo = tipo;
+    memset(&o->v, 0, sizeof(o->v));
+    return o;
+}
+DANTE_RUNTIME DanteValore dante_valore_heap(int tipo, DanteOggetto* o) {
+    DanteValore r; r.tipo = tipo; r.v.oggetto = o; return r;
+}
+DANTE_RUNTIME DanteValore dante_niente(void) { DanteValore r; r.tipo = DANTE_NIENTE; r.v.numero = 0; return r; }
+DANTE_RUNTIME DanteValore dante_numero(double n) { DanteValore r; r.tipo = DANTE_NUMERO; r.v.numero = n; return r; }
+DANTE_RUNTIME DanteValore dante_booleano(int b) { DanteValore r; r.tipo = DANTE_BOOLEANO; r.v.booleano = b ? 1 : 0; return r; }
+DANTE_RUNTIME DanteValore dante_testo_prendi(char* buffer) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_TESTO);
+    o->v.testo = buffer;
+    return dante_valore_heap(DANTE_TESTO, o);
+}
+DANTE_RUNTIME DanteValore dante_testo_copia(const char* s) {
+    char* buffer = (char*)dante_alloc(strlen(s) + 1);
+    strcpy(buffer, s);
+    return dante_testo_prendi(buffer);
+}
 DANTE_RUNTIME DanteValore dante_forse(DanteValore dentro) {
-    DanteValore r; r.tipo = DANTE_FORSE; r.presente = 1;
-    r.v.dentro = (DanteValore*)dante_alloc(sizeof(DanteValore)); *r.v.dentro = dentro; return r;
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
+    o->v.contenitore.dentro = dante_ritieni(dentro);
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_FORSE, o);
 }
-DANTE_RUNTIME DanteValore dante_forse_assente(void) { DanteValore r; r.tipo = DANTE_FORSE; r.presente = 0; r.v.dentro = NULL; return r; }
+DANTE_RUNTIME DanteValore dante_forse_assente(void) {
+    return dante_valore_heap(DANTE_FORSE, NULL);
+}
+/* prende possesso di x: lo avvolge in un forse se non lo è già */
+DANTE_RUNTIME DanteValore dante_como_forse(DanteValore x) {
+    if (x.tipo == DANTE_FORSE) return x;
+    if (x.tipo == DANTE_NIENTE) return dante_forse_assente();
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
+    o->v.contenitore.dentro = x;
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_FORSE, o);
+}
 DANTE_RUNTIME DanteValore dante_forse_valore(DanteValore x, int riga, int colonna) {
-    if (!x.presente) dante_errore(riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
-    return *x.v.dentro;
+    if (x.tipo == DANTE_FORSE) {
+        if (!x.v.oggetto)
+            dante_errore(riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
+        return dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+    }
+    return dante_ritieni(x);
 }
+DANTE_RUNTIME DanteValore dante_oppure(DanteValore x, DanteValore riserva) {
+    if (x.tipo == DANTE_FORSE)
+        return x.v.oggetto ? dante_ritieni(x.v.oggetto->v.contenitore.dentro)
+                           : dante_ritieni(riserva);
+    return dante_ritieni(x);
+}
+DANTE_RUNTIME DanteValore dante_esito_successo(DanteValore valore) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ESITO);
+    o->v.contenitore.dentro = dante_ritieni(valore);
+    o->v.contenitore.riuscito = 1;
+    return dante_valore_heap(DANTE_ESITO, o);
+}
+DANTE_RUNTIME DanteValore dante_esito_errore(DanteValore messaggio) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ESITO);
+    o->v.contenitore.dentro = dante_ritieni(messaggio);
+    o->v.contenitore.riuscito = 0;
+    return dante_valore_heap(DANTE_ESITO, o);
+}
+DANTE_RUNTIME DanteValore dante_esito_valore(DanteValore x, int avvolgi_forse) {
+    DanteValore dentro = dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+    return avvolgi_forse ? dante_como_forse(dentro) : dentro;
+}
+DANTE_RUNTIME DanteValore dante_esito_messaggio(DanteValore x) {
+    return dante_ritieni(x.v.oggetto->v.contenitore.dentro);
+}
+
+/* --- liste --- */
 DANTE_RUNTIME DanteValore dante_lista_vuota(void) {
-    DanteLista* l = (DanteLista*)dante_alloc(sizeof(DanteLista));
-    l->elementi = NULL; l->lunghezza = 0; l->capacita = 0;
-    DanteValore r; r.tipo = DANTE_LISTA; r.presente = 1; r.v.lista = l; return r;
+    return dante_valore_heap(DANTE_LISTA, dante_nuovo_oggetto(DANTE_LISTA));
+}
+DANTE_RUNTIME void dante_lista_aggiungi_interno(DanteOggetto* o, DanteValore elemento) {
+    if (o->v.lista.lunghezza == o->v.lista.capacita) {
+        size_t nuova = o->v.lista.capacita ? o->v.lista.capacita * 2 : 8;
+        if (nuova < o->v.lista.capacita) dante_memoria_esaurita();
+        o->v.lista.elementi = (DanteValore*)dante_rialloca_array(
+            o->v.lista.elementi, nuova, sizeof(DanteValore));
+        o->v.lista.capacita = nuova;
+    }
+    o->v.lista.elementi[o->v.lista.lunghezza++] = dante_ritieni(elemento);
 }
 DANTE_RUNTIME DanteValore dante_aggiungi(DanteValore lista, DanteValore elemento) {
-    DanteLista* l = lista.v.lista;
-    if (l->lunghezza == l->capacita) {
-        l->capacita = l->capacita ? l->capacita * 2 : 8;
-        l->elementi = (DanteValore*)realloc(l->elementi, l->capacita * sizeof(DanteValore));
-        if (!l->elementi) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
-    }
-    l->elementi[l->lunghezza++] = elemento;
-    return lista;
+    dante_lista_aggiungi_interno(lista.v.oggetto, elemento);
+    return dante_ritieni(lista);
 }
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna);
+DANTE_RUNTIME void dante_imposta_indice(DanteValore lista, DanteValore indice,
+                                         DanteValore valore, int riga, int colonna) {
+    DanteOggetto* o = lista.v.oggetto;
+    dante_controlla_indice(indice.v.numero, (double)o->v.lista.lunghezza, riga, colonna);
+    size_t i = (size_t)indice.v.numero;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.lista.elementi[i]);
+    o->v.lista.elementi[i] = valore;
+}
+
 /* formato numero identico all'interprete (stile JS: cifra più corta che
-   riletta dà lo stesso double; notazione decimale tra 1e-6 e 1e21) */
+   riletta dà lo stesso double; notazione decimale tra 1e-6 e 1e21).
+   Il buffer restituito va liberato con dante_libera. */
 DANTE_RUNTIME char* dante_formatta_numero(double n) {
     char* r = (char*)dante_alloc(64);
     if (isnan(n)) { strcpy(r, "NaN"); return r; }
@@ -120,34 +361,86 @@ DANTE_RUNTIME char* dante_formatta_numero(double n) {
     *o = '\0';
     return r;
 }
-DANTE_RUNTIME void dante_stampa_valore(DanteValore x) {
+DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
+    if (profondita > 100) { fputs("...", stdout); return; }
     switch (x.tipo) {
-        case DANTE_NUMERO: { char* s = dante_formatta_numero(x.v.numero); fputs(s, stdout); break; }
-        case DANTE_TESTO: fputs(x.v.testo, stdout); break;
+        case DANTE_NUMERO: {
+            char* s = dante_formatta_numero(x.v.numero);
+            fputs(s, stdout); dante_libera(s); break;
+        }
+        case DANTE_TESTO: fputs(x.v.oggetto->v.testo, stdout); break;
         case DANTE_BOOLEANO: fputs(x.v.booleano ? "vero" : "falso", stdout); break;
-        case DANTE_LISTA:
+        case DANTE_LISTA: {
+            DanteOggetto* o = x.v.oggetto;
             putchar('[');
-            for (size_t i = 0; i < x.v.lista->lunghezza; i++) {
+            for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
                 if (i) fputs(", ", stdout);
-                dante_stampa_valore(x.v.lista->elementi[i]);
+                dante_stampa_prof(o->v.lista.elementi[i], profondita + 1);
             }
             putchar(']');
             break;
+        }
+        case DANTE_DIZIONARIO: {
+            DanteOggetto* o = x.v.oggetto;
+            putchar('{');
+            for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
+                if (i) fputs(", ", stdout);
+                dante_stampa_prof(o->v.dizionario.chiavi[i], profondita + 1);
+                fputs(": ", stdout);
+                dante_stampa_prof(o->v.dizionario.valori[i], profondita + 1);
+            }
+            putchar('}');
+            break;
+        }
+        case DANTE_STRUTTURA: {
+            DanteOggetto* o = x.v.oggetto;
+            printf("%s { ", o->v.struttura.nome);
+            for (size_t i = 0; i < o->v.struttura.numero_campi; i++) {
+                if (i) fputs(", ", stdout);
+                printf("%s: ", o->v.struttura.nomi_campi[i]);
+                dante_stampa_prof(o->v.struttura.campi[i], profondita + 1);
+            }
+            fputs(o->v.struttura.numero_campi ? " }" : "}", stdout);
+            break;
+        }
+        case DANTE_ENUMERAZIONE: {
+            DanteOggetto* o = x.v.oggetto;
+            printf("%s.%s", o->v.enumerazione.nome_tipo, o->v.enumerazione.nome_variante);
+            if (o->v.enumerazione.numero_valori) {
+                putchar('(');
+                for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++) {
+                    if (i) fputs(", ", stdout);
+                    dante_stampa_prof(o->v.enumerazione.valori[i], profondita + 1);
+                }
+                putchar(')');
+            }
+            break;
+        }
         case DANTE_FORSE:
-            if (x.presente) dante_stampa_valore(*x.v.dentro); else fputs("niente", stdout);
+            if (x.v.oggetto) dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            else fputs("niente", stdout);
+            break;
+        case DANTE_ESITO:
+            if (x.v.oggetto->v.contenitore.riuscito)
+                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            else {
+                fputs("errore: ", stdout);
+                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+            }
             break;
         default: fputs("niente", stdout); break;
     }
 }
-DANTE_RUNTIME char* dante_copia_testo(const char* s) {
-    char* r = (char*)dante_alloc(strlen(s) + 1); strcpy(r, s); return r;
-}
+DANTE_RUNTIME void dante_stampa_valore(DanteValore x) { dante_stampa_prof(x, 0); }
 DANTE_RUNTIME DanteValore dante_concatena(DanteValore a, DanteValore b) {
-    const char* sa = a.tipo == DANTE_TESTO ? a.v.testo : dante_formatta_numero(a.v.numero);
-    const char* sb = b.tipo == DANTE_TESTO ? b.v.testo : dante_formatta_numero(b.v.numero);
+    char* fa = a.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(a.v.numero);
+    char* fb = b.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(b.v.numero);
+    const char* sa = a.tipo == DANTE_TESTO ? a.v.oggetto->v.testo : fa;
+    const char* sb = b.tipo == DANTE_TESTO ? b.v.oggetto->v.testo : fb;
     char* r = (char*)dante_alloc(strlen(sa) + strlen(sb) + 1);
     strcpy(r, sa); strcat(r, sb);
-    return dante_testo(r);
+    dante_libera(fa); dante_libera(fb);
+    return dante_testo_prendi(r);
 }
 DANTE_RUNTIME unsigned long dante_prossimo_carattere(const char** p) {
     const unsigned char* s = (const unsigned char*)*p;
@@ -163,8 +456,9 @@ DANTE_RUNTIME unsigned long dante_prossimo_carattere(const char** p) {
     return cp;
 }
 DANTE_RUNTIME double dante_lunghezza(DanteValore x) {
-    if (x.tipo == DANTE_LISTA) return (double)x.v.lista->lunghezza;
-    double n = 0; const char* p = x.v.testo;
+    if (x.tipo == DANTE_LISTA) return (double)x.v.oggetto->v.lista.lunghezza;
+    if (x.tipo == DANTE_DIZIONARIO) return (double)x.v.oggetto->v.dizionario.lunghezza;
+    double n = 0; const char* p = x.v.oggetto->v.testo;
     while (*p) { dante_prossimo_carattere(&p); n++; }
     return n;
 }
@@ -178,42 +472,213 @@ DANTE_RUNTIME int dante_confronta_testi(const char* a, const char* b) {
     if (*b) return -1;
     return 0;
 }
-DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
+DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita) {
+    if (profondita > 100) return 0;
     if (a.tipo == DANTE_FORSE || b.tipo == DANTE_FORSE) {
         if (a.tipo == DANTE_FORSE && b.tipo == DANTE_FORSE)
-            return a.presente == b.presente && (!a.presente || dante_uguali(*a.v.dentro, *b.v.dentro));
+            return (!a.v.oggetto && !b.v.oggetto) ||
+                (a.v.oggetto && b.v.oggetto &&
+                 dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
+                                   b.v.oggetto->v.contenitore.dentro, profondita + 1));
         DanteValore f = a.tipo == DANTE_FORSE ? a : b;
         DanteValore altro = a.tipo == DANTE_FORSE ? b : a;
-        if (altro.tipo == DANTE_NIENTE) return !f.presente;
-        return f.presente && dante_uguali(*f.v.dentro, altro);
+        if (altro.tipo == DANTE_NIENTE) return !f.v.oggetto;
+        return f.v.oggetto &&
+            dante_uguali_prof(f.v.oggetto->v.contenitore.dentro, altro, profondita + 1);
     }
     if (a.tipo != b.tipo) return 0;
     switch (a.tipo) {
         case DANTE_NUMERO: return a.v.numero == b.v.numero;
-        case DANTE_TESTO: return strcmp(a.v.testo, b.v.testo) == 0;
+        case DANTE_TESTO: return strcmp(a.v.oggetto->v.testo, b.v.oggetto->v.testo) == 0;
         case DANTE_BOOLEANO: return a.v.booleano == b.v.booleano;
-        case DANTE_LISTA: return a.v.lista == b.v.lista;
+        case DANTE_LISTA: case DANTE_DIZIONARIO: case DANTE_STRUTTURA:
+            return a.v.oggetto == b.v.oggetto; /* identità, come le liste */
+        case DANTE_ENUMERAZIONE: {
+            DanteOggetto* oa = a.v.oggetto;
+            DanteOggetto* ob = b.v.oggetto;
+            if (strcmp(oa->v.enumerazione.nome_tipo, ob->v.enumerazione.nome_tipo) != 0 ||
+                oa->v.enumerazione.indice != ob->v.enumerazione.indice ||
+                oa->v.enumerazione.numero_valori != ob->v.enumerazione.numero_valori)
+                return 0;
+            for (size_t i = 0; i < oa->v.enumerazione.numero_valori; i++)
+                if (!dante_uguali_prof(oa->v.enumerazione.valori[i],
+                                       ob->v.enumerazione.valori[i], profondita + 1))
+                    return 0;
+            return 1;
+        }
+        case DANTE_ESITO:
+            return a.v.oggetto->v.contenitore.riuscito ==
+                       b.v.oggetto->v.contenitore.riuscito &&
+                dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
+                                  b.v.oggetto->v.contenitore.dentro, profondita + 1);
         default: return 1;
     }
 }
-DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice, int riga, int colonna) {
-    double i = indice.v.numero;
-    double lunghezza = dante_lunghezza(x);
+DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
+    return dante_uguali_prof(a, b, 0);
+}
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna) {
     if (!(i == floor(i)) || i < 0 || i >= lunghezza) {
         char* si = dante_formatta_numero(i);
         fprintf(stderr, "Errore: Riga %d, colonna %d: indice %s fuori dalla lista (ha %d elementi, da 0 a %d)\n",
                 riga, colonna, si, (int)lunghezza, (int)lunghezza - 1);
-        exit(1);
+        dante_libera(si);
+        dante_uscita_errore();
     }
-    if (x.tipo == DANTE_LISTA) return x.v.lista->elementi[(size_t)i];
-    const char* p = x.v.testo;
+}
+DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
+                                       int riga, int colonna, int avvolgi_forse) {
+    double i = indice.v.numero;
+    dante_controlla_indice(i, dante_lunghezza(x), riga, colonna);
+    if (x.tipo == DANTE_LISTA) {
+        DanteValore elemento = dante_ritieni(x.v.oggetto->v.lista.elementi[(size_t)i]);
+        return avvolgi_forse ? dante_como_forse(elemento) : elemento;
+    }
+    const char* p = x.v.oggetto->v.testo;
     for (long n = 0; n < (long)i; n++) dante_prossimo_carattere(&p);
     const char* fine = p;
     dante_prossimo_carattere(&fine);
     char* r = (char*)dante_alloc((size_t)(fine - p) + 1);
     memcpy(r, p, (size_t)(fine - p)); r[fine - p] = '\0';
-    return dante_testo(r);
+    DanteValore carattere = dante_testo_prendi(r);
+    return avvolgi_forse ? dante_como_forse(carattere) : carattere;
 }
+
+/* --- dizionari --- */
+DANTE_RUNTIME DanteValore dante_dizionario_vuoto(void) {
+    return dante_valore_heap(DANTE_DIZIONARIO, dante_nuovo_oggetto(DANTE_DIZIONARIO));
+}
+DANTE_RUNTIME long dante_dizionario_trova(DanteOggetto* o, DanteValore chiave) {
+    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+        if (dante_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
+    return -1;
+}
+DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chiave,
+                                        DanteValore valore) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i >= 0) {
+        dante_ritieni(valore);
+        dante_rilascia(o->v.dizionario.valori[i]);
+        o->v.dizionario.valori[i] = valore;
+        return;
+    }
+    if (o->v.dizionario.lunghezza == o->v.dizionario.capacita) {
+        size_t nuova = o->v.dizionario.capacita ? o->v.dizionario.capacita * 2 : 8;
+        if (nuova < o->v.dizionario.capacita) dante_memoria_esaurita();
+        o->v.dizionario.chiavi = (DanteValore*)dante_rialloca_array(
+            o->v.dizionario.chiavi, nuova, sizeof(DanteValore));
+        o->v.dizionario.valori = (DanteValore*)dante_rialloca_array(
+            o->v.dizionario.valori, nuova, sizeof(DanteValore));
+        o->v.dizionario.capacita = nuova;
+    }
+    size_t pos = o->v.dizionario.lunghezza++;
+    o->v.dizionario.chiavi[pos] = dante_ritieni(chiave);
+    o->v.dizionario.valori[pos] = dante_ritieni(valore);
+}
+DANTE_RUNTIME DanteValore dante_chiave(DanteValore dizionario, DanteValore chiave) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) return dante_forse_assente();
+    return dante_como_forse(dante_ritieni(o->v.dizionario.valori[i]));
+}
+DANTE_RUNTIME DanteValore dante_chiave_valore(DanteValore dizionario, DanteValore chiave,
+                                              int riga, int colonna, int avvolgi_forse) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) {
+        if (chiave.tipo == DANTE_TESTO)
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, chiave.v.oggetto->v.testo);
+        else if (chiave.tipo == DANTE_BOOLEANO)
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, chiave.v.booleano ? "vero" : "falso");
+        else {
+            char* s = dante_formatta_numero(chiave.v.numero);
+            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
+                    riga, colonna, s);
+            dante_libera(s);
+        }
+        dante_uscita_errore();
+    }
+    DanteValore valore = dante_ritieni(o->v.dizionario.valori[i]);
+    return avvolgi_forse ? dante_como_forse(valore) : valore;
+}
+DANTE_RUNTIME DanteValore dante_contiene(DanteValore dizionario, DanteValore chiave) {
+    return dante_booleano(dante_dizionario_trova(dizionario.v.oggetto, chiave) >= 0);
+}
+DANTE_RUNTIME DanteValore dante_rimuovi(DanteValore dizionario, DanteValore chiave) {
+    DanteOggetto* o = dizionario.v.oggetto;
+    long i = dante_dizionario_trova(o, chiave);
+    if (i < 0) return dante_booleano(0);
+    dante_rilascia(o->v.dizionario.chiavi[i]);
+    dante_rilascia(o->v.dizionario.valori[i]);
+    for (size_t j = (size_t)i + 1; j < o->v.dizionario.lunghezza; j++) {
+        o->v.dizionario.chiavi[j - 1] = o->v.dizionario.chiavi[j];
+        o->v.dizionario.valori[j - 1] = o->v.dizionario.valori[j];
+    }
+    o->v.dizionario.lunghezza--;
+    return dante_booleano(1);
+}
+DANTE_RUNTIME DanteValore dante_chiavi(DanteValore dizionario) {
+    DanteValore lista = dante_lista_vuota();
+    DanteOggetto* o = dizionario.v.oggetto;
+    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+        dante_lista_aggiungi_interno(lista.v.oggetto, o->v.dizionario.chiavi[i]);
+    return lista;
+}
+
+/* --- strutture ed enumerazioni --- */
+DANTE_RUNTIME DanteValore dante_struttura(const char* nome, size_t numero_campi,
+                                          const char** nomi_campi) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_STRUTTURA);
+    o->v.struttura.nome = nome;
+    o->v.struttura.nomi_campi = nomi_campi;
+    o->v.struttura.numero_campi = numero_campi;
+    o->v.struttura.campi = numero_campi
+        ? (DanteValore*)dante_alloc_array(numero_campi, sizeof(DanteValore)) : NULL;
+    for (size_t i = 0; i < numero_campi; i++) o->v.struttura.campi[i] = dante_niente();
+    return dante_valore_heap(DANTE_STRUTTURA, o);
+}
+DANTE_RUNTIME void dante_imposta_campo(DanteValore struttura, size_t indice,
+                                       DanteValore valore) {
+    DanteOggetto* o = struttura.v.oggetto;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.struttura.campi[indice]);
+    o->v.struttura.campi[indice] = valore;
+}
+DANTE_RUNTIME DanteValore dante_campo(DanteValore struttura, size_t indice,
+                                      int avvolgi_forse) {
+    DanteValore campo = dante_ritieni(struttura.v.oggetto->v.struttura.campi[indice]);
+    return avvolgi_forse ? dante_como_forse(campo) : campo;
+}
+DANTE_RUNTIME DanteValore dante_enumerazione(const char* nome_tipo,
+                                             const char* nome_variante, int indice,
+                                             size_t numero_valori) {
+    DanteOggetto* o = dante_nuovo_oggetto(DANTE_ENUMERAZIONE);
+    o->v.enumerazione.nome_tipo = nome_tipo;
+    o->v.enumerazione.nome_variante = nome_variante;
+    o->v.enumerazione.indice = indice;
+    o->v.enumerazione.numero_valori = numero_valori;
+    o->v.enumerazione.valori = numero_valori
+        ? (DanteValore*)dante_alloc_array(numero_valori, sizeof(DanteValore)) : NULL;
+    for (size_t i = 0; i < numero_valori; i++) o->v.enumerazione.valori[i] = dante_niente();
+    return dante_valore_heap(DANTE_ENUMERAZIONE, o);
+}
+DANTE_RUNTIME void dante_imposta_valore_variante(DanteValore enumerazione, size_t indice,
+                                                 DanteValore valore) {
+    DanteOggetto* o = enumerazione.v.oggetto;
+    dante_ritieni(valore);
+    dante_rilascia(o->v.enumerazione.valori[indice]);
+    o->v.enumerazione.valori[indice] = valore;
+}
+DANTE_RUNTIME DanteValore dante_variante_valore(DanteValore enumerazione, size_t indice,
+                                                int avvolgi_forse) {
+    DanteValore valore = dante_ritieni(
+        enumerazione.v.oggetto->v.enumerazione.valori[indice]);
+    return avvolgi_forse ? dante_como_forse(valore) : valore;
+}
+
 DANTE_RUNTIME DanteValore dante_dividi(DanteValore a, DanteValore b, int riga, int colonna) {
     if (b.v.numero == 0) dante_errore(riga, colonna, "divisione per zero: non si può dividere per 0");
     return dante_numero(a.v.numero / b.v.numero);
@@ -224,7 +689,7 @@ DANTE_RUNTIME DanteValore dante_modulo(DanteValore a, DanteValore b, int riga, i
 }
 DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, int riga, int colonna) {
     if (x.tipo == DANTE_NUMERO) return x;
-    const char* s = x.v.testo;
+    const char* s = x.v.oggetto->v.testo;
     while (isspace((unsigned char)*s)) s++;
     const char* p = s;
     if (*p == '+' || *p == '-') p++;
@@ -233,15 +698,17 @@ DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, int riga, int col
     double n = valido ? strtod(s, &fine) : 0;
     if (valido) { while (fine && isspace((unsigned char)*fine)) fine++; }
     if (!valido || !fine || *fine || fine == s) {
-        fprintf(stderr, "Errore: Riga %d, colonna %d: \"%s\" non è un numero valido\n", riga, colonna, x.v.testo);
-        exit(1);
+        fprintf(stderr, "Errore: Riga %d, colonna %d: \"%s\" non è un numero valido\n",
+                riga, colonna, x.v.oggetto->v.testo);
+        dante_uscita_errore();
     }
     return dante_numero(n);
 }
 DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
-    if (x.tipo == DANTE_TESTO) return x;
-    if (x.tipo == DANTE_BOOLEANO) return dante_testo(dante_copia_testo(x.v.booleano ? "vero" : "falso"));
-    return dante_testo(dante_formatta_numero(x.v.numero));
+    if (x.tipo == DANTE_TESTO) return dante_ritieni(x);
+    if (x.tipo == DANTE_BOOLEANO)
+        return dante_testo_copia(x.v.booleano ? "vero" : "falso");
+    return dante_testo_prendi(dante_formatta_numero(x.v.numero));
 }
 DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, int riga, int colonna) {
     double a = min.v.numero, b = max.v.numero;
@@ -249,7 +716,8 @@ DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, int ri
         char* sa = dante_formatta_numero(a); char* sb = dante_formatta_numero(b);
         fprintf(stderr, "Errore: Riga %d, colonna %d: casuale() vuole due numeri interi con minimo <= massimo, non %s e %s\n",
                 riga, colonna, sa, sb);
-        exit(1);
+        dante_libera(sa); dante_libera(sb);
+        dante_uscita_errore();
     }
     double intervallo = b - a + 1;
     double r = intervallo <= 2147483647.0
@@ -269,14 +737,13 @@ DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
     while ((c = getchar()) != EOF && c != '\n') {
         if (lunghezza + 1 >= capacita) {
             capacita *= 2;
-            r = (char*)realloc(r, capacita);
-            if (!r) { fprintf(stderr, "Errore: memoria esaurita\n"); exit(1); }
+            r = (char*)dante_rialloca(r, capacita);
         }
         r[lunghezza++] = (char)c;
     }
     if (lunghezza && r[lunghezza - 1] == '\r') lunghezza--;
     r[lunghezza] = '\0';
-    return dante_testo(r);
+    return dante_testo_prendi(r);
 }
 DANTE_RUNTIME void dante_controlla_profondita(int riga, int colonna) {
     if (++dante_profondita > 1000)
@@ -296,10 +763,11 @@ const tempC = (t) => t.replace('%', '');
 function posizione(span) {
   return span ? [span.riga || 1, span.colonna || 1] : [1, 1];
 }
+const avvolgi = (tipo) => (tipo && tipo.startsWith('forse ') ? 1 : 0);
 function costanteC(istr) {
   const v = istr.valore;
   if (v === null) return istr.tipo && istr.tipo.startsWith('forse ') ? 'dante_forse_assente()' : 'dante_niente()';
-  if (typeof v === 'string') return `dante_testo(dante_copia_testo(${JSON.stringify(v)}))`;
+  if (typeof v === 'string') return `dante_testo_copia(${JSON.stringify(v)})`;
   if (typeof v === 'boolean') return `dante_booleano(${v ? 1 : 0})`;
   if (Array.isArray(v)) return 'dante_lista_vuota()';
   if (Number.isNaN(v)) return 'dante_numero(NAN)';
@@ -307,16 +775,17 @@ function costanteC(istr) {
   return `dante_numero(${String(v)})`;
 }
 
-function istruzioneC(istr, pad) {
+function istruzioneC(istr, pad, ctx) {
   const [riga, colonna] = posizione(istr.span);
   const ops = istr.operandi.map(tempC);
-  const decl = (expr) => `${pad}DanteValore ${tempC(istr.risultato)} DANTE_MAI_USATA = ${expr};`;
+  const risultato = istr.risultato ? tempC(istr.risultato) : null;
+  const decl = (expr) => `${pad}DanteValore ${risultato} DANTE_MAI_USATA = ${expr};`;
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
-      return decl(istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome));
+      return decl(`dante_ritieni(${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)})`);
     case 'scrivi_variabile':
-      return `${pad}${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)} = ${ops[0]};`;
+      return `${pad}dante_assegna_slot(&${istr.ambito === 'globale' ? nomeC('dg_', istr.nome) : nomeC('dv_', istr.nome)}, ${ops[0]});`;
     case 'somma': return decl(`dante_numero(${ops[0]}.v.numero + ${ops[1]}.v.numero)`);
     case 'sottrai': return decl(`dante_numero(${ops[0]}.v.numero - ${ops[1]}.v.numero)`);
     case 'moltiplica': return decl(`dante_numero(${ops[0]}.v.numero * ${ops[1]}.v.numero)`);
@@ -328,7 +797,7 @@ function istruzioneC(istr, pad) {
     case 'maggiore': case 'minore': case 'maggiore_uguale': case 'minore_uguale': {
       const segno = { maggiore: '>', minore: '<', maggiore_uguale: '>=', minore_uguale: '<=' }[istr.op];
       const confronto = istr.tipiOperandi[0] === 'testo'
-        ? `dante_confronta_testi(${ops[0]}.v.testo, ${ops[1]}.v.testo) ${segno} 0`
+        ? `dante_confronta_testi(${ops[0]}.v.oggetto->v.testo, ${ops[1]}.v.oggetto->v.testo) ${segno} 0`
         : `${ops[0]}.v.numero ${segno} ${ops[1]}.v.numero`;
       return decl(`dante_booleano(${confronto})`);
     }
@@ -346,18 +815,79 @@ function istruzioneC(istr, pad) {
     case 'converti_testo': return decl(`dante_converti_testo(${ops[0]})`);
     case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
     case 'arrotonda': return decl(`dante_arrotonda(${ops[0]})`);
-    case 'oppure': return decl(`(${ops[0]}.presente ? *${ops[0]}.v.dentro : ${ops[1]})`);
+    case 'oppure': return decl(`dante_oppure(${ops[0]}, ${ops[1]})`);
     case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda)})`);
     case 'lista': {
       const righe = [decl('dante_lista_vuota()')];
-      for (const op of ops) righe.push(`${pad}dante_aggiungi(${tempC(istr.risultato)}, ${op});`);
+      for (const op of ops) righe.push(`${pad}dante_lista_aggiungi_interno(${risultato}.v.oggetto, ${op});`);
       return righe.join('\n');
     }
-    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_indice':
+      return `${pad}dante_imposta_indice(${ops[0]}, ${ops[1]}, ${ops[2]}, ${riga}, ${colonna});`;
     case 'crea_forse': return decl(`dante_forse(${ops[0]})`);
-    case 'forse_presente': return decl(`dante_booleano(${ops[0]}.presente)`);
+    case 'forse_presente':
+      return decl(`dante_booleano(${ops[0]}.tipo != DANTE_FORSE || ${ops[0]}.v.oggetto != NULL)`);
     case 'forse_valore': return decl(`dante_forse_valore(${ops[0]}, ${riga}, ${colonna})`);
-    case 'copia': return decl(ops[0]);
+    case 'copia': return decl(`dante_ritieni(${ops[0]})`);
+    case 'dizionario': {
+      const righe = [decl('dante_dizionario_vuoto()')];
+      for (let i = 0; i < ops.length; i += 2)
+        righe.push(`${pad}dante_imposta_chiave(${risultato}, ${ops[i]}, ${ops[i + 1]});`);
+      return righe.join('\n');
+    }
+    case 'chiave': return decl(`dante_chiave(${ops[0]}, ${ops[1]})`);
+    case 'chiave_valore':
+      return decl(`dante_chiave_valore(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_chiave':
+      return `${pad}dante_imposta_chiave(${ops[0]}, ${ops[1]}, ${ops[2]});`;
+    case 'chiavi': return decl(`dante_chiavi(${ops[0]})`);
+    case 'contiene': return decl(`dante_contiene(${ops[0]}, ${ops[1]})`);
+    case 'rimuovi': return decl(`dante_rimuovi(${ops[0]}, ${ops[1]})`);
+    case 'struttura': {
+      const righe = [];
+      let nomi = 'NULL';
+      if (istr.campi.length) {
+        nomi = `dante_nomi_${risultato}`;
+        righe.push(`${pad}static const char* ${nomi}[] = { ${istr.campi.map((c) => JSON.stringify(c)).join(', ')} };`);
+      }
+      righe.push(decl(`dante_struttura(${JSON.stringify(istr.nomeTipo)}, ${istr.campi.length}, ${nomi})`));
+      ops.forEach((op, i) => righe.push(`${pad}dante_imposta_campo(${risultato}, ${i}, ${op});`));
+      return righe.join('\n');
+    }
+    case 'campo': return decl(`dante_campo(${ops[0]}, ${istr.indiceCampo}, ${avvolgi(istr.tipo)})`);
+    case 'imposta_campo':
+      return `${pad}dante_imposta_campo(${ops[0]}, ${istr.indiceCampo}, ${ops[1]});`;
+    case 'enumerazione': {
+      const righe = [decl(
+        `dante_enumerazione(${JSON.stringify(istr.nomeTipo)}, ${JSON.stringify(istr.variante)}, ${istr.indiceVariante}, ${ops.length})`)];
+      ops.forEach((op, i) =>
+        righe.push(`${pad}dante_imposta_valore_variante(${risultato}, ${i}, ${op});`));
+      return righe.join('\n');
+    }
+    case 'variante_uguale':
+      return decl(`dante_booleano(${ops[0]}.v.oggetto->v.enumerazione.indice == ${istr.indiceVariante})`);
+    case 'variante_valore':
+      return decl(`dante_variante_valore(${ops[0]}, ${istr.indiceValore}, ${avvolgi(istr.tipo)})`);
+    case 'esito_successo': return decl(`dante_esito_successo(${ops[0]})`);
+    case 'esito_errore': return decl(`dante_esito_errore(${ops[0]})`);
+    case 'esito_riuscito':
+      return decl(`dante_booleano(${ops[0]}.v.oggetto->v.contenitore.riuscito)`);
+    case 'esito_valore': return decl(`dante_esito_valore(${ops[0]}, ${avvolgi(istr.tipo)})`);
+    case 'esito_messaggio': return decl(`dante_esito_messaggio(${ops[0]})`);
+    case 'prova': {
+      // se l'esito è un errore lo restituisce subito (propagazione),
+      // liberando gli slot locali; altrimenti ne estrae il valore
+      const righe = [`${pad}DanteValore ${risultato} DANTE_MAI_USATA;`];
+      righe.push(`${pad}if (!${ops[0]}.v.oggetto->v.contenitore.riuscito) {`);
+      for (const locale of ctx.locali)
+        righe.push(`${pad}    dante_rilascia(${nomeC('dv_', locale.nome)});`);
+      righe.push(`${pad}    return ${ops[0]};`);
+      righe.push(`${pad}}`);
+      righe.push(`${pad}${risultato} = dante_esito_valore(${ops[0]}, ${avvolgi(istr.tipo)});`);
+      righe.push(`${pad}dante_rilascia(${ops[0]});`);
+      return righe.join('\n');
+    }
     case 'stampa': {
       const righe = [];
       ops.forEach((op, i) => {
@@ -371,7 +901,7 @@ function istruzioneC(istr, pad) {
   }
 }
 
-function funzioneC(fn) {
+function funzioneC(fn, globali) {
   const pad = '    ';
   const nomeFn = fn.principale ? 'dante_principale' : nomeC('df_', fn.nome);
   const params = fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void';
@@ -383,19 +913,45 @@ function funzioneC(fn) {
   }
   const righe = [`DANTE_RUNTIME DanteValore ${nomeFn}(${params}) {`];
   for (const locale of fn.locali) {
-    const init = locale.parametro ? nomeC('dp_', locale.nome) : 'dante_niente()';
+    const init = locale.parametro
+      ? `dante_ritieni(${nomeC('dp_', locale.nome)})` : 'dante_niente()';
     righe.push(`${pad}DanteValore ${nomeC('dv_', locale.nome)} DANTE_MAI_USATA = ${init};`);
   }
+  const liberaLocali = () => fn.locali.map((l) => `${pad}dante_rilascia(${nomeC('dv_', l.nome)});`);
   for (const blocco of fn.blocchi) {
     if (destinazioni.has(blocco.nome)) righe.push(`${blocco.nome.replace(/\./g, '_')}:;`);
-    for (const istr of blocco.istruzioni) righe.push(istruzioneC(istr, pad));
+    // ultimo uso di ogni temporaneo nel blocco: dopo, si rilascia il
+    // riferimento posseduto dal temporaneo (docs/MEMORIA.md)
+    const ultimoUso = new Map();
+    blocco.istruzioni.forEach((istr, i) => {
+      for (const op of istr.operandi) ultimoUso.set(op, i);
+    });
+    blocco.istruzioni.forEach((istr, i) => {
+      righe.push(istruzioneC(istr, pad, { locali: fn.locali }));
+      for (const op of istr.operandi) {
+        if (ultimoUso.get(op) === i && istr.op !== 'prova')
+          righe.push(`${pad}dante_rilascia(${tempC(op)});`);
+      }
+      if (istr.risultato && !ultimoUso.has(istr.risultato) &&
+          !(blocco.terminatore.valore === istr.risultato) &&
+          !(blocco.terminatore.condizione === istr.risultato))
+        righe.push(`${pad}dante_rilascia(${tempC(istr.risultato)});`);
+    });
     const t = blocco.terminatore;
     if (t.tipo === 'salto') righe.push(`${pad}goto ${t.destinazione.replace(/\./g, '_')};`);
-    else if (t.tipo === 'salto_se')
-      righe.push(`${pad}if (${tempC(t.condizione)}.v.booleano) goto ${t.vero.replace(/\./g, '_')}; else goto ${t.falso.replace(/\./g, '_')};`);
-    else if (t.tipo === 'restituisci')
+    else if (t.tipo === 'salto_se') {
+      righe.push(`${pad}{ int dante_condizione = ${tempC(t.condizione)}.v.booleano;`);
+      righe.push(`${pad}  dante_rilascia(${tempC(t.condizione)});`);
+      righe.push(`${pad}  if (dante_condizione) goto ${t.vero.replace(/\./g, '_')}; else goto ${t.falso.replace(/\./g, '_')}; }`);
+    } else if (t.tipo === 'restituisci') {
+      righe.push(...liberaLocali());
       righe.push(`${pad}return ${t.valore ? tempC(t.valore) : 'dante_niente()'};`);
-    else righe.push(`${pad}return dante_niente();`);
+    } else { /* fine: programma principale, libera locali e globali */
+      righe.push(...liberaLocali());
+      for (const g of [...globali].reverse())
+        righe.push(`${pad}dante_rilascia(${nomeC('dg_', g.nome)});`);
+      righe.push(`${pad}return dante_niente();`);
+    }
   }
   righe.push('}');
   return righe.join('\n');
@@ -410,8 +966,9 @@ function generaCDaIR(programma) {
   const globali = programma.globali
     .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
     .join('\n');
-  const funzioni = programma.funzioni.map(funzioneC).join('\n\n');
-  return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md).
+  const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali)).join('\n\n');
+  return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
+   memoria a conteggio dei riferimenti in docs/MEMORIA.md).
    Non modificare a mano: rigenera dal sorgente .dante. */
 ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
@@ -419,13 +976,15 @@ ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni
 int main(void) {
     srand((unsigned)time(NULL));
     dante_principale();
+    if (getenv("DANTE_STATISTICHE_MEMORIA"))
+        fprintf(stderr, "allocazioni vive: %ld\\n", dante_allocazioni_vive);
     return 0;
 }
 `;
 }
 
-function generaC(sorgente, nomeFile) {
-  return generaCDaIR(generaIR(sorgente, nomeFile));
+function generaC(sorgente, nomeFile, opzioni = {}) {
+  return generaCDaIR(generaIR(sorgente, nomeFile, opzioni));
 }
 
 module.exports = { generaC, generaCDaIR };

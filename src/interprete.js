@@ -14,13 +14,30 @@ class Fermati {}
 function nomeTipo(v) {
   if (v === null) return 'niente';
   if (Array.isArray(v)) return 'lista';
+  if (v instanceof Map) return 'dizionario';
+  if (v && v.__dante) return v.__dante;
   return { number: 'numero', string: 'testo', boolean: 'booleano' }[typeof v] || typeof v;
 }
-function inTesto(v) {
+// profondità massima di stampa: i valori ciclici (struttura che contiene
+// se stessa via lista) si stampano con ... invece di girare per sempre
+const PROFONDITA_STAMPA = 100;
+function inTesto(v, profondita = 0) {
   if (v === null) return 'niente';
   if (v === true) return 'vero';
   if (v === false) return 'falso';
-  if (Array.isArray(v)) return '[' + v.map(inTesto).join(', ') + ']';
+  if (profondita > PROFONDITA_STAMPA) return '...';
+  if (Array.isArray(v)) return '[' + v.map((e) => inTesto(e, profondita + 1)).join(', ') + ']';
+  if (v instanceof Map)
+    return '{' + [...v.entries()].map(([k, val]) =>
+      inTesto(k, profondita + 1) + ': ' + inTesto(val, profondita + 1)).join(', ') + '}';
+  if (v && v.__dante === 'struttura')
+    return v.tipo + ' { ' + Object.entries(v.campi).map(([k, val]) =>
+      k + ': ' + inTesto(val, profondita + 1)).join(', ') + (Object.keys(v.campi).length ? ' }' : '}');
+  if (v && v.__dante === 'enumerazione')
+    return v.tipo + '.' + v.variante + (v.valori.length
+      ? '(' + v.valori.map((e) => inTesto(e, profondita + 1)).join(', ') + ')' : '');
+  if (v && v.__dante === 'esito')
+    return v.riuscito ? inTesto(v.valore, profondita + 1) : 'errore: ' + v.valore;
   return String(v); // formato numero: stessa regola del backend C (stile JS)
 }
 function caratteri(testo) { return [...testo]; } // punti di codice Unicode
@@ -32,22 +49,47 @@ function confrontaTesti(a, b) {
   }
   return ca.length - cb.length;
 }
-function uguali(sx, dx) {
-  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx; // liste: identità
+function uguali(sx, dx, profondita = 0) {
+  // liste, dizionari e strutture: identità (stesso oggetto), come le liste
+  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx;
+  if (sx instanceof Map || dx instanceof Map) return sx === dx;
+  if (sx && sx.__dante === 'struttura' || dx && dx.__dante === 'struttura') return sx === dx;
+  if (profondita > PROFONDITA_STAMPA) return false;
+  if (sx && sx.__dante === 'enumerazione' && dx && dx.__dante === 'enumerazione')
+    return sx.tipo === dx.tipo && sx.variante === dx.variante &&
+      sx.valori.length === dx.valori.length &&
+      sx.valori.every((v, i) => uguali(v, dx.valori[i], profondita + 1));
+  if (sx && sx.__dante === 'esito' && dx && dx.__dante === 'esito')
+    return sx.riuscito === dx.riuscito && uguali(sx.valore, dx.valore, profondita + 1);
   return sx === dx;
 }
-function valorePredefinito(tipo) {
+function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
   if (tipo === 'numero') return 0;
   if (tipo === 'testo') return '';
   if (tipo === 'booleano') return false;
   if (tipo.startsWith('lista[')) return [];
+  if (tipo.startsWith('dizionario[')) return new Map();
+  if (tipo.startsWith('esito[')) return { __dante: 'esito', riuscito: false, valore: 'nessun valore' };
+  if (definizioni && definizioni.strutture.has(tipo)) {
+    const campi = {};
+    for (const campo of definizioni.strutture.get(tipo).campi)
+      campi[campo.nome] = valorePredefinito(campo.tipo, definizioni);
+    return { __dante: 'struttura', tipo, campi };
+  }
+  if (definizioni && definizioni.enumerazioni.has(tipo)) {
+    const prima = definizioni.enumerazioni.get(tipo).varianti[0];
+    return {
+      __dante: 'enumerazione', tipo, variante: prima.nome,
+      valori: prima.tipi.map((t) => valorePredefinito(t, definizioni)),
+    };
+  }
   return null;
 }
 // slot dichiarati in un corpo (assegnazioni e variabili per), con tipo noto
 function raccogliSlot(istruzioni, slot = new Map()) {
   for (const istr of istruzioni) {
-    if (istr.tipo === 'assegna' && istr.operatore === '=' && !slot.has(istr.nome))
+    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !slot.has(istr.nome))
       slot.set(istr.nome, istr.tipoVariabile || 'sconosciuto');
     else if (istr.tipo === 'assegna' && slot.get(istr.nome) === 'lista[sconosciuto]' && istr.tipoVariabile)
       slot.set(istr.nome, istr.tipoVariabile);
@@ -58,6 +100,18 @@ function raccogliSlot(istruzioni, slot = new Map()) {
     if (istr.tipo === 'se') {
       istr.rami.forEach((r) => raccogliSlot(r.corpo, slot));
       if (istr.altrimenti) raccogliSlot(istr.altrimenti, slot);
+    }
+    if (istr.tipo === 'scegli') {
+      for (const caso of istr.casi) {
+        const modello = caso.modello;
+        if (modello.nome && modello.nome !== '_' && !slot.has(modello.nome))
+          slot.set(modello.nome, modello.tipoCattura || 'sconosciuto');
+        if (modello.nomi) modello.nomi.forEach((nome, i) => {
+          if (nome !== '_' && !slot.has(nome))
+            slot.set(nome, (modello.tipiValori || [])[i] || 'sconosciuto');
+        });
+        raccogliSlot(caso.corpo, slot);
+      }
     }
     if (['mentre', 'ripeti'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
   }
@@ -93,11 +147,17 @@ class Interprete {
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.funzioni = new Map();
+    this.definizioni = opzioni.definizioni || null;
     this.installaIncorporate();
   }
   installaIncorporate() {
     const inc = {
-      lunghezza: (x) => (Array.isArray(x) ? x.length : caratteri(x).length),
+      lunghezza: (x) => (Array.isArray(x) || x instanceof Map ? (x.length ?? x.size) : caratteri(x).length),
+      successo: (x) => ({ __dante: 'esito', riuscito: true, valore: x }),
+      errore: (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio }),
+      chiavi: (d) => [...d.keys()],
+      contiene: (d, chiave) => d.has(chiave),
+      rimuovi: (d, chiave) => d.delete(chiave),
       aggiungi: (lista, elemento) => { lista.push(elemento); return lista; },
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
@@ -124,10 +184,11 @@ class Interprete {
       throw new ErroreDante('il programma gira da troppo tempo: forse un ciclo non finisce mai?', nodo && nodo.span);
   }
   eseguiIstruzioni(istruzioni) {
+    if (istruzioni.definizioni) this.definizioni = istruzioni.definizioni;
     for (const istr of istruzioni) if (istr.tipo === 'funzione') this.funzioni.set(istr.nome, istr);
     // globali pre-dichiarate con valore predefinito del loro tipo
     for (const [nome, tipo] of raccogliSlot(istruzioni.filter((i) => i.tipo !== 'funzione')))
-      if (!this.globale.valori.has(nome)) this.globale.definisci(nome, valorePredefinito(tipo));
+      if (!this.globale.valori.has(nome)) this.globale.definisci(nome, valorePredefinito(tipo, this.definizioni));
     this.eseguiBlocco(istruzioni, this.globale);
   }
   eseguiBlocco(istruzioni, ambiente) {
@@ -140,12 +201,14 @@ class Interprete {
         this.scrivi(istr.argomenti.map((a) => inTesto(this.valuta(a, ambiente))).join(' '));
         break;
       case 'assegna': {
+        if (istr.destinazione) { this.assegnaDestinazione(istr, ambiente); break; }
         let valore = this.valuta(istr.valore, ambiente);
         if (istr.operatore !== '=')
           valore = this.operatoreBinario(istr.operatore[0], ambiente.leggi(istr.nome, istr), valore, istr);
         ambiente.assegna(istr.nome, valore);
         break;
       }
+      case 'scegli': this.eseguiScegli(istr, ambiente); break;
       case 'se': {
         for (const ramo of istr.rami)
           if (this.valuta(ramo.condizione, ambiente) === true) { this.eseguiBlocco(ramo.corpo, ambiente); return; }
@@ -170,7 +233,9 @@ class Interprete {
       }
       case 'per': {
         const lista = this.valuta(istr.lista, ambiente); // valutata una volta sola
-        const elementi = typeof lista === 'string' ? caratteri(lista) : null;
+        // dizionario: chiavi in ordine di inserimento, fotografia all'inizio
+        const elementi = typeof lista === 'string' ? caratteri(lista)
+          : lista instanceof Map ? [...lista.keys()] : null;
         // lista: iterazione "viva", gli aggiungi durante il ciclo si vedono
         for (let i = 0; i < (elementi ? elementi.length : lista.length); i++) {
           this.passo(istr);
@@ -180,7 +245,8 @@ class Interprete {
         }
         break;
       }
-      case 'funzione': break; // già registrata: definizione a primo livello
+      case 'funzione': case 'struttura': case 'enumerazione': case 'importa':
+        break; // definizioni a primo livello, già registrate
       case 'restituisci':
         throw new Restituisci(istr.valore ? this.valuta(istr.valore, ambiente) : null);
       case 'salta': throw new Salta();
@@ -188,15 +254,96 @@ class Interprete {
       case 'espressione': this.valuta(istr.expr, ambiente); break;
     }
   }
+  // p.eta = 21, lista[0] = 9, diz["a"] = 1 (anche += ecc.): oggetto e
+  // indice/chiave si valutano una volta sola, prima del valore
+  eseguiScegli(istr, ambiente) {
+    const valore = this.valuta(istr.valore, ambiente);
+    for (const caso of istr.casi) {
+      const modello = caso.modello;
+      let corrisponde = false;
+      const catture = [];
+      if (modello.tipo === 'altrimenti') corrisponde = true;
+      else if (modello.tipo === 'cattura') {
+        corrisponde = true;
+        if (modello.nome !== '_') catture.push([modello.nome, valore]);
+      } else if (modello.tipo === 'letterale') {
+        corrisponde = uguali(valore, modello.valore);
+      } else if (modello.tipo === 'variante') {
+        corrisponde = valore && valore.__dante === 'enumerazione' &&
+          valore.tipo === modello.nomeTipo && valore.variante === modello.variante;
+        if (corrisponde) modello.nomi.forEach((nome, i) => {
+          if (nome !== '_') catture.push([nome, valore.valori[i]]);
+        });
+      } else if (modello.tipo === 'successo' || modello.tipo === 'errore') {
+        corrisponde = valore && valore.__dante === 'esito' &&
+          valore.riuscito === (modello.tipo === 'successo');
+        if (corrisponde && modello.nome !== '_') catture.push([modello.nome, valore.valore]);
+      }
+      if (corrisponde) {
+        for (const [nome, v] of catture) ambiente.assegna(nome, v);
+        this.eseguiBlocco(caso.corpo, ambiente);
+        return;
+      }
+    }
+  }
+  assegnaDestinazione(istr, ambiente) {
+    const dest = istr.destinazione;
+    let leggi, scrivi;
+    if (dest.tipo === 'campo') {
+      const oggetto = this.valuta(dest.oggetto, ambiente);
+      leggi = () => oggetto.campi[dest.campo];
+      scrivi = (v) => { oggetto.campi[dest.campo] = v; };
+    } else {
+      const oggetto = this.valuta(dest.lista, ambiente);
+      const indice = this.valuta(dest.indice, ambiente);
+      if (oggetto instanceof Map) {
+        leggi = () => {
+          if (!oggetto.has(indice))
+            throw new ErroreDante(`la chiave ${inTesto(indice)} non è nel dizionario`, dest.span);
+          return oggetto.get(indice);
+        };
+        scrivi = (v) => oggetto.set(indice, v);
+      } else {
+        const controlla = () => {
+          if (!Number.isInteger(indice) || indice < 0 || indice >= oggetto.length)
+            throw new ErroreDante(`indice ${inTesto(indice)} fuori dalla lista (ha ${oggetto.length} elementi, da 0 a ${oggetto.length - 1})`, dest.span);
+        };
+        leggi = () => { controlla(); return oggetto[indice]; };
+        scrivi = (v) => { controlla(); oggetto[indice] = v; };
+      }
+    }
+    const attuale = istr.operatore !== '=' ? leggi() : null;
+    let valore = this.valuta(istr.valore, ambiente);
+    if (istr.operatore !== '=')
+      valore = this.operatoreBinario(istr.operatore[0], attuale, valore, istr);
+    scrivi(valore);
+  }
   valuta(expr, ambiente) {
     switch (expr.tipo) {
       case 'letterale': return expr.valore;
       case 'nome': return ambiente.leggi(expr.nome, expr);
       case 'lista': return expr.elementi.map((e) => this.valuta(e, ambiente));
+      case 'dizionario': {
+        const d = new Map();
+        for (const coppia of expr.coppie)
+          d.set(this.valuta(coppia.chiave, ambiente), this.valuta(coppia.valore, ambiente));
+        return d;
+      }
+      case 'campo': {
+        if (expr.varianteInfo)
+          return { __dante: 'enumerazione', tipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante, valori: [] };
+        return this.valuta(expr.oggetto, ambiente).campi[expr.campo];
+      }
+      case 'prova': {
+        const esito = this.valuta(expr.expr, ambiente);
+        if (!esito.riuscito) throw new Restituisci(esito); // propaga l'errore
+        return esito.valore;
+      }
       case 'chiedi': return this.chiedi(expr.domanda);
       case 'indice': {
         const lista = this.valuta(expr.lista, ambiente);
         const indice = this.valuta(expr.indice, ambiente);
+        if (lista instanceof Map) return lista.has(indice) ? lista.get(indice) : null;
         const elementi = typeof lista === 'string' ? caratteri(lista) : lista;
         if (!Number.isInteger(indice) || indice < 0 || indice >= elementi.length)
           throw new ErroreDante(`indice ${inTesto(indice)} fuori dalla lista (ha ${elementi.length} elementi, da 0 a ${elementi.length - 1})`, expr.span);
@@ -213,26 +360,51 @@ class Interprete {
           return this.valuta(expr.sx, ambiente) === true || this.valuta(expr.dx, ambiente) === true;
         return this.operatoreBinario(expr.op, this.valuta(expr.sx, ambiente), this.valuta(expr.dx, ambiente), expr);
       }
-      case 'chiamata': {
-        const argomenti = expr.argomenti.map((a) => this.valuta(a, ambiente));
-        if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
-        const fn = this.funzioni.get(expr.nome);
-        if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
-        if (++this.profondita > LIMITE_PROFONDITA) {
-          this.profondita--;
-          throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
-        }
-        const locale = new Ambiente(this.globale, true);
-        fn.parametri.forEach((p, i) => locale.definisci(p.nome, argomenti[i]));
-        for (const [nome, tipo] of raccogliSlot(fn.corpo))
-          if (!locale.valori.has(nome)) locale.definisci(nome, valorePredefinito(tipo));
-        try { this.eseguiBlocco(fn.corpo, locale); }
-        catch (e) { if (e instanceof Restituisci) return e.valore; throw e; }
-        finally { this.profondita--; }
-        return null;
-      }
+      case 'chiamata': return this.valutaChiamata(expr, ambiente);
     }
     throw new ErroreDante('espressione non riconosciuta', expr.span);
+  }
+  valutaChiamata(expr, ambiente) {
+    if (expr.costruzione) {
+      const campi = {};
+      // i campi si valutano nell'ordine scritto, si conservano in
+      // ordine di definizione (stampa stabile)
+      const valori = new Map(expr.argomentiNominati.map((a) =>
+        [a.nome, this.valuta(a.valore, ambiente)]));
+      for (const campo of expr.costruzione.campi) campi[campo.nome] = valori.get(campo.nome);
+      return { __dante: 'struttura', tipo: expr.costruzione.nomeTipo, campi };
+    }
+    if (expr.varianteInfo) {
+      return {
+        __dante: 'enumerazione', tipo: expr.varianteInfo.nomeTipo,
+        variante: expr.varianteInfo.variante,
+        valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
+      };
+    }
+    const argomenti = [];
+    for (const a of expr.argomenti) argomenti.push(this.valuta(a, ambiente));
+    if (this.incorporate[expr.nome]) return this.incorporate[expr.nome](...argomenti, expr);
+    const fn = this.funzioni.get(expr.nome);
+    if (!fn) throw new ErroreDante(`la funzione "${expr.nome}" non esiste: l'hai definita?`, expr.span);
+    if (++this.profondita > LIMITE_PROFONDITA) {
+      this.profondita--;
+      throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
+    }
+    const locale = new Ambiente(this.globale, true);
+    fn.parametri.forEach((p, i) => locale.definisci(p.nome, argomenti[i]));
+    for (const [nome, tipo] of raccogliSlot(fn.corpo))
+      if (!locale.valori.has(nome)) locale.definisci(nome, valorePredefinito(tipo, this.definizioni));
+    try {
+      for (const istr of fn.corpo) this.eseguiIstruzione(istr, locale);
+    } catch (e) {
+      if (e instanceof Restituisci) return e.valore;
+      // rete di sicurezza: se lo stack JS finisce prima del limite Dante
+      // (frame più grandi dopo l'ottimizzazione JIT), stesso errore italiano
+      if (e instanceof RangeError && this.profondita > 100)
+        throw new ErroreDante(`troppe chiamate annidate (oltre ${LIMITE_PROFONDITA}): forse una funzione chiama se stessa senza fermarsi?`, expr.span);
+      throw e;
+    } finally { this.profondita--; }
+    return null;
   }
   operatoreBinario(op, sx, dx, nodo) {
     const span = nodo && nodo.span;
@@ -254,7 +426,7 @@ class Interprete {
 
 function eseguiDante(sorgente, opzioni = {}) {
   const righe = [];
-  const istruzioni = controllaTipi(sorgente, opzioni.nomeFile);
+  const istruzioni = controllaTipi(sorgente, opzioni.nomeFile, opzioni);
   const interprete = new Interprete({
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),

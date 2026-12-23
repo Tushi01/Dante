@@ -42,7 +42,7 @@ code{color:#e0a458}
 </section>
 <section><h2>Console</h2><div id="console"></div></section>
 </main>
-<footer>Blocchi con graffe come Rust e Go: <code>se voto &gt; 18 { scrivi "promosso" }</code> · <code>ripeti 3 volte { ... }</code> · <code>per cosa in spesa { ... }</code> · <code>funzione doppio(n) { ... }</code> — commenti con <code>#</code>.</footer>
+<footer>Blocchi con graffe come Rust e Go: <code>se voto &gt; 18 { scrivi "promosso" }</code> · <code>ripeti 3 volte { ... }</code> · <code>per cosa in spesa { ... }</code> · <code>funzione doppio(n) { ... }</code> · <code>struttura Persona { ... }</code> · <code>scegli x { caso ... }</code> · <code>prova dividi(10, 2)</code> — commenti con <code>#</code>.</footer>
 <script>
 __INTERPRETE__
 </script>
@@ -57,7 +57,7 @@ for (const nome of Object.keys(ESEMPI)) {
   o.textContent = nome.replaceAll('-', ' '); selettore.appendChild(o);
 }
 function evidenzia(testo) {
-  const kw = /\\b(se|altrimenti|mentre|ripeti|volte|per|in|funzione|restituisci|scrivi|chiedi|vero|falso|niente|forse|e|o|non|salta|fermati)\\b/g;
+  const kw = /\\b(se|altrimenti|mentre|ripeti|volte|per|in|funzione|restituisci|scrivi|chiedi|vero|falso|niente|forse|e|o|non|salta|fermati|importa|pubblica|struttura|enumerazione|scegli|caso|prova)\\b/g;
   return testo.replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/(#[^\\n]*)/g, '\\u0001$1\\u0002')
     .replace(/("[^"]*")/g, '<span class="str">$1</span>')

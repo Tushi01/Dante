@@ -100,6 +100,7 @@ prova('compilatore: C generato deterministico', () => {
 const risposteEsempi = {
   'ciao-mondo.dante': ['Tushi'], 'voto.dante': ['24'], 'tabellina.dante': ['7'],
   'spesa.dante': [], 'fibonacci.dante': [], 'forse.dante': [],
+  'persona.dante': [], 'semaforo.dante': [], 'dizionario.dante': [], 'esito.dante': [],
 };
 for (const [file, risposte] of Object.entries(risposteEsempi)) {
   prova('esempio ' + file, () => {
@@ -157,7 +158,7 @@ const negativi = [
   ['testo + booleano', 'scrivi "x" + vero', /non posso sommare/],
   ['aggiungi tipo sbagliato', 'x = [1]\naggiungi(x, "a")', /non puoi aggiungerci/],
   ['oppure su non-forse', 'scrivi oppure(5, 3)', /vuole un valore "forse/],
-  ['lunghezza di numero', 'scrivi lunghezza(5)', /vuole una lista o un testo/],
+  ['lunghezza di numero', 'scrivi lunghezza(5)', /vuole una lista, un testo o un dizionario/],
   ['numero di booleano', 'scrivi numero(vero)', /converte un testo/],
   ['parametro senza tipo è numero', 'funzione f(n) { restituisci n }\nscrivi f("a")', /serve numero, hai dato testo/],
   ['funzione senza restituzione garantita', 'funzione f(n: numero) -> numero {\n    se n > 0 { restituisci n }\n}\nscrivi f(1)', /potrebbe finire senza restituire/],
@@ -165,7 +166,7 @@ const negativi = [
   ['chiamata di variabile', 'x = 5\nscrivi x()', /non una funzione/],
   ['funzione usata come valore', 'funzione f() { }\nscrivi f', /chiamala con le parentesi/],
   ['indice con testo', 'x = [1]\nscrivi x["a"]', /indice.*deve essere un numero/],
-  ['per su numero', 'per i in 5 { scrivi i }', /vuole una lista o un testo/],
+  ['per su numero', 'per i in 5 { scrivi i }', /vuole una lista, un testo o un dizionario/],
   ['composto su variabile inesistente', 'x += 1', /non esiste ancora/],
   ['tipo sconosciuto', 'x: pippo = 5', /tipo sconosciuto/],
   ['tipo forse niente invalido', 'x: forse niente = niente', /tipo non valido/],
@@ -255,11 +256,169 @@ prova('CLI: --ir, --controlla, errori ed exit code', () => {
   }
 });
 
+// ---------- 0.6: strutture, enumerazioni, scegli, dizionari, esito ----------
+prova('struttura: creazione, campo, alias condiviso', () => assert.deepStrictEqual(
+  esegui('struttura Persona { nome: testo\n eta: numero }\np = Persona(nome: "Tushi", eta: 20)\nq = p\nq.eta += 1\nscrivi p, p.eta'),
+  ['Persona { nome: Tushi, eta: 21 } 21']));
+prova('enumerazione con valori + scegli catture', () => assert.deepStrictEqual(
+  esegui('enumerazione Forma { Cerchio(numero)\n Quadrato(numero) }\nf = Forma.Quadrato(4)\nscegli f {\n caso Forma.Cerchio(r) { scrivi "cerchio", r }\n caso Forma.Quadrato(lato) { scrivi "quadrato", lato * lato }\n}'),
+  ['quadrato 16']));
+prova('scegli esaustivo booleano e altrimenti', () => assert.deepStrictEqual(
+  esegui('scegli falso { caso vero { scrivi "sì" } caso falso { scrivi "no" } }\nscegli 9 { caso 1 { scrivi "uno" } altrimenti { scrivi "altro" } }'),
+  ['no', 'altro']));
+prova('dizionario: lettura forse, chiavi, rimuovi', () => assert.deepStrictEqual(
+  esegui('d = {"pane": 2}\nd["latte"] = 1\nscrivi oppure(d["pane"], 0), d["vino"], chiavi(d), rimuovi(d, "pane"), d'),
+  ['2 niente [pane, latte] vero {latte: 1}']));
+prova('esito e prova: propagazione', () => assert.deepStrictEqual(
+  esegui('funzione dividi(a: numero, b: numero) -> esito[numero] {\n se b == 0 { restituisci errore("zero") }\n restituisci successo(a / b)\n}\nfunzione calcola(b: numero) -> esito[numero] {\n x = prova dividi(10, b)\n restituisci successo(x + 1)\n}\nscrivi calcola(2), calcola(0)'),
+  ['6 errore: zero']));
+prova('assegnazione a elemento lista/dizionario', () => assert.deepStrictEqual(
+  esegui('l = [1, 2]\nl[0] = 9\nd = {"a": 1}\nd["a"] += 4\nscrivi l, d'), ['[9, 2] {a: 5}']));
+prova('IR: nuove operazioni esplicite e verificata', () => {
+  const ir = generaIR('struttura Persona { eta: numero }\np = Persona(eta: 20)\nd = {"a": p.eta}\nscrivi oppure(d["a"], 0)');
+  assert.strictEqual(verificaIR(ir), true);
+  const testo = stampaIR(ir);
+  assert.ok(testo.includes('struttura Persona { eta: numero }'));
+  assert.ok(testo.includes('= struttura Persona') && testo.includes('= dizionario'));
+  assert.ok(testo.includes('= chiave'));
+});
+const negativi06 = [
+  ['struttura campo mancante', 'struttura Persona { nome: testo\n eta: numero }\np = Persona(nome: "x")', /mancano i campi: eta/],
+  ['struttura campo sconosciuto', 'struttura Persona { nome: testo }\np = Persona(nome: "x", peso: 1)', /non ha un campo "peso"/],
+  ['struttura campo tipo sbagliato', 'struttura Persona { eta: numero }\np = Persona(eta: "venti")', /serve numero, hai dato testo/],
+  ['struttura argomenti posizionali', 'struttura Persona { eta: numero }\np = Persona(20)', /campi si danno con il nome/],
+  ['campo inesistente', 'struttura Persona { eta: numero }\np = Persona(eta: 20)\nscrivi p.peso', /non ha un campo "peso"/],
+  ['struttura ricorsiva diretta', 'struttura Nodo { figlio: Nodo }', /tipo ricorsivo diretto/],
+  ['struttura duplicata', 'struttura P { x: numero }\nstruttura P { y: numero }', /già definito/],
+  ['variabile con nome di tipo', 'struttura Persona { eta: numero }\nPersona = 5', /nome di un tipo/],
+  ['enumerazione variante sconosciuta', 'enumerazione Colore { Rosso }\nc = Colore.Blu', /non ha una variante "Blu"/],
+  ['variante con valori senza parentesi', 'enumerazione Forma { Cerchio(numero) }\nf = Forma.Cerchio', /porta 1 valori/],
+  ['variante valori sbagliati', 'enumerazione Forma { Cerchio(numero) }\nf = Forma.Cerchio("tre")', /serve numero, hai dato testo/],
+  ['scegli non esaustivo', 'enumerazione Colore { Rosso\n Verde }\nscegli Colore.Rosso { caso Colore.Rosso { scrivi 1 } }', /non copre tutti i casi/],
+  ['scegli caso ripetuto', 'scegli 1 { caso 1 { scrivi 1 } caso 1 { scrivi 2 } altrimenti { scrivi 3 } }', /caso ripetuto/],
+  ['scegli caso irraggiungibile', 'scegli 1 { altrimenti { scrivi 1 } caso 1 { scrivi 2 } }', /ultimo caso|non si raggiunge/],
+  ['scegli su lista', 'scegli [1] { altrimenti { scrivi 1 } }', /"scegli" vuole/],
+  ['scegli variante di altro tipo', 'enumerazione A { Uno }\nenumerazione B { Uno }\nscegli A.Uno { caso B.Uno { scrivi 1 } altrimenti { scrivi 2 } }', /non B/],
+  ['dizionario chiavi miste', 'd = {"a": 1, 2: 3}', /chiavi di tipi misti/],
+  ['dizionario chiave tipo sbagliato', 'd = {"a": 1}\nscrivi d[1]', /chiave.*deve essere testo/],
+  ['dizionario valore tipo sbagliato', 'd = {"a": 1}\nd["b"] = "x"', /è di tipo numero ma le assegni un testo/],
+  ['chiavi su non dizionario', 'scrivi chiavi([1])', /chiavi\(\) vuole un dizionario/],
+  ['successo senza argomenti', 'x = successo()', /vuole 1 argomenti/],
+  ['errore non testo', 'x = errore(404)', /errore\(\) vuole un messaggio di testo/],
+  ['prova su non esito', 'funzione f() -> esito[numero] { x = prova 5\n restituisci successo(x) }', /"prova" vuole un esito/],
+  ['prova nel principale', 'funzione f() -> esito[numero] { restituisci successo(1) }\nx = prova f()', /solo dentro una funzione/],
+  ['prova funzione non esito', 'funzione g() -> esito[numero] { restituisci successo(1) }\nfunzione f() -> numero { x = prova g()\n restituisci x }', /deve restituire un esito/],
+  ['esito usato come numero', 'funzione f() -> esito[numero] { restituisci successo(1) }\nscrivi f() + 1', /potrebbe essere niente|non posso sommare/],
+  ['importa nel playground', 'importa "utilita.dante"\nscrivi 1', /solo eseguendo un file/],
+  ['pubblica su istruzione sbagliata', 'pubblica scrivi "x"', /"pubblica" si mette solo/],
+  ['struttura dentro funzione', 'funzione f() { struttura P { x: numero } }', /primo livello/],
+];
+for (const [nome, codice, atteso] of negativi06)
+  prova('negativo 0.6: ' + nome, () => assert.throws(() => esegui(codice), atteso));
+
+// ---------- 0.6: moduli e import con visibilità ----------
+prova('moduli: pubblica/privata, tipi pubblici, nativo', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-moduli-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'matematica.dante'), [
+      'funzione quadrato(n: numero) -> numero { restituisci n * n }',
+      'pubblica funzione ipotenusa(a: numero, b: numero) -> numero {',
+      '    restituisci quadrato(a) + quadrato(b)',
+      '}',
+      'pubblica struttura Punto { x: numero',
+      '    y: numero }',
+      'segreto = 99',
+      'pubblica risposta = 42',
+    ].join('\n'));
+    const principale = path.join(dir, 'principale.dante');
+    const sorgente = 'importa "matematica.dante"\np = Punto(x: 3, y: 4)\nscrivi ipotenusa(p.x, p.y), risposta';
+    fs.writeFileSync(principale, sorgente);
+    assert.deepStrictEqual(
+      eseguiDante(sorgente, { nomeFile: principale }), ['25 42']);
+    // privata non visibile fuori dal modulo
+    assert.throws(
+      () => eseguiDante('importa "matematica.dante"\nscrivi quadrato(3)', { nomeFile: principale }),
+      /la funzione "quadrato" non esiste/);
+    assert.throws(
+      () => eseguiDante('importa "matematica.dante"\nscrivi segreto', { nomeFile: principale }),
+      /la variabile "segreto" non esiste/);
+    // nativo via CLI --compila (se c'è cc)
+    const cc = spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']);
+    if (!cc.error) {
+      const exe = path.join(dir, 'principale');
+      const compila = spawnSync('node',
+        [path.join(__dirname, '..', 'dante.js'), '--compila', principale, exe],
+        { encoding: 'utf8' });
+      assert.strictEqual(compila.status, 0, compila.stderr);
+      const esecuzione = spawnSync(exe, [], {
+        encoding: 'utf8',
+        env: { ...process.env, DANTE_STATISTICHE_MEMORIA: '1' },
+      });
+      assert.strictEqual(esecuzione.stdout, '25 42\n');
+      assert.ok(esecuzione.stderr.includes('allocazioni vive: 0'), esecuzione.stderr);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+prova('moduli: ciclo, mancante, collisione pubblica, tipo privato esposto', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-moduli2-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a.dante'), 'importa "b.dante"\npubblica x = 1');
+    fs.writeFileSync(path.join(dir, 'b.dante'), 'importa "a.dante"\npubblica y = 2');
+    const principale = path.join(dir, 'principale.dante');
+    assert.throws(
+      () => eseguiDante('importa "a.dante"', { nomeFile: principale }),
+      /import circolare/);
+    assert.throws(
+      () => eseguiDante('importa "mai.dante"', { nomeFile: principale }),
+      /modulo non trovato/);
+    fs.writeFileSync(path.join(dir, 'c.dante'), 'pubblica funzione f() -> numero { restituisci 1 }');
+    fs.writeFileSync(path.join(dir, 'd.dante'), 'pubblica funzione f() -> numero { restituisci 2 }');
+    assert.throws(
+      () => eseguiDante('importa "c.dante"\nimporta "d.dante"', { nomeFile: principale }),
+      /esportato da due moduli/);
+    fs.writeFileSync(path.join(dir, 'e.dante'), [
+      'struttura Segreta { x: numero }',
+      'pubblica funzione crea() -> Segreta { restituisci Segreta(x: 1) }',
+    ].join('\n'));
+    assert.throws(
+      () => eseguiDante('importa "e.dante"', { nomeFile: principale }),
+      /usa un tipo privato/);
+    // import annidato relativo alla sottocartella + dedup (diamante)
+    fs.mkdirSync(path.join(dir, 'sotto'));
+    fs.writeFileSync(path.join(dir, 'sotto', 'base.dante'),
+      'scrivi "base caricata"\npubblica valore = 7');
+    fs.writeFileSync(path.join(dir, 'sotto', 'mezzo.dante'),
+      'importa "base.dante"\npubblica doppio = valore * 2');
+    assert.deepStrictEqual(
+      eseguiDante('importa "sotto/mezzo.dante"\nimporta "sotto/base.dante"\nscrivi doppio, valore',
+        { nomeFile: principale }),
+      ['base caricata', '14 7']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+prova('esempio moduli in esempi/moduli', () => {
+  const file = path.join(__dirname, '..', 'esempi', 'moduli', 'principale.dante');
+  assert.deepStrictEqual(
+    eseguiDante(fs.readFileSync(file, 'utf8'), { nomeFile: file }),
+    ['punto: Punto { x: 3, y: 4 }', 'ipotenusa al quadrato: 25', 'costante dal modulo: 42']);
+});
+
 // ---------- conformità interprete <-> nativo ----------
 const conformita = require('./conformita.js').eseguiConformita();
 for (const fallito of conformita.falliti) console.error('FAIL conformità', fallito);
 assert.strictEqual(conformita.falliti.length, 0, 'conformità interprete/nativo');
 passati += conformita.passati;
 console.log(`PASS conformità interprete <-> nativo (${conformita.passati} programmi, ${conformita.saltati} saltati)`);
+
+// ---------- 0.5: memoria (sanitizer, allocazioni, cicli) ----------
+const memoria = spawnSync('node', [path.join(__dirname, 'memoria.js')], { encoding: 'utf8' });
+process.stdout.write(memoria.stdout || '');
+if (memoria.stderr) process.stderr.write(memoria.stderr);
+assert.strictEqual(memoria.status, 0, 'test di memoria/sanitizer');
+const conteggioMemoria = /memoria: (\d+) PASS/.exec(memoria.stdout || '');
+passati += conteggioMemoria ? Number(conteggioMemoria[1]) : 0;
 
 console.log(`\n${passati} test PASS, 0 FAIL`);

@@ -8,7 +8,7 @@ const path = require('path');
 
 const radice = __dirname;
 const MODULI = [
-  'src/errori.js', 'src/lexer.js', 'src/parser.js', 'src/tipi.js',
+  'src/errori.js', 'src/lexer.js', 'src/parser.js', 'src/moduli.js', 'src/tipi.js',
   'src/interprete.js', 'src/ir.js', 'src/backend-c.js', 'src/cli.js', 'src/index.js',
 ];
 

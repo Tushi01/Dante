@@ -6,8 +6,11 @@
 // e/o a cortocircuito diventano salti; forse diventa crea_forse/oppure/
 // forse_valore espliciti. Verificatore e stampante indipendenti dal backend.
 const { ErroreDante } = require('./errori.js');
-const { controllaTipi, eForse, dentroForse, eLista, dentroLista, compatibile, INCORPORATE } = require('./tipi.js');
-const { raccogliSlot, valorePredefinito } = require('./interprete.js');
+const {
+  controllaTipi, eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
+  eDizionario, partiDizionario, compatibile, INCORPORATE,
+} = require('./tipi.js');
+const { raccogliSlot } = require('./interprete.js');
 
 const OPS_BINARIE = {
   '+': 'somma', '-': 'sottrai', '*': 'moltiplica', '/': 'dividi', '%': 'modulo',
@@ -16,8 +19,9 @@ const OPS_BINARIE = {
 };
 
 class GeneratoreFunzione {
-  constructor(nome, parametri, tipoRestituito, locali, globali, firme, principale, span) {
+  constructor(nome, parametri, tipoRestituito, locali, globali, firme, principale, span, definizioni) {
     this.nome = nome; this.parametri = parametri; this.tipoRestituito = tipoRestituito;
+    this.definizioni = definizioni || { strutture: new Map(), enumerazioni: new Map() };
     this.locali = locali; // Map nome -> tipo (parametri inclusi)
     this.globali = globali; this.firme = firme; this.principale = principale; this.span = span;
     this.blocchi = []; this.contatoreTemp = 0; this.contatoreBlocco = 0; this.contatoreSlot = 0;
@@ -66,16 +70,71 @@ class GeneratoreFunzione {
       nome, ambito, operandi: [valore.temp], tipiOperandi: [valore.tipo], span,
     });
   }
-  // rende esplicita la conversione verso il tipo atteso (forse, lista vuota)
+  // rende esplicita la conversione verso il tipo atteso (forse, contenitori
+  // vuoti non raffinati, errore(...) verso esito[T])
   converti(valore, atteso, span) {
     if (!atteso || valore.tipo === atteso) return valore;
-    if (eForse(atteso) && valore.tipo === dentroForse(atteso))
-      return { temp: this.emetti('crea_forse', { operandi: [valore.temp], tipiOperandi: [valore.tipo], tipo: atteso, span }), tipo: atteso };
-    if (eForse(atteso) && valore.tipo === 'niente')
-      return this.costante(null, atteso, span);
-    if (eLista(atteso) && valore.tipo === 'lista[sconosciuto]')
+    if (eForse(atteso)) {
+      if (valore.tipo === 'niente') return this.costante(null, atteso, span);
+      const dentro = this.converti(valore, dentroForse(atteso), span);
+      if (dentro.tipo === dentroForse(atteso))
+        return { temp: this.emetti('crea_forse', { operandi: [dentro.temp], tipiOperandi: [dentro.tipo], tipo: atteso, span }), tipo: atteso };
+      return valore;
+    }
+    if ((eLista(atteso) && valore.tipo === 'lista[sconosciuto]') ||
+        (eDizionario(atteso) && valore.tipo === 'dizionario[sconosciuto, sconosciuto]') ||
+        (eEsito(atteso) && valore.tipo === 'esito[sconosciuto]') ||
+        (eDizionario(atteso) && eDizionario(valore.tipo) && compatibile(atteso, valore.tipo)) ||
+        (eEsito(atteso) && eEsito(valore.tipo) && compatibile(atteso, valore.tipo)))
       return { temp: this.emetti('copia', { operandi: [valore.temp], tipiOperandi: [valore.tipo], tipo: atteso, span }), tipo: atteso };
     return valore;
+  }
+  // valore predefinito di un tipo come operazioni IR esplicite
+  predefinito(tipo, span) {
+    if (!tipo || tipo === 'sconosciuto' || tipo === 'niente')
+      return this.costante(null, tipo || 'niente', span);
+    if (eForse(tipo)) return this.costante(null, tipo, span);
+    if (tipo === 'numero') return this.costante(0, tipo, span);
+    if (tipo === 'testo') return this.costante('', tipo, span);
+    if (tipo === 'booleano') return this.costante(false, tipo, span);
+    if (eLista(tipo))
+      return { temp: this.emetti('lista', { operandi: [], tipiOperandi: [], tipo, span }), tipo };
+    if (eDizionario(tipo))
+      return { temp: this.emetti('dizionario', { operandi: [], tipiOperandi: [], tipo, span }), tipo };
+    if (eEsito(tipo)) {
+      const messaggio = this.costante('nessun valore', 'testo', span);
+      return {
+        temp: this.emetti('esito_errore', {
+          operandi: [messaggio.temp], tipiOperandi: ['testo'], tipo, span,
+        }),
+        tipo,
+      };
+    }
+    if (this.definizioni.strutture.has(tipo)) {
+      const def = this.definizioni.strutture.get(tipo);
+      const valori = def.campi.map((c) => this.predefinito(c.tipo, span));
+      return {
+        temp: this.emetti('struttura', {
+          nomeTipo: tipo, campi: def.campi.map((c) => c.nome),
+          operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo),
+          tipo, span,
+        }),
+        tipo,
+      };
+    }
+    if (this.definizioni.enumerazioni.has(tipo)) {
+      const prima = this.definizioni.enumerazioni.get(tipo).varianti[0];
+      const valori = prima.tipi.map((t) => this.predefinito(t, span));
+      return {
+        temp: this.emetti('enumerazione', {
+          nomeTipo: tipo, variante: prima.nome, indiceVariante: 0,
+          operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo),
+          tipo, span,
+        }),
+        tipo,
+      };
+    }
+    return this.costante(null, tipo, span);
   }
   ambitoDi(nome) { return this.principale ? 'globale' : 'locale'; }
 
@@ -96,6 +155,7 @@ class GeneratoreFunzione {
         break;
       }
       case 'assegna': {
+        if (istr.destinazione) { this.assegnaDestinazione(istr); break; }
         let valore = this.espressione(istr.valore);
         if (istr.operatore !== '=') {
           const attuale = this.leggi(istr.nome, istr.tipoVista || istr.tipoVariabile, span);
@@ -105,6 +165,7 @@ class GeneratoreFunzione {
         this.scriviSlot(istr.nome, this.ambitoDi(istr.nome), valore, span);
         break;
       }
+      case 'scegli': this.scegli(istr); break;
       case 'se': {
         const fine = this.nuovoBlocco('se.fine');
         istr.rami.forEach((ramo, i) => {
@@ -171,7 +232,17 @@ class GeneratoreFunzione {
         break;
       }
       case 'per': {
-        const lista = this.espressione(istr.lista);
+        let lista = this.espressione(istr.lista);
+        if (eDizionario(lista.tipo)) {
+          // per su dizionario visita le chiavi (fotografia all'inizio)
+          const tipoChiavi = `lista[${partiDizionario(lista.tipo)[0]}]`;
+          lista = {
+            temp: this.emetti('chiavi', {
+              operandi: [lista.temp], tipiOperandi: [lista.tipo], tipo: tipoChiavi, span,
+            }),
+            tipo: tipoChiavi,
+          };
+        }
         const slotLista = this.slotInterno('lista', lista.tipo);
         const slotIndice = this.slotInterno('indice', 'numero');
         this.scriviSlot(slotLista, 'locale', lista, span);
@@ -228,8 +299,164 @@ class GeneratoreFunzione {
         this.termina({ tipo: 'salto', destinazione: this.cicli[this.cicli.length - 1].esci, span });
         break;
       case 'espressione': this.espressione(istr.expr); break;
-      case 'funzione': break;
+      case 'funzione': case 'struttura': case 'enumerazione': case 'importa': break;
     }
+  }
+  assegnaDestinazione(istr) {
+    const dest = istr.destinazione;
+    const span = dest.span || istr.span; // stessa posizione dell'interprete
+    const tipoDest = istr.tipoDestinazione;
+    let imposta;
+    if (dest.tipo === 'campo') {
+      const oggetto = this.espressione(dest.oggetto);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('campo', {
+            campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
+            operandi: [oggetto.temp], tipiOperandi: [oggetto.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_campo', {
+        campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
+        operandi: [oggetto.temp, valore.temp], tipiOperandi: [oggetto.tipo, valore.tipo], span,
+      });
+    } else if (eDizionario(dest.tipoOggetto)) {
+      const oggetto = this.espressione(dest.lista);
+      const chiave = this.espressione(dest.indice);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('chiave_valore', {
+            operandi: [oggetto.temp, chiave.temp],
+            tipiOperandi: [oggetto.tipo, chiave.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_chiave', {
+        operandi: [oggetto.temp, chiave.temp, valore.temp],
+        tipiOperandi: [oggetto.tipo, chiave.tipo, valore.tipo], span,
+      });
+    } else {
+      const oggetto = this.espressione(dest.lista);
+      const indice = this.espressione(dest.indice);
+      let attuale = null;
+      if (istr.operatore !== '=')
+        attuale = {
+          temp: this.emetti('indice', {
+            operandi: [oggetto.temp, indice.temp],
+            tipiOperandi: [oggetto.tipo, indice.tipo], tipo: tipoDest, span,
+          }),
+          tipo: tipoDest,
+        };
+      let valore = this.espressione(istr.valore);
+      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      valore = this.converti(valore, tipoDest, span);
+      imposta = () => this.emetti('imposta_indice', {
+        operandi: [oggetto.temp, indice.temp, valore.temp],
+        tipiOperandi: [oggetto.tipo, indice.tipo, valore.tipo], span,
+      });
+    }
+    imposta();
+  }
+  scegli(istr) {
+    const span = istr.span;
+    const valore = this.espressione(istr.valore);
+    const slot = this.slotInterno('scegli', istr.tipoValore);
+    this.scriviSlot(slot, 'locale', valore, span);
+    const fine = this.nuovoBlocco('scegli.fine');
+    const assegnaCattura = (nome, valoreCattura) => {
+      if (nome === '_') return;
+      const tipoSlot = this.locali.get(nome) || this.globali.get(nome);
+      this.scriviSlot(nome, this.ambitoDi(nome),
+        this.converti(valoreCattura, tipoSlot, span), span);
+    };
+    istr.casi.forEach((caso, indiceCaso) => {
+      const modello = caso.modello;
+      const ultimo = indiceCaso === istr.casi.length - 1;
+      let bloccoCorpo = null;
+      let bloccoProssimo = null;
+      if (modello.tipo !== 'altrimenti' && modello.tipo !== 'cattura') {
+        const scrutinee = this.leggi(slot, istr.tipoValore, span);
+        let condizione;
+        if (modello.tipo === 'letterale') {
+          const tipoCostante = modello.valore === null ? istr.tipoValore
+            : typeof modello.valore === 'number' ? 'numero'
+            : typeof modello.valore === 'string' ? 'testo' : 'booleano';
+          condizione = this.binaria('==', scrutinee,
+            this.costante(modello.valore, tipoCostante, span), istr);
+        } else if (modello.tipo === 'variante') {
+          condizione = {
+            temp: this.emetti('variante_uguale', {
+              indiceVariante: modello.indiceVariante,
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+        } else { // successo / errore
+          const riuscito = {
+            temp: this.emetti('esito_riuscito', {
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+          condizione = modello.tipo === 'successo' ? riuscito : {
+            temp: this.emetti('non', {
+              operandi: [riuscito.temp], tipiOperandi: ['booleano'],
+              tipo: 'booleano', span,
+            }),
+            tipo: 'booleano',
+          };
+        }
+        bloccoCorpo = this.nuovoBlocco('caso.vero');
+        bloccoProssimo = ultimo ? fine : this.nuovoBlocco('caso.prossimo');
+        this.termina({
+          tipo: 'salto_se', condizione: condizione.temp,
+          vero: bloccoCorpo.nome, falso: bloccoProssimo.nome, span,
+        });
+        this.vaiA(bloccoCorpo);
+      }
+      // catture del modello
+      if (modello.tipo === 'cattura') {
+        assegnaCattura(modello.nome, this.leggi(slot, modello.tipoCattura, span));
+      } else if (modello.tipo === 'successo' || modello.tipo === 'errore') {
+        const scrutinee = this.leggi(slot, istr.tipoValore, span);
+        assegnaCattura(modello.nome, {
+          temp: this.emetti(modello.tipo === 'successo' ? 'esito_valore' : 'esito_messaggio', {
+            operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+            tipo: modello.tipoCattura, span,
+          }),
+          tipo: modello.tipoCattura,
+        });
+      } else if (modello.tipo === 'variante') {
+        modello.nomi.forEach((nome, i) => {
+          if (nome === '_') return;
+          const scrutinee = this.leggi(slot, istr.tipoValore, span);
+          assegnaCattura(nome, {
+            temp: this.emetti('variante_valore', {
+              indiceValore: i,
+              operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
+              tipo: modello.tipiValori[i], span,
+            }),
+            tipo: modello.tipiValori[i],
+          });
+        });
+      }
+      this.blocco(caso.corpo);
+      if (!this.corrente.terminatore)
+        this.termina({ tipo: 'salto', destinazione: fine.nome, span });
+      if (bloccoProssimo && bloccoProssimo !== fine) this.vaiA(bloccoProssimo);
+    });
+    this.vaiA(fine);
   }
   binaria(op, sx, dx, nodo) {
     const nomeOp = op === '+' && (sx.tipo === 'testo' || dx.tipo === 'testo') ? 'concatena' : OPS_BINARIE[op];
@@ -260,11 +487,59 @@ class GeneratoreFunzione {
           tipo: expr.tipoInferito,
         };
       }
+      case 'dizionario': {
+        const operandi = [];
+        const tipiOperandi = [];
+        for (const coppia of expr.coppie) {
+          const chiave = this.espressione(coppia.chiave);
+          const valore = this.converti(this.espressione(coppia.valore), expr.tipoValore, span);
+          operandi.push(chiave.temp, valore.temp);
+          tipiOperandi.push(chiave.tipo, valore.tipo);
+        }
+        return {
+          temp: this.emetti('dizionario', {
+            operandi, tipiOperandi, tipo: expr.tipoInferito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
+      case 'campo': {
+        if (expr.varianteInfo) {
+          return {
+            temp: this.emetti('enumerazione', {
+              nomeTipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante,
+              indiceVariante: expr.varianteInfo.indice,
+              operandi: [], tipiOperandi: [], tipo: expr.tipoInferito, span,
+            }),
+            tipo: expr.tipoInferito,
+          };
+        }
+        const oggetto = this.espressione(expr.oggetto);
+        return {
+          temp: this.emetti('campo', {
+            campo: expr.campo, indiceCampo: expr.indiceCampo, nomeTipo: expr.nomeTipoStruttura,
+            operandi: [oggetto.temp], tipiOperandi: [oggetto.tipo],
+            tipo: expr.tipoInferito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
+      case 'prova': {
+        const esito = this.espressione(expr.expr);
+        return {
+          temp: this.emetti('prova', {
+            operandi: [esito.temp], tipiOperandi: [esito.tipo],
+            tipo: expr.tipoInferito, tipoRestituito: this.tipoRestituito, span,
+          }),
+          tipo: expr.tipoInferito,
+        };
+      }
       case 'indice': {
         const lista = this.espressione(expr.lista);
         const indice = this.espressione(expr.indice);
+        const op = eDizionario(lista.tipo) ? 'chiave' : 'indice';
         return {
-          temp: this.emetti('indice', {
+          temp: this.emetti(op, {
             operandi: [lista.temp, indice.temp], tipiOperandi: [lista.tipo, indice.tipo],
             tipo: expr.tipoInferito, span,
           }),
@@ -314,13 +589,50 @@ class GeneratoreFunzione {
   chiamata(expr) {
     const span = expr.span;
     const nome = expr.nome;
+    if (expr.costruzione) {
+      // campi valutati nell'ordine scritto, operandi in ordine di definizione
+      const valori = new Map(expr.argomentiNominati.map((a) => {
+        const campo = expr.costruzione.campi.find((c) => c.nome === a.nome);
+        return [a.nome, this.converti(this.espressione(a.valore), campo.tipo, span)];
+      }));
+      const ordinati = expr.costruzione.campi.map((c) => valori.get(c.nome));
+      return {
+        temp: this.emetti('struttura', {
+          nomeTipo: expr.costruzione.nomeTipo,
+          campi: expr.costruzione.campi.map((c) => c.nome),
+          operandi: ordinati.map((v) => v.temp),
+          tipiOperandi: ordinati.map((v) => v.tipo),
+          tipo: expr.tipoInferito, span,
+        }),
+        tipo: expr.tipoInferito,
+      };
+    }
+    if (expr.varianteInfo) {
+      const argomenti = expr.argomenti.map((a, i) =>
+        this.converti(this.espressione(a), expr.varianteInfo.tipi[i], span));
+      return {
+        temp: this.emetti('enumerazione', {
+          nomeTipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante,
+          indiceVariante: expr.varianteInfo.indice,
+          operandi: argomenti.map((a) => a.temp),
+          tipiOperandi: argomenti.map((a) => a.tipo),
+          tipo: expr.tipoInferito, span,
+        }),
+        tipo: expr.tipoInferito,
+      };
+    }
     if (INCORPORATE.includes(nome)) {
       const argomenti = expr.argomenti.map((a) => this.espressione(a));
       const op = { lunghezza: 'lunghezza', aggiungi: 'aggiungi', numero: 'converti_numero',
-        testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure' }[nome];
+        testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure',
+        successo: 'esito_successo', errore: 'esito_errore', chiavi: 'chiavi',
+        contiene: 'contiene', rimuovi: 'rimuovi' }[nome];
       let args = argomenti;
-      if (nome === 'aggiungi' && argomenti[0].tipo === 'lista[sconosciuto]')
-        args = [this.converti(argomenti[0], expr.tipoInferito, span), argomenti[1]];
+      if (nome === 'aggiungi') {
+        const lista = argomenti[0].tipo === 'lista[sconosciuto]'
+          ? this.converti(argomenti[0], expr.tipoInferito, span) : argomenti[0];
+        args = [lista, this.converti(argomenti[1], dentroLista(expr.tipoInferito), span)];
+      }
       if (nome === 'oppure' && argomenti[0].tipo === 'niente')
         args = [this.costante(null, `forse ${expr.tipoInferito}`, span), argomenti[1]];
       return {
@@ -347,7 +659,7 @@ class GeneratoreFunzione {
       else if (this.tipoRestituito === 'niente') this.termina({ tipo: 'restituisci', valore: null, span: this.span });
       else {
         // irraggiungibile se il controllo tipi ha garantito la restituzione
-        const v = this.costante(valorePredefinito(this.tipoRestituito), this.tipoRestituito, this.span);
+        const v = this.predefinito(this.tipoRestituito, this.span);
         this.termina({ tipo: 'restituisci', valore: v.temp, tipoValore: v.tipo, span: this.span });
       }
     }
@@ -375,6 +687,8 @@ class GeneratoreFunzione {
 }
 
 function abbassaProgramma(istruzioni) {
+  const definizioni = istruzioni.definizioni ||
+    { strutture: new Map(), enumerazioni: new Map() };
   const firme = new Map();
   for (const istr of istruzioni) if (istr.tipo === 'funzione') firme.set(istr.nome, istr.firma);
   const corpoPrincipale = istruzioni.filter((i) => i.tipo !== 'funzione');
@@ -387,36 +701,58 @@ function abbassaProgramma(istruzioni) {
     const gen = new GeneratoreFunzione(
       istr.nome,
       istr.parametri.map((p) => ({ nome: p.nome, tipo: p.tipoRisolto })),
-      istr.firma.restituisce, locali, globali, firme, false, istr.span);
+      istr.firma.restituisce, locali, globali, firme, false, istr.span, definizioni);
     for (const [nome, tipo] of locali)
       if (!istr.parametri.some((p) => p.nome === nome))
-        gen.scriviSlot(nome, 'locale', gen.costante(valorePredefinito(tipo), tipo, istr.span), istr.span);
+        gen.scriviSlot(nome, 'locale', gen.predefinito(tipo, istr.span), istr.span);
     gen.blocco(istr.corpo);
     funzioni.push(gen.chiudi());
   }
-  const genMain = new GeneratoreFunzione('principale', [], 'niente', new Map(), globali, firme, true, null);
+  const genMain = new GeneratoreFunzione('principale', [], 'niente', new Map(), globali, firme, true, null, definizioni);
   for (const [nome, tipo] of globali)
-    genMain.scriviSlot(nome, 'globale', genMain.costante(valorePredefinito(tipo), tipo, null), null);
+    genMain.scriviSlot(nome, 'globale', genMain.predefinito(tipo, null), null);
   genMain.blocco(corpoPrincipale);
   funzioni.push(genMain.chiudi());
   return {
     funzioni,
     globali: [...globali.entries()].map(([nome, tipo]) => ({ nome, tipo })),
+    definizioni: {
+      strutture: [...definizioni.strutture.entries()].map(([nome, def]) => ({
+        nome, campi: def.campi.map((c) => ({ nome: c.nome, tipo: c.tipo })),
+      })),
+      enumerazioni: [...definizioni.enumerazioni.entries()].map(([nome, def]) => ({
+        nome, varianti: def.varianti.map((v) => ({ nome: v.nome, tipi: v.tipi })),
+      })),
+    },
   };
 }
 
-function generaIR(sorgente, nomeFile) {
-  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile));
+function generaIR(sorgente, nomeFile, opzioni = {}) {
+  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile, opzioni));
   verificaIR(programma);
   return programma;
 }
 
 // ---------- Verificatore IR ----------
-function tipoValidoIR(t) {
+function tipoValidoIR(t, definizioni) {
   if (['numero', 'testo', 'booleano', 'niente', 'sconosciuto'].includes(t)) return true;
-  if (eForse(t)) return dentroForse(t) !== 'niente' && !eForse(dentroForse(t)) && tipoValidoIR(dentroForse(t));
-  if (eLista(t)) return tipoValidoIR(dentroLista(t));
+  if (eForse(t)) return dentroForse(t) !== 'niente' && !eForse(dentroForse(t)) && tipoValidoIR(dentroForse(t), definizioni);
+  if (eLista(t)) return tipoValidoIR(dentroLista(t), definizioni);
+  if (eEsito(t)) return dentroEsito(t) !== 'niente' && tipoValidoIR(dentroEsito(t), definizioni);
+  if (eDizionario(t)) {
+    const [chiave, valore] = partiDizionario(t);
+    return ['numero', 'testo', 'booleano', 'sconosciuto'].includes(chiave) &&
+      valore !== 'niente' && tipoValidoIR(valore, definizioni);
+  }
+  if (definizioni && (definizioni.strutture.has(t) || definizioni.enumerazioni.has(t))) return true;
   return false;
+}
+function definizioniIR(programma) {
+  const def = programma.definizioni || { strutture: [], enumerazioni: [] };
+  return {
+    strutture: new Map((def.strutture || []).map((s) => [s.nome, s])),
+    enumerazioni: new Map((def.enumerazioni || []).map((e) => [e.nome, e])),
+  };
 }
 function verificaIR(programma) {
   const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null); };
@@ -428,21 +764,30 @@ function verificaIR(programma) {
     firme.set(fn.nome, fn);
   }
   if (![...firme.values()].some((f) => f.principale)) errore('manca la funzione principale');
+  const definizioni = definizioniIR(programma);
+  for (const [nome, def] of definizioni.strutture)
+    def.campi.forEach((c) => {
+      if (!tipoValidoIR(c.tipo, definizioni)) errore(`campo ${nome}.${c.nome} di tipo non valido "${c.tipo}"`);
+    });
+  for (const [nome, def] of definizioni.enumerazioni)
+    def.varianti.forEach((v) => v.tipi.forEach((t) => {
+      if (!tipoValidoIR(t, definizioni)) errore(`variante ${nome}.${v.nome} con tipo non valido "${t}"`);
+    }));
   const globali = new Map();
   for (const g of programma.globali || []) {
     if (globali.has(g.nome)) errore(`variabile globale "${g.nome}" duplicata`);
-    if (!tipoValidoIR(g.tipo)) errore(`tipo globale non valido "${g.tipo}"`);
+    if (!tipoValidoIR(g.tipo, definizioni)) errore(`tipo globale non valido "${g.tipo}"`);
     globali.set(g.nome, g.tipo);
   }
-  for (const fn of programma.funzioni) verificaFunzione(fn, firme, globali, errore);
+  for (const fn of programma.funzioni) verificaFunzione(fn, firme, globali, definizioni, errore);
   return true;
 }
-function verificaFunzione(fn, firme, globali, errore) {
-  if (!tipoValidoIR(fn.tipoRestituito)) errore(`tipo restituito non valido in "${fn.nome}"`, fn.span);
+function verificaFunzione(fn, firme, globali, definizioni, errore) {
+  if (!tipoValidoIR(fn.tipoRestituito, definizioni)) errore(`tipo restituito non valido in "${fn.nome}"`, fn.span);
   const locali = new Map();
   for (const l of fn.locali) {
     if (locali.has(l.nome)) errore(`slot locale "${l.nome}" duplicato in "${fn.nome}"`, fn.span);
-    if (!tipoValidoIR(l.tipo)) errore(`tipo locale non valido "${l.tipo}"`, fn.span);
+    if (!tipoValidoIR(l.tipo, definizioni)) errore(`tipo locale non valido "${l.tipo}"`, fn.span);
     locali.set(l.nome, l.tipo);
   }
   for (const p of fn.parametri)
@@ -464,7 +809,7 @@ function verificaFunzione(fn, firme, globali, errore) {
       return tipiTemp.get(temp);
     };
     for (const istr of blocco.istruzioni) {
-      verificaIstruzione(istr, { fn, firme, globali, locali, usa, errore });
+      verificaIstruzione(istr, { fn, firme, globali, locali, definizioni, usa, errore });
       if (istr.risultato) {
         if (definiti.has(istr.risultato)) errore(`temporaneo ${istr.risultato} definito due volte`, istr.span);
         definiti.add(istr.risultato);
@@ -494,7 +839,7 @@ function verificaFunzione(fn, firme, globali, errore) {
   }
 }
 function verificaIstruzione(istr, ctx) {
-  const { fn, firme, globali, locali, usa, errore } = ctx;
+  const { fn, firme, globali, locali, definizioni, usa, errore } = ctx;
   const tipi = istr.operandi.map((o) => usa(o, istr.span));
   if (tipi.length !== (istr.tipiOperandi || []).length)
     errore(`operazione ${istr.op}: tipiOperandi incoerenti`, istr.span);
@@ -506,7 +851,7 @@ function verificaIstruzione(istr, ctx) {
   const risultato = (atteso) => {
     if (!istr.risultato) errore(`operazione ${istr.op} senza risultato`, istr.span);
     if (atteso && istr.tipo !== atteso) errore(`operazione ${istr.op}: tipo risultato ${istr.tipo}, atteso ${atteso}`, istr.span);
-    if (!tipoValidoIR(istr.tipo)) errore(`operazione ${istr.op}: tipo risultato non valido "${istr.tipo}"`, istr.span);
+    if (!tipoValidoIR(istr.tipo, definizioni)) errore(`operazione ${istr.op}: tipo risultato non valido "${istr.tipo}"`, istr.span);
   };
   switch (istr.op) {
     case 'costante': arity(0); risultato(); break;
@@ -539,7 +884,9 @@ function verificaIstruzione(istr, ctx) {
       if (!(tipi[0] === tipi[1] || tipi.includes('niente') ||
             (eForse(tipi[0]) && compatibile(tipi[0], tipi[1])) ||
             (eForse(tipi[1]) && compatibile(tipi[1], tipi[0])) ||
-            (eLista(tipi[0]) && eLista(tipi[1]) && compatibile(tipi[0], tipi[1]))))
+            (eLista(tipi[0]) && eLista(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
+            (eDizionario(tipi[0]) && eDizionario(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
+            (eEsito(tipi[0]) && eEsito(tipi[1]) && compatibile(tipi[0], tipi[1]))))
         errore(`${istr.op} tra tipi incompatibili ${tipi[0]} e ${tipi[1]}`, istr.span);
       break;
     case 'maggiore': case 'minore': case 'maggiore_uguale': case 'minore_uguale':
@@ -561,7 +908,8 @@ function verificaIstruzione(istr, ctx) {
     }
     case 'lunghezza':
       arity(1); risultato('numero');
-      if (!eLista(tipi[0]) && tipi[0] !== 'testo') errore('lunghezza vuole lista o testo', istr.span);
+      if (!eLista(tipi[0]) && !eDizionario(tipi[0]) && tipi[0] !== 'testo')
+        errore('lunghezza vuole lista, testo o dizionario', istr.span);
       break;
     case 'aggiungi':
       arity(2); risultato();
@@ -616,6 +964,150 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato();
       if (!compatibile(istr.tipo, tipi[0]) && istr.tipo !== tipi[0]) errore(`copia incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
+    case 'struttura': {
+      risultato(istr.nomeTipo);
+      const def = definizioni.strutture.get(istr.nomeTipo);
+      if (!def) errore(`struttura sconosciuta "${istr.nomeTipo}"`, istr.span);
+      arity(def.campi.length);
+      def.campi.forEach((campo, i) => {
+        if (!compatibile(campo.tipo, tipi[i]))
+          errore(`campo ${istr.nomeTipo}.${campo.nome}: ${tipi[i]} invece di ${campo.tipo}`, istr.span);
+      });
+      break;
+    }
+    case 'enumerazione': {
+      risultato(istr.nomeTipo);
+      const def = definizioni.enumerazioni.get(istr.nomeTipo);
+      if (!def) errore(`enumerazione sconosciuta "${istr.nomeTipo}"`, istr.span);
+      const variante = def.varianti[istr.indiceVariante];
+      if (!variante || variante.nome !== istr.variante)
+        errore(`variante ${istr.nomeTipo}.${istr.variante} incoerente`, istr.span);
+      arity(variante.tipi.length);
+      variante.tipi.forEach((t, i) => {
+        if (!compatibile(t, tipi[i]))
+          errore(`valore ${i + 1} di ${istr.nomeTipo}.${istr.variante}: ${tipi[i]} invece di ${t}`, istr.span);
+      });
+      break;
+    }
+    case 'campo': {
+      arity(1); risultato();
+      const def = definizioni.strutture.get(tipi[0]);
+      if (!def) errore(`campo su tipo non struttura ${tipi[0]}`, istr.span);
+      const campo = def.campi[istr.indiceCampo];
+      if (!campo || campo.nome !== istr.campo || istr.tipo !== campo.tipo)
+        errore(`campo ${tipi[0]}.${istr.campo} incoerente`, istr.span);
+      break;
+    }
+    case 'imposta_campo': {
+      arity(2);
+      if (istr.risultato) errore('imposta_campo non deve avere risultato', istr.span);
+      const def = definizioni.strutture.get(tipi[0]);
+      if (!def) errore(`imposta_campo su tipo non struttura ${tipi[0]}`, istr.span);
+      const campo = def.campi[istr.indiceCampo];
+      if (!campo || campo.nome !== istr.campo || !compatibile(campo.tipo, tipi[1]))
+        errore(`imposta_campo ${tipi[0]}.${istr.campo} con ${tipi[1]} incoerente`, istr.span);
+      break;
+    }
+    case 'dizionario': {
+      risultato();
+      if (!eDizionario(istr.tipo)) errore('dizionario con tipo risultato non dizionario', istr.span);
+      if (tipi.length % 2) errore('dizionario con operandi dispari (servono coppie chiave/valore)', istr.span);
+      const [chiave, valore] = partiDizionario(istr.tipo);
+      for (let i = 0; i < tipi.length; i += 2) {
+        if (chiave !== 'sconosciuto' && tipi[i] !== chiave)
+          errore(`chiave ${tipi[i]} in ${istr.tipo}`, istr.span);
+        if (valore !== 'sconosciuto' && !compatibile(valore, tipi[i + 1]))
+          errore(`valore ${tipi[i + 1]} in ${istr.tipo}`, istr.span);
+      }
+      break;
+    }
+    case 'chiave': case 'chiave_valore': {
+      arity(2); risultato();
+      if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}, non un dizionario`, istr.span);
+      const [chiave, valore] = partiDizionario(tipi[0]);
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      const atteso = istr.op === 'chiave' ? `forse ${valore}` : valore;
+      if (istr.tipo !== atteso) errore(`${istr.op} di ${tipi[0]} restituisce ${istr.tipo}, atteso ${atteso}`, istr.span);
+      break;
+    }
+    case 'imposta_chiave': {
+      arity(3);
+      if (istr.risultato) errore('imposta_chiave non deve avere risultato', istr.span);
+      if (!eDizionario(tipi[0])) errore(`imposta_chiave su ${tipi[0]}`, istr.span);
+      const [chiave, valore] = partiDizionario(tipi[0]);
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`imposta_chiave con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      if (!compatibile(valore, tipi[2]))
+        errore(`imposta_chiave con valore ${tipi[2]} in ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'imposta_indice': {
+      arity(3);
+      if (istr.risultato) errore('imposta_indice non deve avere risultato', istr.span);
+      if (!eLista(tipi[0]) || tipi[1] !== 'numero' || !compatibile(dentroLista(tipi[0]), tipi[2]))
+        errore(`imposta_indice incoerente: ${tipi.join(', ')}`, istr.span);
+      break;
+    }
+    case 'esito_successo':
+      arity(1); risultato();
+      if (!eEsito(istr.tipo) ||
+          (dentroEsito(istr.tipo) !== tipi[0] &&
+           !(tipi[0] === 'niente' && dentroEsito(istr.tipo) === 'forse sconosciuto')))
+        errore(`esito_successo incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_errore':
+      arity(1); risultato();
+      if (tipi[0] !== 'testo' || !eEsito(istr.tipo))
+        errore(`esito_errore incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_riuscito':
+      arity(1); risultato('booleano');
+      if (!eEsito(tipi[0])) errore(`esito_riuscito su ${tipi[0]}`, istr.span);
+      break;
+    case 'esito_valore':
+      arity(1); risultato();
+      if (!eEsito(tipi[0]) || dentroEsito(tipi[0]) !== istr.tipo)
+        errore(`esito_valore incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'esito_messaggio':
+      arity(1); risultato('testo');
+      if (!eEsito(tipi[0])) errore(`esito_messaggio su ${tipi[0]}`, istr.span);
+      break;
+    case 'prova':
+      arity(1); risultato();
+      if (!eEsito(tipi[0]) || dentroEsito(tipi[0]) !== istr.tipo)
+        errore(`prova incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      if (!eEsito(istr.tipoRestituito) || istr.tipoRestituito !== fn.tipoRestituito)
+        errore('prova fuori da una funzione che restituisce esito[...]', istr.span);
+      break;
+    case 'variante_uguale': {
+      arity(1); risultato('booleano');
+      const def = definizioni.enumerazioni.get(tipi[0]);
+      if (!def || !def.varianti[istr.indiceVariante])
+        errore(`variante_uguale incoerente su ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'variante_valore': {
+      arity(1); risultato();
+      const def = definizioni.enumerazioni.get(tipi[0]);
+      if (!def || !def.varianti.some((v) => v.tipi[istr.indiceValore] === istr.tipo))
+        errore(`variante_valore incoerente su ${tipi[0]}`, istr.span);
+      break;
+    }
+    case 'chiavi':
+      arity(1); risultato();
+      if (!eDizionario(tipi[0]) || istr.tipo !== `lista[${partiDizionario(tipi[0])[0]}]`)
+        errore(`chiavi incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'contiene': case 'rimuovi': {
+      arity(2); risultato('booleano');
+      if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}`, istr.span);
+      const chiave = partiDizionario(tipi[0])[0];
+      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+        errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
+      break;
+    }
     case 'stampa':
       if (istr.risultato) errore('stampa non deve avere risultato', istr.span);
       if (!tipi.length) errore('stampa senza valori', istr.span);
@@ -634,6 +1126,12 @@ function formattaCostante(valore, tipo) {
 }
 function stampaIR(programma) {
   const righe = [];
+  const def = programma.definizioni || { strutture: [], enumerazioni: [] };
+  for (const s of def.strutture || [])
+    righe.push(`struttura ${s.nome} { ${s.campi.map((c) => `${c.nome}: ${c.tipo}`).join(', ')} }`);
+  for (const e of def.enumerazioni || [])
+    righe.push(`enumerazione ${e.nome} { ${e.varianti.map((v) =>
+      v.nome + (v.tipi.length ? `(${v.tipi.join(', ')})` : '')).join(', ')} }`);
   for (const g of programma.globali) righe.push(`globale ${g.nome}: ${g.tipo}`);
   if (programma.globali.length) righe.push('');
   for (const fn of programma.funzioni) {
@@ -650,6 +1148,9 @@ function stampaIR(programma) {
           dettaglio = ` ${istr.ambito} ${istr.nome}`;
         else if (istr.op === 'chiamata') dettaglio = ' ' + istr.nome;
         else if (istr.op === 'chiedi') dettaglio = ' ' + JSON.stringify(istr.domanda);
+        else if (istr.op === 'struttura') dettaglio = ' ' + istr.nomeTipo;
+        else if (istr.op === 'enumerazione') dettaglio = ` ${istr.nomeTipo}.${istr.variante}`;
+        else if (istr.op === 'campo' || istr.op === 'imposta_campo') dettaglio = ' .' + istr.campo;
         const operandi = istr.operandi.length ? ' ' + istr.operandi.join(', ') : '';
         const tipo = istr.tipo ? ` : ${istr.tipo}` : '';
         righe.push(istr.risultato

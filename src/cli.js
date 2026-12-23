@@ -8,7 +8,7 @@ const { eseguiDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 
-const VERSIONE = 'Dante 0.4.0';
+const VERSIONE = 'Dante 0.6.0';
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:

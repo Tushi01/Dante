@@ -2,13 +2,16 @@
 
 ## Stato
 
-Implementata in v0.4 (fasi roadmap 0.2–0.4): moduli in `src/`
-(`lexer.js`, `parser.js`, `tipi.js`, `interprete.js`, `ir.js`,
-`backend-c.js`, `cli.js`) concatenati da `costruisci.js` nel bundle
-zero-dipendenze `dante.js`; IR tipizzata verificata come contratto tra
-frontend e backend C completo (liste incluse, ABI in `docs/ABI.md`);
-conformità automatica interprete ↔ nativo in `test/conformita.js`.
+Implementata in v0.6 (fasi roadmap 0.2–0.6): moduli in `src/`
+(`lexer.js`, `parser.js`, `moduli.js`, `tipi.js`, `interprete.js`,
+`ir.js`, `backend-c.js`, `cli.js`) concatenati da `costruisci.js` nel
+bundle zero-dipendenze `dante.js`; IR tipizzata verificata come contratto
+tra frontend e backend C completo (strutture, enumerazioni, dizionari,
+esiti e moduli inclusi, ABI in `docs/ABI.md`); runtime nativo a conteggio
+dei riferimenti (`docs/MEMORIA.md`); conformità automatica interprete ↔
+nativo in `test/conformita.js` e sanitizer in `test/memoria.js`.
 Linux verificata; macOS/Windows NOT TESTED. LLVM resta futuro.
+Generics definiti dall'utente rimandati (decisione in `SPECIFICA.md`).
 
 ## Decisione
 
@@ -90,9 +93,15 @@ LLVM sarà valutato quando:
 
 ## Runtime e memoria
 
-La strategia di memoria è una decisione di linguaggio, non un dettaglio da lasciare al backend. Prima di introdurre ownership, borrowing, garbage collection o reference counting, documentare i compromessi e creare test mirati.
-
-Fino a quel momento, non dichiarare Dante memory-safe. Tutte le allocazioni native devono avere responsabilità e lifetime espliciti nel runtime.
+La strategia di memoria è una decisione di linguaggio, non un dettaglio
+da lasciare al backend. Decisione presa in 0.5 (`docs/MEMORIA.md`):
+ownership via di mezzo — conteggio dei riferimenti automatico nel runtime
+C come base sicura, ownership esplicita opt-in come design futuro per le
+prestazioni. Allocazione centralizzata, proprietà meccanica di
+temporanei/slot/parametri/ritorni nella generazione C, verifica con
+sanitizer su tutti i programmi di conformità. Limiti dichiarati: cicli di
+riferimenti non raccolti, niente thread. Dante dichiara sicurezza di
+memoria automatica nei percorsi coperti dai test, non una prova formale.
 
 ## Compatibilità
 

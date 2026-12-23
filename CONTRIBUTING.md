@@ -26,15 +26,18 @@ node costruisci.js                      # src/ -> dante.js (dopo ogni modifica a
 node dante.js esempi/ciao-mondo.dante   # esegui un esempio
 node dante.js --ir esempi/fibonacci.dante
 node dante.js --compila esempi/spesa.dante
-node test/test.js                       # test + conformità interprete/nativo
+node test/test.js                       # test + conformità + sanitizer
 node test/conformita.js                 # solo conformità (salta senza cc)
+node test/memoria.js                    # solo sanitizer/memoria (skip grazioso)
 python3 costruisci-playground.py        # rigenera playground.html
 ```
 
 Moduli: `src/errori.js` (diagnostica), `src/lexer.js`, `src/parser.js`
-(AST con span), `src/tipi.js` (controllo tipi = semantica supportata),
-`src/interprete.js`, `src/ir.js` (IR tipizzata, verificatore, stampante),
-`src/backend-c.js`, `src/cli.js`, `src/index.js`.
+(AST con span), `src/moduli.js` (import e visibilità), `src/tipi.js`
+(controllo tipi = semantica supportata), `src/interprete.js`, `src/ir.js`
+(IR tipizzata, verificatore, stampante), `src/backend-c.js` (runtime C a
+conteggio dei riferimenti, `docs/MEMORIA.md`), `src/cli.js`,
+`src/index.js`.
 
 Ogni modifica al linguaggio deve arrivare con test in `test/test.js`
 (positive e negative per la regola toccata), un caso di conformità in
@@ -47,11 +50,12 @@ Poi rigenera bundle e playground.
 - [x] 0.2 Stabilizzazione del linguaggio
 - [x] 0.3 Frontend modulare e IR
 - [x] 0.4 Backend nativo affidabile (Linux verificata; macOS/Windows NOT TESTED)
-- [ ] 0.5 Runtime e memoria (ownership via di mezzo)
-- [ ] 0.6 Funzionalità general purpose (moduli, struct, enum, dizionari)
+- [x] 0.5 Runtime e memoria (conteggio dei riferimenti, sanitizer)
+- [x] 0.6 Funzionalità general purpose (moduli, strutture, enumerazioni,
+  scegli, dizionari, esito; generics utente rimandati, vedi SPECIFICA.md)
 - [ ] 0.7 Esperienza sviluppatore (CLI stabile, formatter, LSP)
 - [ ] 0.8 Ecosistema (libreria standard, package manager)
 - [ ] 1.0 Stabilità (CI multipiattaforma, specifica versionata)
 
 Dettagli in `docs/ROADMAP_TECNICA.md` e `docs/ARCHITETTURA_COMPILATORE.md`;
-ABI del backend C in `docs/ABI.md`.
+ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`.

@@ -1,0 +1,29 @@
+# Enumerazioni e pattern matching con scegli/caso
+enumerazione Semaforo {
+    Rosso
+    Giallo
+    Verde
+}
+
+enumerazione Forma {
+    Cerchio(numero)
+    Quadrato(numero)
+}
+
+funzione azione(colore: Semaforo) -> testo {
+    scegli colore {
+        caso Semaforo.Rosso { restituisci "fermati" }
+        caso Semaforo.Giallo { restituisci "rallenta" }
+        caso Semaforo.Verde { restituisci "vai" }
+    }
+}
+
+per colore in [Semaforo.Rosso, Semaforo.Giallo, Semaforo.Verde] {
+    scrivi colore, "->", azione(colore)
+}
+
+forma = Forma.Cerchio(3)
+scegli forma {
+    caso Forma.Cerchio(raggio) { scrivi "cerchio di raggio", raggio }
+    caso Forma.Quadrato(lato) { scrivi "quadrato di lato", lato }
+}

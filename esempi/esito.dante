@@ -1,0 +1,23 @@
+# Errori come valori: esito[T] è successo(valore) oppure errore("messaggio").
+# prova propaga l'errore alla funzione chiamante, come il ? di Rust.
+funzione dividi(a: numero, b: numero) -> esito[numero] {
+    se b == 0 {
+        restituisci errore("divisione per zero")
+    }
+    restituisci successo(a / b)
+}
+
+funzione media(totale: numero, quanti: numero) -> esito[numero] {
+    risultato = prova dividi(totale, quanti)
+    restituisci successo(risultato * 2)
+}
+
+scegli media(10, 2) {
+    caso successo(valore) { scrivi "risultato:", valore }
+    caso errore(messaggio) { scrivi "errore:", messaggio }
+}
+
+scegli media(10, 0) {
+    caso successo(valore) { scrivi "risultato:", valore }
+    caso errore(messaggio) { scrivi "errore:", messaggio }
+}

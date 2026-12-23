@@ -51,7 +51,21 @@ Backend C completo per tutto il linguaggio di questa versione, liste incluse; AB
 
 **Completata quando:** tutti i programmi del sottoinsieme supportato compilano e superano la suite end-to-end sulle piattaforme dichiarate.
 
-### 0.5 — Runtime e memoria
+### 0.5 — Runtime e memoria ✅ completata (v0.6)
+
+Strategia specificata in `docs/MEMORIA.md` prima di qualsiasi promessa:
+ownership via di mezzo — conteggio dei riferimenti automatico nel runtime
+C, ownership esplicita opt-in solo come design futuro. Allocazione/
+riallocazione/rilascio centralizzati (`dante_alloc`/`dante_rialloca`/
+`dante_libera`), rappresentazione documentata per testo/lista/forse e per
+i tipi 0.6, proprietà meccanica di temporanei/slot/parametri/ritorni.
+`test/memoria.js`: tutti i programmi di conformità compilati con
+ASan/UBSan/LSan (registro blocchi spento con `DANTE_VERIFICA_MEMORIA`),
+fallimenti di allocazione simulati a ogni punto
+(`DANTE_LIMITE_ALLOCAZIONI`), zero allocazioni vive a fine programma,
+aliasing/lifetime/cleanup mirati; skip grazioso senza compilatore o
+sanitizer. Limite onesto: i cicli di riferimenti non vengono raccolti
+(test dedicato, documentato).
 - Specificare ownership, borrowing o una strategia alternativa prima di promettere memory safety.
 - Centralizzare allocazione, riallocazione e rilascio nel runtime.
 - Definire la rappresentazione di stringhe, liste e valori opzionali.
@@ -60,7 +74,20 @@ Backend C completo per tutto il linguaggio di questa versione, liste incluse; AB
 
 **Completata quando:** ogni tipo runtime ha una strategia documentata di gestione memoria e i test non mostrano leak o accessi invalidi nei percorsi coperti.
 
-### 0.6 — Funzionalità general purpose
+### 0.6 — Funzionalità general purpose ✅ completata (v0.6, generics rimandati)
+
+Moduli `importa "file.dante"` con visibilità `pubblica`/privata e spazio
+dei nomi senza prefisso con collisioni controllate; `struttura`,
+`enumerazione` (anche con valori) e pattern matching `scegli`/`caso`
+esaustivo; `dizionario[K, V]` con lettura `forse`; errori come valori
+`esito[T]` con `successo`/`errore` e propagazione `prova`, coerenti con
+`forse`/niente null. Ogni funzionalità ha implementazione in interprete,
+IR verificata e backend C, documentazione in `SPECIFICA.md`, esempi in
+`esempi/` e test positivi/negativi più conformità interprete ↔ nativo.
+**Generics definiti dall'utente rimandati con decisione documentata**
+(SPECIFICA.md): la roadmap li prevede solo dopo aver stabilizzato i tipi;
+il sottoinsieme sicuro disponibile sono i parametrici incorporati
+`lista[T]`, `forse T`, `dizionario[K, V]`, `esito[T]`. Da rivedere dopo 0.7.
 - Aggiungere moduli e import con regole di visibilità.
 - Progettare struct, enum e pattern matching.
 - Aggiungere dizionari e generics solo dopo aver stabilizzato il sistema dei tipi.
@@ -95,7 +122,8 @@ Backend C completo per tutto il linguaggio di questa versione, liste incluse; AB
 
 ## Prossimo traguardo concreto
 
-Fasi 0.2–0.4 completate in v0.4 mantenendo la suite verde ed estendendola
-(conformità interprete ↔ nativo inclusa). Prossimo: 0.5 runtime e memoria —
-specificare ownership via di mezzo e centralizzare allocazione/rilascio nel
-runtime C prima di dichiarare Dante memory-safe.
+Fasi 0.2–0.6 completate in v0.6 mantenendo la suite verde ed estendendola
+(conformità interprete ↔ nativo e sanitizer inclusi). Prossimo: 0.7
+esperienza sviluppatore — CLI stabile (check/run/build/test/versione),
+formatter, linter e diagnostica strutturata/LSP; poi rivalutare i
+generics definiti dall'utente con i tipi di 0.6 in uso reale.

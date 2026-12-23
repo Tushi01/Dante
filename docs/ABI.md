@@ -1,4 +1,4 @@
-# ABI interna e backend C di Dante (0.4)
+# ABI interna e backend C di Dante (0.6)
 
 Il backend C traduce la IR tipizzata verificata (`src/ir.js`) in C11.
 Questo documento fissa la rappresentazione dei valori e la convenzione di
@@ -11,20 +11,28 @@ Ogni valore Dante è una struct passata **per valore**:
 
 ```c
 typedef struct DanteValore DanteValore;
-typedef struct {
-    DanteValore* elementi;
-    size_t lunghezza;
-    size_t capacita;
-} DanteLista;
+typedef struct DanteOggetto DanteOggetto;
 struct DanteValore {
-    int tipo;      /* DANTE_NIENTE=0, NUMERO, TESTO, BOOLEANO, LISTA, FORSE */
-    int presente;  /* solo per FORSE: 1 se c'è un valore */
+    int tipo;  /* DANTE_NIENTE=0, NUMERO, TESTO, BOOLEANO, LISTA, FORSE,
+                  DIZIONARIO, STRUTTURA, ENUMERAZIONE, ESITO */
     union {
         double numero;
-        char* testo;          /* UTF-8, NUL-terminato, immutabile */
-        int booleano;         /* 0/1 */
-        DanteLista* lista;    /* array dinamico di DanteValore, condiviso */
-        DanteValore* dentro;  /* valore presente di un forse (heap) */
+        int booleano;           /* 0/1 */
+        DanteOggetto* oggetto;  /* tipi heap, con conteggio riferimenti */
+    } v;
+};
+struct DanteOggetto {
+    long riferimenti;
+    int tipo;
+    union {
+        char* testo;  /* UTF-8, NUL-terminato, immutabile */
+        struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
+        struct { DanteValore *chiavi, *valori; size_t lunghezza, capacita; } dizionario;
+        struct { const char* nome; const char** nomi_campi;
+                 DanteValore* campi; size_t numero_campi; } struttura;
+        struct { const char* nome_tipo; const char* nome_variante; int indice;
+                 DanteValore* valori; size_t numero_valori; } enumerazione;
+        struct { DanteValore dentro; int riuscito; } contenitore; /* forse/esito */
     } v;
 };
 ```
@@ -32,10 +40,14 @@ struct DanteValore {
 | Tipo Dante | Rappresentazione |
 |---|---|
 | `numero` | `tipo=NUMERO`, `v.numero` (double IEEE 754) |
-| `testo` | `tipo=TESTO`, `v.testo` (copia heap, mai modificata) |
+| `testo` | `tipo=TESTO`, oggetto con buffer UTF-8 immutabile |
 | `booleano` | `tipo=BOOLEANO`, `v.booleano` 0/1 |
-| `lista[T]` | `tipo=LISTA`, `v.lista` condiviso tra alias; elementi `DanteValore` |
-| `forse T` | `tipo=FORSE`; `presente=0` = niente, altrimenti `v.dentro` punta a una copia heap del valore `T` |
+| `lista[T]` | `tipo=LISTA`, oggetto condiviso tra alias; elementi `DanteValore` |
+| `dizionario[K, V]` | `tipo=DIZIONARIO`, coppie chiave/valore in ordine di inserimento |
+| `struttura` | `tipo=STRUTTURA`, array di campi + nomi statici |
+| `enumerazione` | `tipo=ENUMERAZIONE`, indice variante + valori portati |
+| `forse T` | `tipo=FORSE`; oggetto nullo = niente, altrimenti contenitore con il valore `T` |
+| `esito[T]` | `tipo=ESITO`, contenitore con flag `riuscito` + valore o messaggio |
 | `niente` | `tipo=NIENTE` (anche il valore zero della struct) |
 
 Il tag `tipo` è ridondante rispetto ai tipi statici della IR: serve a
@@ -52,29 +64,40 @@ tipizzate della IR accedono direttamente al campo giusto.
   con `time(NULL)`, lo chiama e restituisce 0.
 - Variabili globali: `static DanteValore dg_nome;` (zero = niente),
   inizializzate ai valori predefiniti all'inizio di `dante_principale`
-  nell'ordine di dichiarazione. Locali e parametri: slot `dv_nome`
-  inizializzati da parametro o valore predefinito. I nomi utente non ASCII
-  o in conflitto col C sono codificati (`dv_citt_ue0_`), prefissi `df_`/
-  `dv_`/`dg_`/`dp_` evitano collisioni col runtime `dante_*`.
+  nell'ordine di dichiarazione (moduli inclusi, uniti prima della IR;
+  i nomi privati di modulo sono `modulo.nome`, codificati come gli altri).
+  Locali e parametri: slot `dv_nome` inizializzati da parametro o valore
+  predefinito. I nomi utente non ASCII o in conflitto col C sono
+  codificati (`dv_citt_ue0_`), prefissi `df_`/`dv_`/`dg_`/`dp_` evitano
+  collisioni col runtime `dante_*`.
+- **Proprietà (0.5)**: ogni temporaneo IR, slot e parametro possiede un
+  riferimento agli oggetti heap. I parametri arrivano in prestito e lo
+  slot locale li ritiene; il valore restituito trasferisce la proprietà
+  al chiamante; `prova` su errore libera gli slot locali e restituisce
+  l'esito. Dettagli e limiti in `docs/MEMORIA.md`.
 - Profondità di chiamata: contatore globale incrementato prima di ogni
   chiamata utente e decrementato dopo; oltre 1000, errore italiano con
   posizione della chiamata ed `exit(1)`, come nell'interprete.
-- Errori runtime (divisione per zero, indice fuori lista, `numero()`
-  non valido, `casuale()` non valido, memoria esaurita): messaggio su
-  stderr nel formato `Errore: Riga R, colonna C: ...` ed `exit(1)`.
-  Successo: exit code 0.
+- Errori runtime (divisione per zero, indice fuori lista, chiave assente
+  in assegnazione composta, `numero()` non valido, `casuale()` non
+  valido, memoria esaurita): messaggio su stderr nel formato
+  `Errore: Riga R, colonna C: ...` (memoria esaurita senza posizione),
+  blocchi registrati liberati, `exit(1)`. Successo: exit code 0.
 
 ## Runtime e memoria
 
 Il runtime è generato nello stesso file C (nessuna libreria da linkare
 oltre a libm): concatenazione e formato numeri (identico all'interprete),
-lunghezza/indice/confronto testi per punti di codice Unicode, liste
-dinamiche con crescita ×2, `chiedi` con lettura riga dinamica.
-Le allocazioni **non vengono liberate** in questa versione: la strategia
-di memoria (ownership via di mezzo) è la fase 0.5 della roadmap e Dante
-non è ancora dichiarato memory-safe. Nessun comportamento indefinito C
-nei percorsi coperti: divisione/modulo per zero, indici e conversioni
-sono controllati prima dell'operazione.
+lunghezza/indice/confronto testi per punti di codice Unicode, liste e
+dizionari dinamici con crescita ×2, `chiedi` con lettura riga dinamica.
+Memoria a **conteggio dei riferimenti** (0.5): allocazione/riallocazione/
+rilascio centralizzati in `dante_alloc`/`dante_rialloca`/`dante_libera`,
+rilascio deterministico di temporanei, slot e contenitori; verifica con
+ASan/UBSan/LSan su tutti i programmi di conformità in `test/memoria.js`.
+Strategia, ganci di test e limiti onesti (cicli non raccolti) in
+`docs/MEMORIA.md`. Nessun comportamento indefinito C nei percorsi
+coperti: divisione/modulo per zero, indici, chiavi e conversioni sono
+controllati prima dell'operazione.
 
 ## Compilazione
 

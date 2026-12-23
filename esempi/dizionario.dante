@@ -1,0 +1,18 @@
+# Dizionari: chiavi testo/numero/booleano, valori tipizzati.
+# Leggere una chiave assente dà niente (un forse), mai null.
+prezzi = {"pane": 2, "latte": 1, "uova": 3}
+prezzi["caffe"] = 4
+prezzi["pane"] += 1
+
+scrivi prezzi
+scrivi "prodotti:", lunghezza(prezzi)
+scrivi "pane:", oppure(prezzi["pane"], 0)
+scrivi "vino:", prezzi["vino"]
+scrivi "c'è il latte?", contiene(prezzi, "latte")
+
+per prodotto in prezzi {
+    scrivi prodotto, "costa", oppure(prezzi[prodotto], 0)
+}
+
+rimuovi(prezzi, "uova")
+scrivi "dopo la rimozione:", chiavi(prezzi)
