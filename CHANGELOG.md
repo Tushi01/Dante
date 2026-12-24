@@ -8,6 +8,14 @@ state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
 ## [Non rilasciato] - Dante Systems (branch feat/systems-bare-metal)
+Systems 2.0 M6: driver modulari Dante (interfaccia
+inizializza->codice errore in docs/DRIVER.md), PIT estratto in
+modulo, enumerazione PCI reale (config 0xCF8/0xCFC, BAR letti,
+coppia config atomica rispetto a IRQ), block device ATA PIO LBA28
+(IDENTIFY, lettura/scrittura settore+flush provate in QEMU su
+immagine file, assente/ATAPI dichiarati), intrinseci porta u16
+(nomi riservati nuovi, breaking minore dichiarato). virtio-blk e
+APIC rimandati con motivazione tecnica (docs/DRIVER.md), PIC resta.
 Systems 2.0 M3-M5: backend ELF W^X (segmenti RX/RW, alias
 x86_64-freestanding, --mappa, build deterministica), boot con
 guardia CPUID/long-mode (BOOT-NO-LM), flag Multiboot mappa, GDT

@@ -186,3 +186,36 @@ AArch64, hardware reale: NOT TESTED).
   malloc, single-core, handler demand scritto dal kernel, boot
   RWX transitorio se la VM non viene inizializzata, hardware
   reale e CI QEMU NOT TESTED (workflow non pushato).
+
+## Esiti M6 (Systems 2.0, questo branch)
+
+Nota: anche M6 segue la missione (interrupt/driver), non la tabella
+M1-M12 sopra (ring 3 resta NOT TESTED).
+
+- Interfaccia driver modulare in Dante (`docs/DRIVER.md`):
+  `<nome>_inizializza -> u64` idempotente, codici errore
+  1/2/3/4/5 dichiarati, sincronizzazione per driver; COM1/PS2
+  allineati, PIT estratto da principale in `pit.dante`.
+- PCI reale: config meccanismo 1 via intrinseci u32 esistenti,
+  scan 256x32xfunzioni multifunzione, vendor/device/classe/BAR0-5
+  in tabella heap verificata (32 voci + troncati), argomenti fuori
+  range rifiutati, coppia indirizzo+dati atomica cli/IF.
+- Block device ATA PIO LBA28 (scelta motivata vs virtio-blk legacy
+  in docs/DRIVER.md), nuovi intrinseci tipizzati porta u16
+  verificati in tipi/IR/interprete/emitter; IDENTIFY, lettura/
+  scrittura settore, FLUSH, timeout limitati, buffer del driver.
+- APIC valutato e rimandato dichiarato: MMIO 0xFEE00000 fuori
+  identity map, `mappa_pagina` rifiuta pa>=1 GiB e manca PCD/PWT;
+  servono mappa_mmio dedicata, intrinseci MSR, ACPI MADT per
+  IOAPIC. PIC resta, nessuna simulazione.
+- Revisione avversaria: race config/IRQ (fix cli atomico +
+  regressione QEMU 1 kHz handler legge config), ERR dopo FLUSH
+  non controllato (fix), buffer disco da handler (guard),
+  ATAPI/slave-assente sonde QEMU pulite. Reviewer indipendente non
+  spawnabile a questa profondita: revisione con sonde concrete,
+  dichiarata.
+- Test QEMU reali: sistemi 42 PASS/0 FAIL/0 SKIP (PCI host/IDE
+  reali, DISCO-OK con scrittura verificata nel file immagine,
+  DISCO-ASSENTE-4 senza disco e con ATAPI). Suite completa: vedi
+  STATO. Limiti: niente virtio/DMA/APIC/filesystem su disco,
+  hardware reale e CI QEMU NOT TESTED.

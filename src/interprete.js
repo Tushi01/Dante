@@ -759,7 +759,7 @@ class Interprete {
         valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
       };
     }
-    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',

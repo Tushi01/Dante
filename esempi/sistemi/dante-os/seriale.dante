@@ -35,15 +35,17 @@ pubblica funzione seriale_scrivi_u64(valore: u64) {
     seriale_scrivi_cifra(u8(valore % u64(10)))
 }
 
-pubblica funzione seriale_inizializza() {
+pubblica funzione seriale_inizializza() -> u64 {
+    # M6 interfaccia driver (docs/DRIVER.md): 0 ok (anche se gia
+    # inizializzato: idempotente), 1 partizione heap non valida
     se pronto_rx {
-        restituisci
+        restituisci u64(0)
     }
     pericoloso {
         base_rx = inizio_heap() + usize(106496)
         # K02 layout assert: ring entro partizione 104..128 KiB
         se base_rx + usize(256) > inizio_heap() + usize(131072) o base_rx + usize(256) > fine_heap() {
-            restituisci
+            restituisci u64(1)
         }
         # UART 16550: 115200 8N1, FIFO on, IRQ RX, OUT2 per IRQ su bus ISA
         scrivi_porta_u8(u16(1017), u8(0))
@@ -56,6 +58,7 @@ pubblica funzione seriale_inizializza() {
         scrivi_porta_u8(u16(1017), u8(1))
     }
     pronto_rx = vero
+    restituisci u64(0)
 }
 
 pubblica funzione seriale_gestisci() {

@@ -140,6 +140,9 @@ const PROVE_QEMU = [
   'boot QEMU M4: CPU senza long mode, BOOT-NO-LM dichiarato',
   'boot QEMU M5: memoria virtuale W^X, demand RO/NX, unmap+TLB, guard',
   'boot QEMU K02: heap azzerato al boot',
+  'boot QEMU M6: PCI enumerazione + disco ATA PIO lettura/scrittura',
+  'boot QEMU M6: disco assente dichiarato, niente hang',
+  'boot QEMU M6: CD-ROM ATAPI rifiutato dichiarato, niente hang',
 ];
 const mancanti = ['ld', 'objcopy', 'readelf', 'nm']
   .filter((s) => !haStrumento(s));
@@ -495,6 +498,62 @@ if (mancanti.length) {
         { encoding: 'utf8', timeout: 8000 });
       assert.strictEqual(r.stdout, 'BOOT-NO-LM\n');
     });
+    prova('boot QEMU M6: PCI enumerazione + disco ATA PIO lettura/scrittura', () => {
+      // immagine disco reale creata dal test: settore 0 magic DANTE-M6
+      // + pattern i%251 + firma 55AA; il kernel scrive il settore 1,
+      // flush, rilegge; qui si verifica anche il file dopo il boot
+      // (persistenza sul supporto, non solo cache del dispositivo).
+      const boot = costruisciEsempio('disco');
+      const immagine = path.join(dir, 'disco-m6.img');
+      const img = Buffer.alloc(1024 * 1024);
+      img.write('DANTE-M6', 0, 'ascii');
+      for (let i = 16; i < 510; i++) img[i] = i % 251;
+      img[510] = 0x55; img[511] = 0xAA;
+      fs.writeFileSync(immagine, img);
+      const r = spawnSync('qemu-system-x86_64',
+        ['-kernel', boot, '-serial', 'stdio', '-display', 'none',
+         '-monitor', 'none', '-nic', 'none', '-vga', 'none',
+         '-drive', `file=${immagine},format=raw,if=ide,index=0`,
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 20000 });
+      // conta dispositivi e BAR4 dipendono dalla macchina QEMU:
+      // formato asserito; host bridge e IDE sono gli ID reali noti
+      assert.match(r.stdout,
+        /^PCI-[0-9]+\nHOST-8086-1237\nIDE-8086-7010-BAR4-[0-9a-f]{8}\nSETTORI-2048\nDISCO-OK\n$/);
+      assert.strictEqual(r.status, 1);
+      const dopo = fs.readFileSync(immagine);
+      assert.strictEqual(dopo.toString('ascii', 0, 8), 'DANTE-M6');
+      assert.strictEqual(dopo.toString('ascii', 512, 520), 'SCRITTO!');
+      for (let i = 8; i < 512; i++)
+        assert.strictEqual(dopo[512 + i], 255 - (i % 256), `byte ${i}`);
+    });
+    prova('boot QEMU M6: disco assente dichiarato, niente hang', () => {
+      const r = spawnSync('qemu-system-x86_64',
+        ['-kernel', path.join(dir, 'disco.boot.elf'),
+         '-serial', 'stdio', '-display', 'none', '-monitor', 'none',
+         '-nic', 'none', '-vga', 'none',
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 20000 });
+      assert.match(r.stdout,
+        /^PCI-[0-9]+\nHOST-8086-1237\nIDE-8086-7010-BAR4-[0-9a-f]{8}\nDISCO-ASSENTE-4\n$/);
+      assert.strictEqual(r.status, 1);
+    });
+    prova('boot QEMU M6: CD-ROM ATAPI rifiutato dichiarato, niente hang', () => {
+      // revisione avversaria M6: ATAPI sul master primario non deve
+      // essere scambiato per disco ATA ne bloccare IDENTIFY
+      const cd = path.join(dir, 'cd-m6.iso');
+      fs.writeFileSync(cd, Buffer.alloc(1024 * 1024));
+      const r = spawnSync('qemu-system-x86_64',
+        ['-kernel', path.join(dir, 'disco.boot.elf'),
+         '-serial', 'stdio', '-display', 'none', '-monitor', 'none',
+         '-nic', 'none', '-vga', 'none',
+         '-drive', `file=${cd},format=raw,if=ide,index=0,media=cdrom`,
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 20000 });
+      assert.match(r.stdout,
+        /^PCI-[0-9]+\nHOST-8086-1237\nIDE-8086-7010-BAR4-[0-9a-f]{8}\nDISCO-ASSENTE-4\n$/);
+      assert.strictEqual(r.status, 1);
+    });
   }
 }
 
@@ -832,6 +891,35 @@ prova('M4 intrinseci CR/CPUID/NX/TLB/confini: pericoloso e tipi', () => {
     'funzione avvio() { pericoloso { x: booleano = abilita_nx() } }')));
   tipoFalso.funzioni[0].corpo[0].corpo[0].expr.tipo = 'u64';
   assert.throws(() => verificaIRSystems(tipoFalso), /abilita_nx restituisce booleano/);
+});
+
+prova('M6 intrinseci porta u16 e moduli driver pci/disco/pit', () => {
+  assert.throws(() => controllaTipi(
+    'funzione avvio() { x: u16 = leggi_porta_u16(u16(496)) }'), /pericoloso/);
+  assert.throws(() => controllaTipi(
+    'funzione avvio() { pericoloso { scrivi_porta_u16(u16(496), u8(1)) } }'),
+    /scrivi_porta_u16" vuole \(u16, u16\)/);
+  assert.throws(() => eseguiDante(
+    'funzione f() { pericoloso { x: u16 = leggi_porta_u16(u16(496)) } }\nf()'),
+    /intrinseco hardware/);
+  const ir = generaIRSystems(
+    'funzione avvio() {\n pericoloso {\n  x: u16 = leggi_porta_u16(u16(496))\n  scrivi_porta_u16(u16(496), x)\n }\n}');
+  const fuori = JSON.parse(JSON.stringify(ir));
+  fuori.funzioni[0].corpo = fuori.funzioni[0].corpo[0].corpo;
+  assert.throws(() => verificaIRSystems(fuori), /fuori da pericoloso/);
+  const tipoFalso = JSON.parse(JSON.stringify(ir));
+  tipoFalso.funzioni[0].corpo[0].corpo[0].expr.tipo = 'u32';
+  assert.throws(() => verificaIRSystems(tipoFalso),
+    /leggi_porta_u16 restituisce u16/);
+  // moduli driver M6 composti: C con inw/outw e porte config PCI,
+  // nessuna logica hardware fuori da pericoloso (verificatore IR)
+  const principale = path.join(__dirname, '..', 'esempi', 'sistemi', 'disco.dante');
+  const c = generaCFreestanding(generaIRSystems(
+    fs.readFileSync(principale, 'utf8'), principale));
+  for (const atteso of ['inw', 'outw', 'dante_leggi_porta_u16',
+      'dante_scrivi_porta_u32', 'df_pci__inizializza',
+      'df_disco__leggi', 'df_disco__scrivi'])
+    assert.ok(c.includes(atteso), atteso);
 });
 
 console.log(`\nsistemi: ${passati} PASS, 0 FAIL, ${saltati} SKIP`);

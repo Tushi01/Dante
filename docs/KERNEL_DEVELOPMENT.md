@@ -18,7 +18,10 @@ moduli Dante importati); M14 Dante OS composto: shell su seriale
 COM1 (RX a IRQ4 con ring buffer) che compone scheduler, timer,
 tastiera e ramfs, transcript QEMU esatta in `test/sistemi.js`.
 Systems 2.0: audit M0 in `docs/SYSTEMS_AUDIT.md`, poi M1 (CI/test con
-QEMU) e M2 (hardening compilatore/kernel base). Test:
+QEMU), M2 (hardening compilatore/kernel base), M3 backend ELF W^X,
+M4 boot/panic registri, M5 memoria virtuale Dante, M6 driver
+modulari PCI + disco ATA PIO (`docs/DRIVER.md`, APIC/virtio rimandati
+dichiarati). Test:
 `node test/sistemi.js` (vedi `docs/QEMU_TESTING.md`).
 Bootloader dedicato (Limine o proprio) solo dopo la base stabile:
 oggi boot Multiboot1 via QEMU, dichiarato.

@@ -58,7 +58,7 @@ const NOMI_RISERVATI = new Set([
   // systems: nomi dei tipi fissi e degli intrinseci (rottura minore dichiarata)
   ...Object.keys(TIPI_BASSI), 'bool', 'puntatore', 'dimensione_di',
   'allineamento_di', 'leggi_porta_u8', 'scrivi_porta_u8',
-  'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
+  'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
   'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
   'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
@@ -1665,7 +1665,7 @@ class ControlloreTipi {
       expr.conversioneBassa = expr.nome;
       return expr.nome;
     }
-    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
         'maschera_irq', 'info_multiboot', 'magic_multiboot',
@@ -1687,6 +1687,8 @@ class ControlloreTipi {
       };
       if (expr.nome === 'leggi_porta_u8') { vuole(1, ['u16']); return 'u8'; }
       if (expr.nome === 'scrivi_porta_u8') { vuole(2, ['u16', 'u8']); return 'niente'; }
+      if (expr.nome === 'leggi_porta_u16') { vuole(1, ['u16']); return 'u16'; }
+      if (expr.nome === 'scrivi_porta_u16') { vuole(2, ['u16', 'u16']); return 'niente'; }
       if (expr.nome === 'leggi_porta_u32') { vuole(1, ['u16']); return 'u32'; }
       if (expr.nome === 'scrivi_porta_u32') { vuole(2, ['u16', 'u32']); return 'niente'; }
       if (['carica_idt', 'abilita_interrupt', 'disabilita_interrupt',

@@ -11,10 +11,17 @@
 # panic informato con CR2, non corruzione silenziosa.
 # Comandi: aiuto, elenco, crea NOME, scrivi NOME TESTO, leggi NOME,
 # tick, task, esci. Nomi ramfs 1-4 caratteri [a-z0-9].
+# M6: driver modulari (docs/DRIVER.md) pit/pci/disco composti allo
+# boot con IF=0 e VM attiva; partizioni heap: tabella+stack 0..104
+# KiB, RX+riga 104..128 KiB, ramfs 128 KiB..197632, tabella PCI
+# 197632..200704, buffer disco 200704..201216, bitmap 256 KiB.
 importa "seriale.dante"
 importa "tastiera.dante"
 importa "ramfs.dante"
 importa "memoria.dante"
+importa "pit.dante"
+importa "pci.dante"
+importa "disco.dante"
 
 tick: u64 = u64(0)
 corrente: u64 = u64(0)
@@ -606,7 +613,9 @@ funzione avvio() {
     se ramfs_scrivi(nota, u64(0), 'C') == falso o ramfs_scrivi(nota, u64(1), 'I') == falso o ramfs_scrivi(nota, u64(2), 'A') == falso o ramfs_scrivi(nota, u64(3), 'O') == falso {
         ok = falso
     }
-    seriale_inizializza()
+    se seriale_inizializza() != u64(0) o tastiera_inizializza() != u64(0) {
+        ok = falso
+    }
     pericoloso {
         tabella = inizio_heap()
         riga = inizio_heap() + usize(106752)
@@ -628,9 +637,18 @@ funzione avvio() {
             ok = falso
         }
         rimappa_pic()
-        scrivi_porta_u8(u16(67), u8(54))
-        scrivi_porta_u8(u16(64), u8(156))
-        scrivi_porta_u8(u16(64), u8(46))
+        # M6 driver polling con IF=0, VM attiva: PCI deve enumerare,
+        # disco assente (4) e lecito senza supporto attaccato
+        se pci_inizializza() != u64(0) o pci_conta() == u64(0) {
+            ok = falso
+        }
+        codice_disco: u64 = disco_inizializza()
+        se codice_disco != u64(0) e codice_disco != u64(4) {
+            ok = falso
+        }
+        se pit_inizializza(u64(11932)) != u64(0) {
+            ok = falso
+        }
         smaschera_irq(u8(0))
         smaschera_irq(u8(1))
         smaschera_irq(u8(4))

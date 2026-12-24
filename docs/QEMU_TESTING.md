@@ -50,5 +50,8 @@ Output seriale COM1 confrontato byte a byte (transcript Dante OS
 esatta salvo tick/battiti, valori temporali asseriti per
 formato/minimo), uscita pulita via `isa-debug-exit` (status 1),
 input reale: seriale via socket Unix (IRQ4) e tastiera PS/2 via
-monitor `sendkey` (IRQ1). Timeout su ogni boot: un hang è un FAIL,
-non un'attesa infinita.
+monitor `sendkey` (IRQ1). M6: boot con immagine disco IDE raw creata
+dal test (magic/pattern, scrittura settore verificata anche nel file
+dopo il boot), boot senza disco e con CD-ROM ATAPI (errore dichiarato,
+niente hang), enumerazione PCI con ID reali host/IDE asseriti.
+Timeout su ogni boot: un hang è un FAIL, non un'attesa infinita.

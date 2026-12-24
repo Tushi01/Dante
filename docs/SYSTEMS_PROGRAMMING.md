@@ -44,7 +44,8 @@ funzione avvio() {
   wrap, `i8(-5)`, `dimensione_di(...)`, puntatore costante
   `puntatore[u8](usize(4096))`, riferimento a globale precedente).
 - Intrinseci (solo in `pericoloso`): `leggi_porta_u8(u16) -> u8`,
-  `scrivi_porta_u8(u16, u8)`, `leggi_porta_u32(u16) -> u32`,
+  `scrivi_porta_u8(u16, u8)`, `leggi_porta_u16(u16) -> u16`,
+  `scrivi_porta_u16(u16, u16)` (M6, data port ATA), `leggi_porta_u32(u16) -> u32`,
   `scrivi_porta_u32(u16, u32)`, `leggi_volatile(puntatore[T]) -> T`,
   `scrivi_volatile(puntatore[T], T)`, `carica_idt()`,
   `abilita_interrupt()`, `disabilita_interrupt()`, `rimappa_pic()`,
@@ -292,3 +293,23 @@ mappa fallita pulita. Dante OS gira con VM attiva e guard task
 scollegate (transcript shell esatta). Limiti: niente demand
 automatico generico (lo scrive l'handler del kernel), niente
 swap/COW/processi, malloc generale assente.
+
+## Driver PCI e disco (Systems 2.0 M6)
+
+Architettura e interfaccia comune in `docs/DRIVER.md`
+(`<nome>_inizializza -> u64` codice errore, idempotente, errori come
+valori, sincronizzazione dichiarata per driver). Moduli nuovi:
+`pit.dante` (PIT estratto da principale), `pci.dante` (enumerazione
+meccanismo 1 0xCF8/0xCFC, scan bus/slot/funzioni multifunzione,
+vendor/device/classe/BAR letti, coppia config atomica cli/IF),
+`disco.dante` (ATA PIO LBA28 master primario, IDENTIFY, lettura/
+scrittura settore con FLUSH, timeout limitati). Scelta ATA invece di
+virtio-blk legacy e APIC rimandato (MMIO fuori identity map,
+`mappa_pagina` rifiuta pa>=1 GiB e manca PCD/PWT, servono
+`mappa_mmio`+MSR+ACPI MADT; PIC resta): motivazioni in
+`docs/DRIVER.md`. Dante OS compone pit/pci/disco allo boot con IF=0
+e VM attiva (disco assente lecito). Provato in QEMU
+(`esempi/sistemi/disco.dante`): host 8086:1237 e IDE 8086:7010 reali
+con BAR4, magic/pattern settore 0, scrittura settore 1 verificata
+anche nel file immagine, disco assente e ATAPI errore dichiarato,
+race config/IRQ a 1 kHz senza letture incrociate.

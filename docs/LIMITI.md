@@ -209,7 +209,12 @@ supportata senza implementazione, documentazione e test
   AArch64/RISC-V (pianificati), LLVM. Systems 2.0 M3-M5: segmenti
   ELF W^X, guardia CPUID, panic CR2/registri, intrinseci
   CR/CPUID/NX/TLB, memoria virtuale Dante con guard page e demand
-  da handler (modulo memoria, Dante OS la attiva); programmi che
+  da handler (modulo memoria, Dante OS la attiva). Systems 2.0 M6:
+  driver modulari pit/pci (enumerazione reale, BAR letti) e disco
+  ATA PIO LBA28 (lettura/scrittura settore provate in QEMU su
+  immagine file), intrinseci porta u16; virtio-blk e APIC rimandati
+  dichiarati (docs/DRIVER.md), disco solo master primario LBA28
+  polling, niente filesystem su disco; programmi che
   non la inizializzano restano su identity-map boot RWX dichiarata.
   Identity-map 1 GiB, stack
   64 KiB fisso, mappa Multiboot letta dall'allocatore: adatto a QEMU,

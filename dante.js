@@ -2648,7 +2648,7 @@ const NOMI_RISERVATI = new Set([
   // systems: nomi dei tipi fissi e degli intrinseci (rottura minore dichiarata)
   ...Object.keys(TIPI_BASSI), 'bool', 'puntatore', 'dimensione_di',
   'allineamento_di', 'leggi_porta_u8', 'scrivi_porta_u8',
-  'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
+  'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
   'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
   'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
@@ -4255,7 +4255,7 @@ class ControlloreTipi {
       expr.conversioneBassa = expr.nome;
       return expr.nome;
     }
-    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
         'maschera_irq', 'info_multiboot', 'magic_multiboot',
@@ -4277,6 +4277,8 @@ class ControlloreTipi {
       };
       if (expr.nome === 'leggi_porta_u8') { vuole(1, ['u16']); return 'u8'; }
       if (expr.nome === 'scrivi_porta_u8') { vuole(2, ['u16', 'u8']); return 'niente'; }
+      if (expr.nome === 'leggi_porta_u16') { vuole(1, ['u16']); return 'u16'; }
+      if (expr.nome === 'scrivi_porta_u16') { vuole(2, ['u16', 'u16']); return 'niente'; }
       if (expr.nome === 'leggi_porta_u32') { vuole(1, ['u16']); return 'u32'; }
       if (expr.nome === 'scrivi_porta_u32') { vuole(2, ['u16', 'u32']); return 'niente'; }
       if (['carica_idt', 'abilita_interrupt', 'disabilita_interrupt',
@@ -5307,7 +5309,7 @@ class Interprete {
         valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
       };
     }
-    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
@@ -6230,7 +6232,7 @@ function generaIR(sorgente, nomeFile, opzioni = {}) {
     visti.add(v);
     if (v.tipo === 'pericoloso' || v.tipo === 'conversione_puntatore' ||
         v.conversioneBassa || v.tipoArgomento ||
-        ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+        ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
@@ -10867,7 +10869,8 @@ const TARGET = {
   endian: 'little', bitPuntatore: 64, formatoOggetto: 'ELF64',
 };
 
-const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32',
+const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16',
+  'scrivi_porta_u16', 'leggi_porta_u32',
   'scrivi_porta_u32', 'leggi_volatile', 'scrivi_volatile', 'carica_idt',
   'abilita_interrupt', 'disabilita_interrupt', 'rimappa_pic',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
@@ -10878,6 +10881,7 @@ const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
   'chiama_indirizzo'];
 const ARITA_INTRINSECI = { leggi_porta_u8: 1, scrivi_porta_u8: 2,
+  leggi_porta_u16: 1, scrivi_porta_u16: 2,
   leggi_porta_u32: 1, scrivi_porta_u32: 2, leggi_volatile: 1,
   scrivi_volatile: 2, carica_idt: 0, abilita_interrupt: 0,
   disabilita_interrupt: 0, rimappa_pic: 0, smaschera_irq: 1,
@@ -11406,6 +11410,7 @@ function verificaIRSystems(ir) {
       return e.tipo;
     }
     const attesi = { leggi_porta_u8: ['u16'], scrivi_porta_u8: ['u16', 'u8'],
+      leggi_porta_u16: ['u16'], scrivi_porta_u16: ['u16', 'u16'],
       leggi_porta_u32: ['u16'], scrivi_porta_u32: ['u16', 'u32'],
       carica_idt: [], abilita_interrupt: [], disabilita_interrupt: [],
       rimappa_pic: [], smaschera_irq: ['u8'], maschera_irq: ['u8'],
@@ -11417,7 +11422,8 @@ function verificaIRSystems(ir) {
       cpuid_eax: ['u32'], cpuid_edx: ['u32'], cpuid_ecx: ['u32'], inizio_testo: [],
       fine_testo: [], inizio_dati: [], fine_dati: [], guardia_stack: [],
       chiama_indirizzo: ['usize'] }[e.nome];
-    const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u32: 'u32',
+    const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u16: 'u16',
+      leggi_porta_u32: 'u32',
       info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
       inizio_heap: 'usize', fine_heap: 'usize',
       leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
@@ -11605,6 +11611,8 @@ function generaCFreestanding(ir) {
         const args = e.argomenti.map(exprC);
         if (e.nome === 'leggi_porta_u8') return `dante_leggi_porta_u8(${args[0]})`;
         if (e.nome === 'scrivi_porta_u8') return `dante_scrivi_porta_u8(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_porta_u16') return `dante_leggi_porta_u16(${args[0]})`;
+        if (e.nome === 'scrivi_porta_u16') return `dante_scrivi_porta_u16(${args[0]}, ${args[1]})`;
         if (e.nome === 'leggi_porta_u32') return `dante_leggi_porta_u32(${args[0]})`;
         if (e.nome === 'scrivi_porta_u32') return `dante_scrivi_porta_u32(${args[0]}, ${args[1]})`;
         if (e.nome === 'carica_idt') return 'dante_carica_idt()';
@@ -11702,6 +11710,14 @@ function generaCFreestanding(ir) {
     '}',
     'static inline void dante_scrivi_porta_u8(uint16_t porta, uint8_t valore) {',
     '    __asm__ volatile ("outb %0, %1" : : "a"(valore), "Nd"(porta));',
+    '}',
+    'static inline uint16_t dante_leggi_porta_u16(uint16_t porta) {',
+    '    uint16_t valore;',
+    '    __asm__ volatile ("inw %1, %0" : "=a"(valore) : "Nd"(porta));',
+    '    return valore;',
+    '}',
+    'static inline void dante_scrivi_porta_u16(uint16_t porta, uint16_t valore) {',
+    '    __asm__ volatile ("outw %0, %1" : : "a"(valore), "Nd"(porta));',
     '}',
     'static inline uint32_t dante_leggi_porta_u32(uint16_t porta) {',
     '    uint32_t valore;',

@@ -1,8 +1,17 @@
 # Dante OS M13: driver tastiera PS/2 (modulo Dante).
 # gestore_interrupt del kernel chiama tastiera_gestisci() su vettore 33;
 # il driver conserva l'ultimo make code, leggi_tasto() lo consuma.
+# M6 interfaccia driver (docs/DRIVER.md): tastiera_inizializza() -> u64
+# (0 ok, idempotente: azzera stato, nessun accesso hardware: il
+# controller PS/2 e gia attivo da firmware/QEMU, dichiarato).
 ultimo_scancode: u64 = u64(0)
 esteso: booleano = falso
+
+pubblica funzione tastiera_inizializza() -> u64 {
+    ultimo_scancode = u64(0)
+    esteso = falso
+    restituisci u64(0)
+}
 
 pubblica funzione tastiera_gestisci() {
     pericoloso {
