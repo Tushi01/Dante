@@ -191,6 +191,25 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC, richiesto) {
       `Errore: rifiuto di sovrascrivere ${fileC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
     process.exit(2);
   }
+  // Windows: fileC e' <nome>.exe.c, ma un <nome>.c scritto a mano
+  // accanto all'uscita resta protetto come su POSIX (D-03 uniforme)
+  const baseC = eseguibile.replace(/\.exe$/i, '') + '.c';
+  if (baseC !== fileC && stato(baseC)) {
+    let generato = false;
+    try {
+      const fd = fs.openSync(baseC, 'r');
+      const buf = Buffer.alloc(200);
+      const letti = fs.readSync(fd, buf, 0, 200, 0);
+      fs.closeSync(fd);
+      generato = buf.slice(0, letti).toString('utf8')
+        .includes('Generato dal compilatore Dante');
+    } catch { generato = false; }
+    if (!generato) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${baseC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
   if (statoExe && !cGenerato) {
     console.error(
       `Errore: rifiuto di sovrascrivere ${eseguibile}: esiste già e non è un precedente eseguibile Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
