@@ -26,7 +26,9 @@ supportata senza implementazione, documentazione e test
   tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
   completa verde sulle tre piattaforme, installazione verificata su
   Linux, macOS e Windows, release deterministica verificata in CI.
-  1.0.2 è stabile; resta NOT TESTED solo il nativo Windows (sotto).
+  1.0.3 è la versione corrente (patch di correttezza dopo audit
+  tecnico del 2026-12-24, vedi CHANGELOG); resta NOT TESTED solo il
+  nativo Windows (sotto).
 
 ## Limiti del linguaggio
 
@@ -60,8 +62,16 @@ supportata senza implementazione, documentazione e test
 - Ownership esplicita opt-in: **design futuro, non implementata**.
   Dante non dichiara una prova formale di memory safety: dichiara
   sicurezza automatica nei percorsi coperti dai sanitizer.
-- Annidamenti estremi possono esaurire lo stack C nel rilascio
-  ricorsivo; dizionari a ricerca lineare (niente hash map).
+- Il rilascio dei valori è iterativo (niente segfault su catene
+  profonde, corretto in 1.0.3); dizionari a ricerca lineare
+  (niente hash map). Il frontend rifiuta programmi annidati oltre
+  300 livelli con errore italiano (1.0.3).
+- **Soundness di `sconosciuto` (audit A1, aperto)**: un contenitore
+  vuoto raggiunto tramite alias può ricevere valori di tipi misti
+  accettati dal controllo statico, con divergenza interprete/nativo.
+  È il limite di correttezza più importante rimasto: la proposta
+  tecnica (metavariabili + vincoli) attende approvazione e non è
+  inclusa in 1.0.3, che non cambia la semantica del linguaggio.
 - Backend solo C: **niente LLVM** (futuro, non promesso). MSVC non
   supportato: serve un compilatore C11 gcc/clang (MinGW su Windows:
   NOT TESTED, vedi sotto).

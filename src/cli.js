@@ -20,16 +20,20 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.0.2';
-const VERSIONE_NUMERICA = '1.0.2'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.0.3';
+const VERSIONE_NUMERICA = '1.0.3'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  dante esegui [programma.dante] [--traccia]   esegui con l'interprete
+  dante esegui [programma.dante] [--traccia] [--json]
+                                               esegui con l'interprete
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
                                                compila in nativo via C (cc);
-                                               --debug: -g -O0 e righe Dante in gdb
+                                               --debug: -g -O0 e righe Dante in gdb;
+                                               rifiuta di sovrascrivere il sorgente
+                                               o file esistenti (ricostruire lo stesso
+                                               eseguibile Dante è invece consentito)
   dante testa [file.dante|cartella]            esegue i test (test/*.dante del progetto)
   dante formatta [programma.dante] [--scrivi|--verifica]
                                                formatta (stdout, sul file, o controlla)
@@ -56,11 +60,15 @@ function leggiSorgente(fs, file) {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch (e) {
-    if (e.code === 'ENOENT') {
+    // D-10: errori del file system tradotti, niente messaggi Node grezzi
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR')
       console.error(`Errore: file non trovato: ${file}`);
-      process.exit(2);
-    }
-    console.error(`Errore: non riesco a leggere ${file}: ${e.message}`);
+    else if (e.code === 'EISDIR')
+      console.error(`Errore: ${file} è una cartella, non un file .dante`);
+    else if (e.code === 'EACCES' || e.code === 'EPERM')
+      console.error(`Errore: non ho il permesso di leggere ${file}`);
+    else
+      console.error(`Errore: non riesco a leggere ${file} (codice ${e.code || 'sconosciuto'})`);
     process.exit(2);
   }
 }
@@ -90,16 +98,73 @@ function verificaProgettoDelFile(path, file) {
   return trovato;
 }
 
+// D-03: "costruisci" non sovrascrive mai il sorgente né file esistenti.
+// Unica eccezione: ricostruire lo stesso eseguibile Dante, riconosciuto
+// dalla coppia eseguibile + <eseguibile>.c con l'intestazione generata.
+function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
+  const path = require('path');
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    try { assoluto = fs.realpathSync(assoluto); } catch { /* non esiste */ }
+    return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
+  };
+  const sorgente = canonico(file);
+  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere il sorgente ${file}: scegli un altro nome per l'eseguibile (dante costruisci ${file} --uscita <nome>)`);
+    process.exit(2);
+  }
+  const stato = (percorso) => {
+    try { return fs.lstatSync(percorso); } catch { return null; }
+  };
+  const statoExe = stato(eseguibile);
+  const statoC = stato(fileC);
+  for (const [percorso, st] of [[eseguibile, statoExe], [fileC, statoC]]) {
+    if (st && st.isSymbolicLink()) {
+      console.error(
+        `Errore: rifiuto di scrivere su ${percorso}: è un collegamento simbolico; rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    if (st && !st.isFile()) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è un file; scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
+  let cGenerato = false;
+  if (statoC) {
+    try {
+      const fd = fs.openSync(fileC, 'r');
+      const buf = Buffer.alloc(200);
+      const letti = fs.readSync(fd, buf, 0, 200, 0);
+      fs.closeSync(fd);
+      cGenerato = buf.slice(0, letti).toString('utf8')
+        .includes('Generato dal compilatore Dante');
+    } catch { cGenerato = false; }
+  }
+  if (statoC && !cGenerato) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere ${fileC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+  if (statoExe && !cGenerato) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere ${eseguibile}: esiste già e non è un precedente eseguibile Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+}
+
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
   let eseguibile = eseguibileArg || file.replace(/\.dante$/, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
   const codiceC = generaC(sorgente, file, { debug: !!opzioni.debug });
   try {
     fs.writeFileSync(fileC, codiceC);
   } catch (e) {
-    console.error(`Errore: non riesco a scrivere il sorgente C ${fileC}: ${e.message}`);
+    console.error(`Errore: non riesco a scrivere il sorgente C ${fileC} (codice ${e.code || 'sconosciuto'})`);
     process.exit(1);
   }
   const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
@@ -130,55 +195,131 @@ function erroreUso(messaggio) {
   process.exit(2);
 }
 
-// analizza argv in { posizionali, flag }
+// D-09: analizza argv in { posizionali, flag, flagPresenti }; opzioni
+// sconosciute sono un errore d'uso, non vengono ingoiate in silenzio
 function leggiArgomenti(argv) {
   const flag = {};
+  const flagPresenti = [];
   const posizionali = [];
+  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica'];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (['--json', '--traccia', '--debug', '--scrivi', '--verifica'].includes(arg))
+    if (booleane.includes(arg)) {
       flag[arg.slice(2)] = true;
-    else if (arg === '--uscita' || arg === '-o') {
-      if (!argv[i + 1]) erroreUso(`${arg} vuole il nome dell'eseguibile`);
+      if (!flagPresenti.includes(arg)) flagPresenti.push(arg);
+    } else if (arg === '--uscita' || arg === '-o') {
+      if (flag.uscita !== undefined)
+        erroreUso('--uscita è stata data due volte: scegli un solo nome per l\'eseguibile');
+      if (!argv[i + 1] || argv[i + 1].startsWith('-'))
+        erroreUso(`${arg} vuole il nome dell'eseguibile`);
       flag.uscita = argv[++i];
+      flagPresenti.push('--uscita');
+    } else if (arg.startsWith('-') &&
+        !['--compila', '--ir', '--controlla', '--versione', '--aiuto',
+          '-v', '-h', '--help'].includes(arg)) {
+      erroreUso(`opzione non riconosciuta: ${arg}`);
     } else posizionali.push(arg);
   }
-  return { posizionali, flag };
+  return { posizionali, flag, flagPresenti };
+}
+
+// D-09: per ogni comando, posizionali in eccesso e flag di altri comandi
+// sono un errore d'uso (exit 2), mai ignorati
+function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
+  if (extra.length > maxExtra)
+    erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
+      (etichetta === 'esegui' || etichetta.endsWith('.dante')
+        ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
+        : ''));
+  for (const f of flagPresenti)
+    if (!flagConsentite.includes(f))
+      erroreUso(`opzione ${f} non valida per "${etichetta}"` +
+        (flagConsentite.length
+          ? ` (opzioni ammesse: ${flagConsentite.join(', ')})`
+          : ' (questo comando non ha opzioni)'));
 }
 
 function avviaCLI(argv) {
+  try {
+    avviaCLIInterna(argv);
+  } catch (e) {
+    // D-10: errori Dante (manifesto, dipendenze, blocco) sempre in
+    // italiano, mai stack trace grezzi, anche fuori dal percorso file
+    if (e instanceof ErroreDante) {
+      console.error('Errore: ' + e.message);
+      process.exit(1);
+    }
+    throw e;
+  }
+}
+
+function avviaCLIInterna(argv) {
   const fs = require('fs');
   const path = require('path');
-  const { posizionali, flag } = leggiArgomenti(argv);
+  const { posizionali, flag, flagPresenti } = leggiArgomenti(argv);
   const [primo, secondo, terzo] = posizionali;
+  const extra = posizionali.slice(1);
 
-  if (!primo || primo === '--aiuto' || primo === '-h' || primo === '--help' || primo === 'aiuto') {
+  if (!primo) {
+    if (flagPresenti.length)
+      erroreUso(`opzione ${flagPresenti[0]} senza comando`);
     console.log(AIUTO);
-    if (!primo) process.exit(2);
+    process.exit(2);
+  }
+  if (primo === '--aiuto' || primo === '-h' || primo === '--help' || primo === 'aiuto') {
+    validaUso('aiuto', extra, flagPresenti, [], 0);
+    console.log(AIUTO);
     return;
   }
   if (primo === '--versione' || primo === '-v' || primo === 'versione') {
+    validaUso('versione', extra, flagPresenti, [], 0);
     console.log(VERSIONE);
     return;
   }
-  if (primo === 'lsp') { avviaLSP({ versione: VERSIONE_NUMERICA }); return; }
-  if (primo === 'nuovo') return comandoNuovo(fs, path, secondo);
-  if (primo === 'installa') return comandoInstalla(fs, path, secondo);
-  if (primo === 'testa') return comandoTesta(fs, path, secondo, flag);
+  if (primo === 'lsp') {
+    validaUso('lsp', extra, flagPresenti, [], 0);
+    avviaLSP({ versione: VERSIONE_NUMERICA });
+    return;
+  }
+  if (primo === 'nuovo') {
+    validaUso('nuovo', extra, flagPresenti, [], 1);
+    return comandoNuovo(fs, path, secondo);
+  }
+  if (primo === 'installa') {
+    validaUso('installa', extra, flagPresenti, [], 1);
+    return comandoInstalla(fs, path, secondo);
+  }
+  if (primo === 'testa') {
+    validaUso('testa', extra, flagPresenti, [], 1);
+    return comandoTesta(fs, path, secondo);
+  }
 
   // compatibilità 0.6: --compila/--ir/--controlla file, oppure file diretto
   const compat = { '--compila': 'costruisci', '--ir': 'ir', '--controlla': 'controlla' };
+  const flagPerComando = {
+    esegui: ['--traccia', '--json'],
+    controlla: ['--json'],
+    analizza: ['--json'],
+    formatta: ['--scrivi', '--verifica'],
+    ir: [],
+    costruisci: ['--debug', '--uscita'],
+  };
   let comando, file, eseguibileArg;
-  if (compat[primo]) {
-    comando = compat[primo]; file = secondo; eseguibileArg = terzo;
-  } else if (SOTTOCOMANDI.includes(primo)) {
-    comando = primo; file = secondo; eseguibileArg = terzo;
+  if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
+    comando = compat[primo] || primo;
+    file = secondo; eseguibileArg = terzo;
+    validaUso(primo, extra, flagPresenti, flagPerComando[comando],
+      comando === 'costruisci' ? 2 : 1);
   } else if (primo.endsWith('.dante')) {
     comando = 'esegui'; file = primo;
+    validaUso('esegui', extra, flagPresenti, flagPerComando.esegui, 0);
   } else {
     erroreUso(`comando non riconosciuto: "${primo}" (comandi: ${SOTTOCOMANDI.join(', ')}, oppure un file .dante)`);
   }
-  if (file && file.startsWith('--')) erroreUso(`opzione non riconosciuta: ${file}`);
+  if (comando === 'formatta' && flag.scrivi && flag.verifica)
+    erroreUso('"formatta" non accetta --scrivi e --verifica insieme: scegli se scrivere o controllare');
+  if (comando === 'costruisci' && flag.uscita && eseguibileArg)
+    erroreUso('"costruisci" ha due nomi per l\'eseguibile (argomento e --uscita): scegline uno solo');
 
   // senza file: ingresso del progetto dante.toml dalla cartella corrente
   let nomeProgetto = null;
@@ -187,12 +328,26 @@ function avviaCLI(argv) {
     if (!trovato)
       erroreUso(`"${comando}" vuole un file .dante (o un progetto con dante.toml nella cartella corrente)`);
     file = path.join(trovato.dir, trovato.manifesto.ingresso);
+    // D-04: nemmeno via symlink l'ingresso può leggere fuori dal progetto
+    try {
+      const reale = fs.realpathSync(file);
+      const base = fs.realpathSync(trovato.dir);
+      if (!reale.startsWith(base + path.sep))
+        erroreUso(`ingresso "${trovato.manifesto.ingresso}" punta fuori dal progetto (${reale}): correggi dante.toml`);
+    } catch (e) {
+      if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+      // ingresso inesistente: sotto, errore "file non trovato"
+    }
     nomeProgetto = trovato.manifesto.nome;
   }
 
   const sorgente = leggiSorgente(fs, file);
   try {
-    verificaProgettoDelFile(path, file);
+    // D-11: il blocco si verifica solo per chi esegue/compila; formatta,
+    // analizza, ir e controlla non devono essere bloccati da un lockfile
+    // stantio (magari di un progetto antenato)
+    if (comando === 'esegui' || comando === 'costruisci')
+      verificaProgettoDelFile(path, file);
     if (comando === 'controlla') {
       controllaTipi(sorgente, file);
       if (flag.json)
@@ -220,7 +375,11 @@ function avviaCLI(argv) {
         }
         console.log(`OK: ${file} è già formattato.`);
       } else if (flag.scrivi) {
-        fs.writeFileSync(file, formattato);
+        try { fs.writeFileSync(file, formattato); }
+        catch (e) {
+          console.error(`Errore: non riesco a scrivere ${file} (codice ${e.code || 'sconosciuto'})`);
+          process.exit(1);
+        }
         console.log(`Formattato: ${file}`);
       } else {
         process.stdout.write(formattato);
@@ -265,6 +424,9 @@ function comandoNuovo(fs, path, nome) {
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(nome))
     erroreUso(`nome di progetto non valido: "${nome}" (lettere, numeri, - e _)`);
   const dir = path.resolve(nome);
+  // D-10: nome già occupato da un file: errore italiano, niente ENOTDIR
+  if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory())
+    erroreUso(`${nome} esiste già e non è una cartella: scegli un altro nome per il progetto`);
   if (fs.existsSync(dir) && fs.readdirSync(dir).length)
     erroreUso(`la cartella ${nome} esiste già e non è vuota`);
   fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
@@ -298,12 +460,22 @@ function comandoInstalla(fs, path, cartella) {
   }
 }
 
-function comandoTesta(fs, path, argomento, flag) {
+function comandoTesta(fs, path, argomento) {
   let fileTest = [];
   if (argomento && argomento.endsWith('.dante')) {
     fileTest = [path.resolve(argomento)];
   } else {
     const dir = argomento ? path.resolve(argomento) : process.cwd();
+    // D-20: cartella esplicita inesistente (o file): errore, mai i test
+    // del progetto antenato trovati salendo
+    if (argomento && !fs.existsSync(dir)) {
+      console.error(`Errore: cartella non trovata: ${argomento} (dante testa vuole un file .dante o una cartella di progetto esistente)`);
+      process.exit(2);
+    }
+    if (argomento && !fs.statSync(dir).isDirectory()) {
+      console.error(`Errore: ${argomento} non è una cartella né un file .dante`);
+      process.exit(2);
+    }
     const trovato = trovaManifesto(dir);
     const radice = trovato ? trovato.dir : dir;
     const cartellaTest = path.join(radice, 'test');

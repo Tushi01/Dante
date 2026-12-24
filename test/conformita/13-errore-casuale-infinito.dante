@@ -1,0 +1,3 @@
+# Regressione audit C-07: casuale con infiniti è un errore in entrambi
+inf = numero("inf")
+scrivi casuale(inf, inf)

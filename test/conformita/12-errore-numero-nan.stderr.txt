@@ -1,0 +1,1 @@
+Errore: Riga 2, colonna 8: "nan" non è un numero valido

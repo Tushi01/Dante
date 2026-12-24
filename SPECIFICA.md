@@ -3,8 +3,8 @@
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.2**
-(`dante versione` stampa `Dante 1.0.2`). Da 1.0 le API pubbliche sono
+**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.3**
+(`dante versione` stampa `Dante 1.0.3`). Da 1.0 le API pubbliche sono
 congelate dentro la major 1: elenco in `docs/API.md`, policy in
 `docs/COMPATIBILITA.md`, limiti e NOT TESTED in `docs/LIMITI.md`.
 Questa specifica descrive **solo** ciò che è implementato e testato
@@ -29,7 +29,7 @@ il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/5
 piattaforme, installazione verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
 strumenti sono testati, la compilazione nativa resta **NOT TESTED**
-(vedi sotto e `docs/LIMITI.md`). 1.0.2 è stabile.
+(vedi sotto e `docs/LIMITI.md`). 1.0.3 è la versione corrente (patch di correttezza, vedi CHANGELOG).
 
 ## Grammatica
 
@@ -389,9 +389,9 @@ reale; aggiungerli in modo compatibile è possibile, rimuoverli no.
 | `contiene(d, chiave)` | dizionario, K → booleano | |
 | `rimuovi(d, chiave)` | dizionario, K → booleano | vero se c'era |
 | `aggiungi(lista, el)` | lista[T], T → lista[T] | modifica in posto, restituisce la lista |
-| `numero(x)` | testo/numero → numero | spazi ai bordi ok, esponente ok; testo non valido = errore runtime |
+| `numero(x)` | testo/numero → numero | spazi ai bordi ok (anche Unicode, es. NBSP), esponente e `inf`/`Infinity` ok, `nan` no; testo non valido = errore runtime, stessa grammatica in interprete e nativo |
 | `testo(x)` | numero/testo/booleano → testo | stesso formato di `scrivi` |
-| `casuale(min, max)` | numero, numero → numero | interi inclusi, `min <= max` altrimenti errore runtime |
+| `casuale(min, max)` | numero, numero → numero | interi finiti inclusi, `min <= max` e intervallo finito altrimenti errore runtime (NaN/infiniti inclusi), in entrambi i motori |
 | `arrotonda(x)` | numero → numero | metà verso +infinito (`arrotonda(-2.5)` = `-2`) |
 | `oppure(x, riserva)` | forse T, T → T | |
 | `verifica(condizione, messaggio)` | booleano, testo → niente | 0.7: se falsa, errore runtime `verifica fallita: messaggio`; per `dante testa` |
@@ -484,7 +484,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.0.2` | 0 |
+| `dante versione` | `Dante 1.0.3` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti e righe vuote (massimo una).
@@ -527,11 +527,11 @@ con prefisso `_` (non API pubbliche, nomi riservati).
 
 | Modulo | Funzioni pubbliche |
 |---|---|
-| `std/file.dante` | `leggi_file(percorso) -> esito[testo]`, `scrivi_file`, `aggiungi_a_file` (`esito[booleano]`), `esiste(percorso) -> booleano`, `elenca_cartella(percorso) -> esito[lista[testo]]` (nomi ordinati, senza `.`/`..`), `crea_cartella` (un livello; se esiste è successo), `rimuovi_file` |
+| `std/file.dante` | `leggi_file(percorso) -> esito[testo]`, `scrivi_file`, `aggiungi_a_file` (`esito[booleano]`), `esiste(percorso) -> booleano`, `elenca_cartella(percorso) -> esito[lista[testo]]` (nomi ordinati, senza `.`/`..`), `crea_cartella` (un livello; se esiste è successo), `rimuovi_file` (solo file/collegamenti: su una cartella è un errore `esito`, in entrambi i motori) |
 | `std/testo.dante` | `maiuscolo`, `minuscolo`, `taglia_spazi`, `dividi(testo, separatore) -> lista[testo]`, `unisci(lista[testo], separatore)`, `contiene_testo`, `inizia_con`, `finisce_con`, `sostituisci` |
 | `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo`, `pavimento`, `soffitto`, `seno`, `coseno` (radianti) |
 | `std/collezioni.dante` | `inverti_numeri/testi`, `ordina_numeri/testi` (crescente, lista nuova), `primo_numero/testo`, `ultimo_numero/testo` (`forse`), `somma_numeri`, `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento` |
-| `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `aspetta(secondi)` (blocca il programma) |
+| `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `aspetta(secondi)` (blocca il programma; `aspetta(Infinity)` è un errore runtime, NaN/negativi non aspettano, attese enormi sono clampate uguale nei due motori) |
 
 Semantica e limiti dichiarati: gli errori di file sono **valori `esito`**
 con messaggio italiano deterministico (`non riesco a leggere il file

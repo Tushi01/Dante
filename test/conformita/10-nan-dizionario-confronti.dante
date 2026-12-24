@@ -1,0 +1,14 @@
+# Regressione audit C-04/C-05: NaN è una chiave di dizionario stabile
+# (come la Map dell'interprete) ma i confronti d'ordine con NaN sono
+# tutti falsi (IEEE), in entrambi i motori
+inf = numero("inf")
+nan = inf - inf
+d: dizionario[numero, numero] = {}
+d[nan] = 1
+scrivi d[nan], contiene(d, nan), lunghezza(d), chiavi(d)
+d[nan] = 2
+scrivi lunghezza(d), d
+scrivi rimuovi(d, nan), lunghezza(d), contiene(d, nan)
+d[-0] = 7
+scrivi d[0], lunghezza(d)
+scrivi nan == nan, nan != nan, nan < 1, nan > 1, nan <= nan, nan >= nan, 1 <= nan, 1 >= nan

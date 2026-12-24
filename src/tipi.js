@@ -192,6 +192,8 @@ class ControlloreTipi {
     // avanti tra funzioni sono ammesse)
     for (const istr of istruzioni) {
       if (istr.tipo !== 'funzione') continue;
+      if (istr.nome === 'principale')
+        this.errore('"principale" è un nome riservato: è il nome del programma principale, scegli un altro nome per la funzione (una variabile "principale" invece è ammessa)', istr);
       if (this.strutture.has(istr.nome) || this.enumerazioni.has(istr.nome))
         this.errore(`"${istr.nome}" è già il nome di un tipo: una funzione non può chiamarsi così`, istr);
       this.controllaNomeDichiarabile(istr.nome, istr, 'funzione');
@@ -398,7 +400,11 @@ class ControlloreTipi {
         const esistente = ambiente.get(istr.variabile);
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
-        else if (raffina(esistente, elemento) !== elemento && esistente !== elemento)
+        // scope = funzione o programma, i blocchi non creano scope: riusare
+        // nel ciclo una variabile/parametro di altro tipo è un errore anche
+        // dentro una funzione, come a livello globale e nelle catture di
+        // scegli (audit A2); stesso tipo e raffinamento da vuoto restano ok
+        if (raffina(esistente, elemento) !== elemento && esistente !== elemento)
           this.errore(`"${istr.variabile}" è già di tipo ${esistente}, ma il ciclo le assegna valori ${elemento}: usa un altro nome`, istr);
         ambiente.set(istr.variabile, elemento);
         if (!contesto.inFunzione) contesto.globali.add(istr.variabile);
@@ -744,8 +750,10 @@ class ControlloreTipi {
           const [chiave, valore] = partiDizionario(t);
           if (chiave !== 'sconosciuto' && ti !== chiave)
             this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${ti}`, expr.indice);
-          // chiave assente = niente: leggere un dizionario dà un forse
-          return `forse ${valore}`;
+          // chiave assente = niente: leggere un dizionario dà un forse.
+          // Se il valore è già forse V, chiave assente e valore niente
+          // coincidono: il risultato è forse V, mai "forse forse V" (C-01)
+          return eForse(valore) ? valore : `forse ${valore}`;
         }
         if (ti !== 'numero')
           this.errore(`l'indice di una lista deve essere un numero, non ${ti}`, expr.indice);
@@ -883,8 +891,12 @@ class ControlloreTipi {
           this.errore(`"${nome.slice(1)}" vuole una lista, non ${tipiArg[0]}`, expr);
         if (nome === '_ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipiArg[0])))
           this.errore(`"ordina" ordina liste di numeri o di testi, non ${tipiArg[0]}`, expr);
-        if (nome === '_primo' || nome === '_ultimo')
-          return `forse ${dentroLista(tipiArg[0])}`;
+        if (nome === '_primo' || nome === '_ultimo') {
+          // lista vuota = niente: come la lettura da dizionario (C-01),
+          // su lista[forse V] il risultato è forse V, mai "forse forse V"
+          const elemento = dentroLista(tipiArg[0]);
+          return eForse(elemento) ? elemento : `forse ${elemento}`;
+        }
         return tipiArg[0];
       }
       switch (nome) {

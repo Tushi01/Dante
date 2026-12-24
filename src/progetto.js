@@ -124,6 +124,33 @@ function leggiManifesto(testo, nomeFile) {
   });
   if (!manifesto.nome)
     throw erroreManifesto('manca nome in [progetto]: esempio nome = "mio-progetto"', null, nomeFile);
+  // D-04: nome diventa il nome dell'eseguibile in "costruisci" senza file:
+  // stessa regola di "dante nuovo", niente percorsi ("../fuga" rifiutato)
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(manifesto.nome))
+    throw erroreManifesto(
+      `nome di progetto non valido: "${manifesto.nome}" (lettere, numeri, - e _; niente percorsi)`,
+      null, nomeFile);
+  // D-04: ingresso deve restare dentro il progetto (niente assoluti o ..)
+  manifesto.ingresso = manifesto.ingresso.replace(/\\/g, '/');
+  if (!manifesto.ingresso || manifesto.ingresso === '.' ||
+      manifesto.ingresso.startsWith('/') ||
+      /^[A-Za-z]:/.test(manifesto.ingresso) ||
+      manifesto.ingresso.split('/').includes('..'))
+    throw erroreManifesto(
+      `ingresso non valido: "${manifesto.ingresso}" (deve essere un percorso relativo dentro il progetto, senza "..")`,
+      null, nomeFile);
+  // D-12: git/revisione finiscono come argomenti di git: niente opzioni
+  for (const dep of manifesto.dipendenze) {
+    if (dep.git && (dep.git.startsWith('-') || /[\s\u0000-\u001f]/.test(dep.git)))
+      throw erroreManifesto(
+        `dipendenza "${dep.nome}": git non valido: "${dep.git}" (un URL o percorso non inizia con "-" e non contiene spazi)`,
+        null, nomeFile);
+    if (dep.revisione &&
+        (dep.revisione.startsWith('-') || /[\s\u0000-\u001f]/.test(dep.revisione)))
+      throw erroreManifesto(
+        `dipendenza "${dep.nome}": revisione non valida: "${dep.revisione}" (un commit, tag o branch non inizia con "-" e non contiene spazi)`,
+        null, nomeFile);
+  }
   return manifesto;
 }
 
@@ -157,7 +184,10 @@ function improntaDipendenza(dir) {
       if (voce.isDirectory()) visita(path.join(corrente, voce.name), relativo);
       else if (voce.name.endsWith('.dante')) {
         hash.update(relativo + '\n');
-        hash.update(fs.readFileSync(path.join(corrente, voce.name)));
+        // D-05: fine-riga normalizzati (CRLF/CR -> LF, latin1 preserva i
+        // byte): stesso contenuto logico, stessa impronta su ogni OS
+        hash.update(fs.readFileSync(path.join(corrente, voce.name))
+          .toString('latin1').replace(/\r\n?/g, '\n'), 'latin1');
         hash.update('\n');
       }
     }
@@ -174,6 +204,31 @@ function git(dir, argomenti) {
       'git non trovato: serve per le dipendenze git (installa git o usa dipendenze con percorso)',
       null, null, 'dante.dipendenze');
   return r;
+}
+
+// D-02: confronto URL git. I percorsi locali git li salva assoluti in
+// origin, quindi si confrontano risolti; gli URL remoti alla lettera
+// (a meno dello slash finale).
+function percorsoLocaleGit(valore) {
+  return !/^[a-z][a-z0-9+.-]*:\/\//i.test(valore) &&
+    !/^[^/@]+@[^/:]+:/.test(valore);
+}
+function stessaOrigineGit(path, dirProgetto, a, b) {
+  if (!a || !b) return false;
+  if (percorsoLocaleGit(a) && percorsoLocaleGit(b))
+    return path.resolve(dirProgetto, a) === path.resolve(dirProgetto, b);
+  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+}
+
+// un commit è "in" un repository se è raggiungibile dai riferimenti
+// scaricati da origin (rami remoti o tag), non solo presente in locale
+function raggiungibileDaOrigin(dir, commit) {
+  if (!commit) return false;
+  const riferimenti = git(dir, ['for-each-ref',
+    '--format=%(objectname)', 'refs/remotes/origin', 'refs/tags'])
+    .stdout.split('\n').map((r) => r.trim()).filter(Boolean);
+  return riferimenti.some((riferimento) =>
+    git(dir, ['merge-base', '--is-ancestor', commit, riferimento]).status === 0);
 }
 
 // Risolve le dipendenze del progetto in dirProgetto.
@@ -203,29 +258,87 @@ function risolviDipendenze(dirProgetto, opzioni = {}) {
       });
     } else {
       const dir = path.join(dirProgetto, '.dante', 'dipendenze', dep.nome);
+      let urlCambiata = false;
       if (!fs.existsSync(path.join(dir, '.git'))) {
         if (!opzioni.installa)
           throw new ErroreDante(
             `dipendenza git "${dep.nome}" non installata: esegui "dante installa" (la scarica in .dante/dipendenze/${dep.nome})`,
             null, null, 'dante.dipendenze');
         fs.mkdirSync(path.dirname(dir), { recursive: true });
-        const clone = git(dirProgetto, ['clone', '--quiet', dep.git, dir]);
+        // D-12: "--" separa le opzioni da URL e destinazione
+        const clone = git(dirProgetto, ['clone', '--quiet', '--', dep.git, dir]);
         if (clone.status !== 0)
           throw new ErroreDante(
             `dipendenza "${dep.nome}": git clone fallito da ${dep.git}: ${(clone.stderr || '').trim()}`,
             null, null, 'dante.dipendenze');
+      } else {
+        // D-02: l'URL in dante.toml deve coincidere con origin del clone,
+        // altrimenti il blocco certificherebbe URL nuovo + commit vecchio
+        const origine = git(dir, ['remote', 'get-url', 'origin']);
+        const urlOrigine = origine.status === 0 ? origine.stdout.trim() : null;
+        if (!stessaOrigineGit(path, dirProgetto, urlOrigine, dep.git)) {
+          if (!opzioni.installa)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella installata (${urlOrigine || 'nessuna origin'}): esegui "dante installa" per aggiornarla`,
+              null, null, 'dante.dipendenze');
+          urlCambiata = true;
+          // percorso locale: origin va assoluta, fetch gira nel clone
+          const urlNuova = percorsoLocaleGit(dep.git)
+            ? path.resolve(dirProgetto, dep.git) : dep.git;
+          const imposta = urlOrigine
+            ? git(dir, ['remote', 'set-url', 'origin', urlNuova])
+            : git(dir, ['remote', 'add', 'origin', urlNuova]);
+          const fetch = imposta.status === 0
+            ? git(dir, ['fetch', '--quiet', '--prune', '--prune-tags', 'origin']) : imposta;
+          if (fetch.status !== 0)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": non riesco ad aggiornare il clone da ${dep.git}: ${(fetch.stderr || '').trim()}`,
+              null, null, 'dante.dipendenze');
+        }
+      }
+      if (urlCambiata && dep.revisione) {
+        // il commit deve esistere nel NUOVO repository: gli oggetti del
+        // vecchio clone restano in locale, quindi si verifica che la
+        // revisione sia raggiungibile dai riferimenti appena scaricati
+        const risolta = git(dir, ['rev-parse', '--verify', '--quiet',
+          `origin/${dep.revisione}^{commit}`]);
+        const commit = risolta.status === 0 ? risolta.stdout.trim()
+          : (git(dir, ['rev-parse', '--verify', '--quiet',
+              `${dep.revisione}^{commit}`]).stdout || '').trim();
+        const raggiungibile = raggiungibileDaOrigin(dir, commit);
+        if (!raggiungibile)
+          throw new ErroreDante(
+            `dipendenza "${dep.nome}": revisione ${dep.revisione} non trovata in ${dep.git} (URL cambiata in dante.toml): aggiorna anche la revisione o ripristina l'URL`,
+            null, null, 'dante.dipendenze');
+      }
+      if (!dep.revisione && opzioni.installa && (urlCambiata ||
+          !raggiungibileDaOrigin(dir,
+            git(dir, ['rev-parse', 'HEAD']).stdout.trim()))) {
+        // senza revisione: HEAD deve diventare quello del nuovo origin,
+        // non restare il commit del vecchio repository (anche dopo un
+        // cambio URL fallito a metà, con origin già aggiornata)
+        const testa = git(dir, ['remote', 'set-head', 'origin', '--auto']);
+        const checkout = testa.status === 0
+          ? git(dir, ['checkout', '--quiet', 'origin/HEAD', '--']) : testa;
+        if (checkout.status !== 0)
+          throw new ErroreDante(
+            `dipendenza "${dep.nome}": non riesco a passare al ramo principale di ${dep.git}: ${(checkout.stderr || '').trim()}`,
+            null, null, 'dante.dipendenze');
       }
       if (dep.revisione) {
         const attuale = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
-        if (attuale !== dep.revisione && !attuale.startsWith(dep.revisione)) {
+        if (urlCambiata || (attuale !== dep.revisione && !attuale.startsWith(dep.revisione))) {
           if (!opzioni.installa)
             throw new ErroreDante(
               `dipendenza "${dep.nome}": è al commit ${attuale.slice(0, 12)} ma dante.toml chiede ${dep.revisione}: esegui "dante installa"`,
               null, null, 'dante.dipendenze');
-          let checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+          const remota = urlCambiata && git(dir, ['rev-parse', '--verify',
+            '--quiet', `origin/${dep.revisione}^{commit}`]).status === 0;
+          const bersaglio = remota ? `origin/${dep.revisione}` : dep.revisione;
+          let checkout = git(dir, ['checkout', '--quiet', bersaglio, '--']);
           if (checkout.status !== 0) {
             git(dir, ['fetch', '--quiet', 'origin']);
-            checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+            checkout = git(dir, ['checkout', '--quiet', bersaglio, '--']);
           }
           if (checkout.status !== 0)
             throw new ErroreDante(
@@ -234,6 +347,12 @@ function risolviDipendenze(dirProgetto, opzioni = {}) {
         }
       }
       const revisione = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+      // D-02: mai bloccare URL + commit che in quel repository non esiste
+      // (es. clone rimasto al commit del vecchio URL dopo un cambio)
+      if (!raggiungibileDaOrigin(dir, revisione))
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": il clone è al commit ${revisione.slice(0, 12)}, che non risulta in ${dep.git}: aggiorna revisione/URL in dante.toml ed esegui "dante installa" (o rimuovi .dante/dipendenze/${dep.nome} e reinstalla)`,
+          null, null, 'dante.dipendenze');
       dipendenze.push({
         nome: dep.nome, tipo: 'git', dir, git: dep.git, revisione,
       });
@@ -268,7 +387,14 @@ function verificaBlocco(dirProgetto, risoluzione) {
       'dante.blocco non è JSON valido: rigeneralo con "dante installa"',
       null, null, 'dante.dipendenze');
   }
-  const attese = new Map((blocco.dipendenze || []).map((d) => [d.nome, d]));
+  if (!blocco || typeof blocco !== 'object' || Array.isArray(blocco) ||
+      !Array.isArray(blocco.dipendenze) ||
+      blocco.dipendenze.some((d) => !d || typeof d !== 'object' ||
+        typeof d.nome !== 'string'))
+    throw new ErroreDante(
+      'dante.blocco non è valido: serve un oggetto JSON con "dipendenze" come lista; rigeneralo con "dante installa"',
+      null, null, 'dante.dipendenze');
+  const attese = new Map(blocco.dipendenze.map((d) => [d.nome, d]));
   for (const dep of risoluzione.dipendenze) {
     const attesa = attese.get(dep.nome);
     if (!attesa)
@@ -278,6 +404,10 @@ function verificaBlocco(dirProgetto, risoluzione) {
     if (dep.tipo === 'percorso' && attesa.impronta !== dep.impronta)
       throw new ErroreDante(
         `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
+        null, null, 'dante.dipendenze');
+    if (dep.tipo === 'git' && attesa.git !== dep.git)
+      throw new ErroreDante(
+        `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
         null, null, 'dante.dipendenze');
     if (dep.tipo === 'git' && attesa.revisione !== dep.revisione)
       throw new ErroreDante(

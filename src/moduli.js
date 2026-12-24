@@ -198,15 +198,32 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const pubblici = new Map(); // nome -> file che lo esporta
   const prefissiUsati = new Set();
   const manifesti = new Map(); // dir -> trovaManifesto (cache)
+  // D-13: contenimento sul percorso reale: un symlink dentro la
+  // dipendenza (o la libreria) non può puntare fuori
+  function dentroReale(dirBase, candidato) {
+    if (!fs || !fs.existsSync(candidato)) return true; // sotto: non trovato
+    try {
+      const base = fs.realpathSync(dirBase);
+      const reale = fs.realpathSync(candidato);
+      return reale.startsWith(base + path.sep);
+    } catch { return true; }
+  }
   // risolve il percorso scritto in importa in un percorso assoluto
   function risolviImport(istr, fileCorrente) {
-    const scritto = istr.percorso;
+    // D-07: percorsi scritti con backslash (abitudine Windows) valgono
+    // come con slash, anche per std/ e dipendenze
+    const scritto = istr.percorso.replace(/\\/g, '/');
     if (scritto.startsWith('std/')) {
       const resto = scritto.slice(4);
       for (const radice of radiciLibreria(opzioni)) {
         const candidato = path.resolve(radice, resto);
         if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
-        if (fs && fs.existsSync(candidato)) return candidato;
+        if (fs && fs.existsSync(candidato)) {
+          if (!dentroReale(radice, candidato))
+            throw new ErroreDante(
+              `import fuori dalla libreria standard: "${scritto}"`, istr.span);
+          return candidato;
+        }
         if (!fs) return candidato;
       }
       throw new ErroreDante(
@@ -229,7 +246,8 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           ? path.resolve(trovato.dir, dep.percorso)
           : path.join(trovato.dir, '.dante', 'dipendenze', dep.nome);
         const candidato = path.resolve(dirDep, scritto.slice(primoSegmento.length + 1));
-        if (!candidato.startsWith(dirDep + path.sep))
+        if (!candidato.startsWith(dirDep + path.sep) ||
+            !dentroReale(dirDep, candidato))
           throw new ErroreDante(
             `import fuori dalla dipendenza "${dep.nome}": "${scritto}"`, istr.span);
         if (!dep.percorso && fs && !fs.existsSync(dirDep))

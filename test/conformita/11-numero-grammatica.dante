@@ -1,0 +1,4 @@
+# Regressione audit C-06: stessa grammatica di numero() nei due motori
+scrivi numero(" +.5 "), numero("5."), numero("010"), numero("1e3")
+scrivi numero("inf"), numero("-Infinity"), numero("+INF"), numero("1e999")
+scrivi numero(" 42 "), numero(" -7　")

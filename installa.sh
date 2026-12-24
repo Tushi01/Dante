@@ -40,9 +40,12 @@ mkdir -p "$DESTINAZIONE" "$PREFISSO/bin"
 cp "$SORGENTE/dante.js" "$DESTINAZIONE/dante.js"
 rm -rf "$DESTINAZIONE/libreria"
 cp -R "$SORGENTE/libreria" "$DESTINAZIONE/libreria"
+# F-03: destinazione tra apici singoli con escape, così prefissi con
+# $, " o \ non rompono il wrapper (prima: "Installato" falso, exit 0)
+DESTINAZIONE_ESCAPATA=$(printf '%s' "$DESTINAZIONE" | sed "s/'/'\\\\''/g")
 cat > "$PREFISSO/bin/dante" <<EOF
 #!/bin/sh
-exec node "$DESTINAZIONE/dante.js" "\$@"
+exec node '$DESTINAZIONE_ESCAPATA/dante.js' "\$@"
 EOF
 chmod 755 "$PREFISSO/bin/dante"
 

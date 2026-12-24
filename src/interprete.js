@@ -225,8 +225,14 @@ function primitiveLibreria() {
     _minimo: (a, b) => Math.min(a, b),
     _massimo: (a, b) => Math.max(a, b),
     _ora: () => Math.floor(Date.now() / 1000),
-    _aspetta: (secondi) => {
-      const fine = Date.now() + Math.max(0, secondi) * 1000;
+    _aspetta: (secondi, nodo) => {
+      // +Infinity è un errore, come nel nativo: aspettare per sempre
+      // non è un'attesa. NaN e valori <= 0 non aspettano, in entrambi.
+      if (secondi === Infinity)
+        throw new ErroreDante('aspetta() vuole un numero di secondi finito, non Infinity', nodo && nodo.span);
+      // clamp come il runtime C (cast sicuri, niente UB): oltre ~31
+      // anni l'attesa è comunque effettivamente infinita
+      const fine = Date.now() + Math.min(Math.max(0, secondi), 1000000000) * 1000;
       while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
       return null;
     },
@@ -266,7 +272,8 @@ class Interprete {
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
         const pulito = String(x).trim();
-        // stessa grammatica del backend C (strtod con consumo completo)
+        // stessa grammatica del backend C: decimale o inf/Infinity,
+        // spazi Unicode ai bordi (trim); "nan" è un errore in entrambi
         if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
             !/^[+-]?(Infinity|inf)$/i.test(pulito))
           throw new ErroreDante(`"${inTesto(x)}" non è un numero valido`, nodo && nodo.span);
@@ -274,7 +281,11 @@ class Interprete {
       },
       testo: (x) => inTesto(x),
       casuale: (min, max, nodo) => {
-        if (!Number.isInteger(min) || !Number.isInteger(max) || min > max)
+        // isInteger rifiuta già NaN/±Infinity; anche l'intervallo deve
+        // restare finito (casuale(-1e308, 1e308) traboccherebbe), come
+        // nel runtime C
+        if (!Number.isInteger(min) || !Number.isInteger(max) || min > max ||
+            !Number.isFinite(max - min + 1))
           throw new ErroreDante(`casuale() vuole due numeri interi con minimo <= massimo, non ${inTesto(min)} e ${inTesto(max)}`, nodo && nodo.span);
         return Math.floor(Math.random() * (max - min + 1)) + min;
       },
@@ -536,7 +547,12 @@ class Interprete {
       return sx + dx;
     }
     if (['>', '<', '>=', '<='].includes(op)) {
-      const c = typeof sx === 'string' ? confrontaTesti(sx, dx) : sx < dx ? -1 : sx > dx ? 1 : 0;
+      // numeri: confronto diretto IEEE, così con NaN tutti i confronti
+      // d'ordine sono falsi (come nel nativo); ridurli a un segno
+      // renderebbe <= e >= veri con NaN
+      if (typeof sx !== 'string')
+        return { '>': sx > dx, '<': sx < dx, '>=': sx >= dx, '<=': sx <= dx }[op];
+      const c = confrontaTesti(sx, dx);
       return { '>': c > 0, '<': c < 0, '>=': c >= 0, '<=': c <= 0 }[op];
     }
     if ((op === '/' || op === '%') && dx === 0)

@@ -1,6 +1,8 @@
 'use strict';
 // Test di memoria (0.5): i programmi di conformità compilati con
-// ASan+UBSan+LSan (-DDANTE_VERIFICA_MEMORIA spegne il registro dei blocchi,
+// ASan+UBSan+LSan+float-cast-overflow (quest'ultimo non è in
+// -fsanitize=undefined di gcc e copre i cast double fuori range,
+// audit B4; -DDANTE_VERIFICA_MEMORIA spegne il registro dei blocchi,
 // così LeakSanitizer vede i leak veri del conteggio dei riferimenti) devono
 // dare lo stesso risultato dell'interprete senza report dei sanitizer.
 // In più: fallimento di allocazione simulato (DANTE_LIMITE_ALLOCAZIONI),
@@ -14,7 +16,79 @@ const { spawn, spawnSync } = require('child_process');
 const { generaC } = require('../dante.js');
 const { PROGRAMMI, eseguiInterprete } = require('./conformita.js');
 
+// Regressioni audit 1.0.2: B1 (temporanei heap vivi attraverso una prova
+// in errore, anche in ciclo di retry e con doppia prova/aliasing/lista
+// viva) e B2 (rilascio di catene profonde: 200.000 nodi struttura/forse,
+// enumerazione annidata e lista larga che fa crescere la worklist).
+// Girano sotto sanitizer come gli altri e in più con
+// DANTE_STATISTICHE_MEMORIA (allocazioni vive attese: 0), così il leak B1
+// è verificato anche dove LSan non esiste (macOS).
+const PROGRAMMA_PROVA_TEMPORANEI = [
+  'funzione crea() -> testo { restituisci "temporaneo-lungo" }',
+  'funzione dividi(a: numero, b: numero) -> esito[numero] {',
+  '    se b == 0 { restituisci errore("zero") }',
+  '    restituisci successo(a / b)',
+  '}',
+  'funzione calcola(b: numero) -> esito[testo] {',
+  '    restituisci successo(crea() + testo(prova dividi(10, b)) + testo(prova dividi(20, b)))',
+  '}',
+  'funzione con_alias(b: numero) -> esito[testo] {',
+  '    locale = crea()',
+  '    restituisci successo(locale + testo(prova dividi(10, b)))',
+  '}',
+  'funzione con_lista(b: numero) -> esito[lista[testo]] {',
+  '    restituisci successo(aggiungi(["primo"], testo(prova dividi(10, b))))',
+  '}',
+  'i = 0',
+  'mentre i < 100 {',
+  '    se i % 2 == 0 { scrivi calcola(0), con_alias(0), con_lista(0) }',
+  '    altrimenti { scrivi calcola(2), con_alias(2), con_lista(2) }',
+  '    i += 1',
+  '}',
+].join('\n');
+const PROGRAMMA_CATENA_PROFONDA = [
+  'struttura Nodo { valore: numero',
+  '    prossimo: forse Nodo }',
+  'n: forse Nodo = niente',
+  'i = 0',
+  'mentre i < 200000 {',
+  '    n = Nodo(valore: i, prossimo: n)',
+  '    i += 1',
+  '}',
+  'scrivi "costruita", i',
+  'n = niente',
+  'scrivi "rilasciata"',
+].join('\n');
+const PROGRAMMA_PROFONDA_LARGA = [
+  'enumerazione Albero { Foglia',
+  '    Nodo(Albero) }',
+  'a = Albero.Foglia',
+  'i = 0',
+  'mentre i < 200000 {',
+  '    a = Albero.Nodo(a)',
+  '    i += 1',
+  '}',
+  'scrivi "enum costruita", i',
+  'a = Albero.Foglia',
+  'scrivi "enum rilasciata"',
+  'l: lista[testo] = []',
+  'i = 0',
+  'mentre i < 50000 {',
+  '    aggiungi(l, "elemento-" + testo(i))',
+  '    i += 1',
+  '}',
+  'scrivi "lista costruita", lunghezza(l)',
+  'l = []',
+  'scrivi "lista rilasciata"',
+].join('\n');
+const PROGRAMMI_VIVE_ZERO = [
+  ['prova con temporanei vivi (B1)', PROGRAMMA_PROVA_TEMPORANEI],
+  ['catena profonda 200000 (B2)', PROGRAMMA_CATENA_PROFONDA],
+  ['enum profonda e lista larga (B2)', PROGRAMMA_PROFONDA_LARGA],
+];
+
 const PROGRAMMI_MEMORIA = [
+  ...PROGRAMMI_VIVE_ZERO,
   ['aliasing struttura/lista/dizionario', [
     'struttura Scatola { contenuto: lista[testo] }',
     's = Scatola(contenuto: ["a"])',
@@ -119,7 +193,7 @@ async function eseguiMemoria() {
     const ok = conta(cRicco, 'malloc(') === 2 && conta(cRicco, 'realloc(') === 2 &&
       conta(cRicco, 'free(') === 3 && cRicco.includes('dante_alloc');
     console.log(`SKIP memoria nativa: compilatore C "${compilatore}" non disponibile`);
-    return { passati: ok ? 1 : 0, saltati: casi.length + 3,
+    return { passati: ok ? 1 : 0, saltati: casi.length + 3 + PROGRAMMI_VIVE_ZERO.length,
       falliti: ok ? [] : ['allocazioni non centralizzate nel runtime C generato'] };
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-memoria-'));
@@ -138,14 +212,14 @@ async function eseguiMemoria() {
     const sondaC = path.join(dir, 'sonda.c');
     fs.writeFileSync(sondaC, generaC('scrivi "sonda"'));
     const sonda = spawnSync(compilatore,
-      ['-std=c11', '-O1', '-g', '-fsanitize=address,undefined',
+      ['-std=c11', '-O1', '-g', '-fsanitize=address,undefined,float-cast-overflow',
        '-fno-sanitize-recover=all', '-DDANTE_VERIFICA_MEMORIA',
        '-o', path.join(dir, 'sonda'), sondaC, '-lm'],
       { encoding: 'utf8' });
     const sanitizerOk = sonda.status === 0 &&
       spawnSync(path.join(dir, 'sonda'), [], { encoding: 'utf8' }).status === 0;
     if (!sanitizerOk) {
-      console.log('SKIP sanitizer: ASan/UBSan non disponibili con questo compilatore');
+      console.log('SKIP sanitizer: ASan/UBSan/float-cast-overflow non disponibili con questo compilatore');
       saltati += casi.length;
     } else {
       const risultati = await inParallelo(casi, 4, async ([nome, codice, risposte = []], indice) => {
@@ -153,7 +227,7 @@ async function eseguiMemoria() {
         fs.writeFileSync(base + '.c', generaC(codice));
         const compilazione = await eseguiFile(compilatore,
           ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Wno-infinite-recursion',
-           '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+           '-fsanitize=address,undefined,float-cast-overflow', '-fno-sanitize-recover=all',
            '-DDANTE_VERIFICA_MEMORIA', '-o', base, base + '.c', '-lm'], {});
         if (compilazione.codice !== 0)
           return `${nome}: compilazione sanitizer fallita\n${compilazione.stderr}`;
@@ -194,12 +268,35 @@ async function eseguiMemoria() {
         falliti.push(`allocazioni vive a fine programma: ${JSON.stringify(esecuzione.stderr)}`);
     }
 
+    // regressioni B1/B2 in build normale: allocazioni vive 0 a fine
+    // programma (il leak B1 e il crash B2 non devono tornare)
+    for (const [nome, codice] of PROGRAMMI_VIVE_ZERO) {
+      const base = path.join(dir, 'vive-' + nome.replace(/[^a-z0-9]+/gi, '-'));
+      fs.writeFileSync(base + '.c', generaC(codice));
+      const compilazione = spawnSync(compilatore,
+        ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-Werror',
+         '-o', base, base + '.c', '-lm'], { encoding: 'utf8' });
+      if (compilazione.status !== 0) {
+        falliti.push(`${nome}: compilazione fallita\n${compilazione.stderr}`);
+        continue;
+      }
+      const esecuzione = spawnSync(base, [], {
+        encoding: 'utf8', timeout: 20000,
+        env: { ...process.env, DANTE_STATISTICHE_MEMORIA: '1' },
+      });
+      if (esecuzione.status === 0 &&
+          (esecuzione.stderr || '').includes('allocazioni vive: 0'))
+        passati++;
+      else
+        falliti.push(`${nome}: attese allocazioni vive 0, ottenuto codice ${esecuzione.status}, stderr ${JSON.stringify(esecuzione.stderr)}`);
+    }
+
     // fallimento di allocazione a ogni punto: successo o "memoria esaurita",
     // mai crash né report sanitizer
     const exeAlloc = sanitizerOk ? path.join(dir, 'ricco-san') : riccoExe;
     if (sanitizerOk) {
       const comp = spawnSync(compilatore,
-        ['-std=c11', '-O1', '-g', '-fsanitize=address,undefined',
+        ['-std=c11', '-O1', '-g', '-fsanitize=address,undefined,float-cast-overflow',
          '-fno-sanitize-recover=all', '-DDANTE_VERIFICA_MEMORIA',
          '-o', exeAlloc, riccoC, '-lm'], { encoding: 'utf8' });
       if (comp.status !== 0) falliti.push('compilazione sanitizer programma ricco fallita');

@@ -1,0 +1,1 @@
+Errore: Riga 3, colonna 8: casuale() vuole due numeri interi con minimo <= massimo, non Infinity e Infinity

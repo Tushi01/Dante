@@ -4,8 +4,18 @@
 const { ErroreDante } = require('./errori.js');
 const { tokenizza } = require('./lexer.js');
 
+// Guardia di profondità del frontend (audit A4): parser, controllo tipi,
+// interprete, IR e formatter ricorrono sull'annidamento; oltre questo
+// limite (molto sopra qualunque programma scritto a mano) si dà un errore
+// Dante in italiano con posizione, mai un RangeError con stack JS grezzo.
+const PROFONDITA_MASSIMA = 300;
+const MESSAGGIO_PROFONDITA =
+  `programma troppo annidato: superata la profondità massima di ${PROFONDITA_MASSIMA} livelli ` +
+  '(parentesi, blocchi, liste o espressioni troppo annidate): ' +
+  'spezzalo con variabili intermedie o funzioni più piccole';
+
 class Parser {
-  constructor(token) { this.token = token; this.pos = 0; }
+  constructor(token) { this.token = token; this.pos = 0; this.profondita = 0; }
   guarda() { return this.token[this.pos]; }
   avanza() { return this.token[this.pos++]; }
   accetta(tipo) { if (this.guarda().tipo === tipo) { this.pos++; return true; } return false; }
@@ -21,6 +31,17 @@ class Parser {
   saltaSeparatori() {
     while (['FINE_RIGA', ';'].includes(this.guarda().tipo)) this.pos++;
   }
+  // ogni ciclo di ricorsione del parser passa da istruzione/espressione/
+  // unaria/tipo: contandoli si ferma l'annidamento prima dello stack JS
+  conProfondita(leggi) {
+    if (++this.profondita > PROFONDITA_MASSIMA)
+      throw new ErroreDante(MESSAGGIO_PROFONDITA, this.guarda().span);
+    try { return leggi(); } finally { this.profondita--; }
+  }
+  istruzione() { return this.conProfondita(() => this.istruzioneInterna()); }
+  espressione() { return this.conProfondita(() => this.oLogico()); }
+  unaria() { return this.conProfondita(() => this.unariaInterna()); }
+  tipo() { return this.conProfondita(() => this.tipoInterno()); }
   programma() {
     const istruzioni = [];
     this.saltaSeparatori();
@@ -28,6 +49,7 @@ class Parser {
       istruzioni.push(this.istruzione());
       this.saltaSeparatori();
     }
+    controllaProfonditaAST(istruzioni);
     return istruzioni;
   }
   blocco() {
@@ -44,7 +66,7 @@ class Parser {
     istruzioni.fineRiga = chiusa.riga; // per il formatter (commenti finali)
     return istruzioni;
   }
-  istruzione() {
+  istruzioneInterna() {
     const t = this.guarda();
     switch (t.tipo) {
       case 'SCRIVI': {
@@ -271,7 +293,7 @@ class Parser {
     }
     return this.nodo({ tipo: 'cattura', nome: nomeTok.valore }, nomeTok);
   }
-  tipo() {
+  tipoInterno() {
     if (this.accetta('FORSE')) {
       if (this.guarda().tipo === 'NIENTE')
         throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
@@ -308,7 +330,6 @@ class Parser {
     throw new ErroreDante(`non capisco "${this.guarda().valore || tipo}" a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
   }
   // Precedenze (dalla più debole): o < e < confronti < + - < * / % < unari < indice/chiamata
-  espressione() { return this.oLogico(); }
   oLogico() {
     let sx = this.eLogico();
     while (this.guarda().tipo === 'O') { const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: 'o', sx, dx: this.eLogico() }, op); }
@@ -340,7 +361,7 @@ class Parser {
     }
     return sx;
   }
-  unaria() {
+  unariaInterna() {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
@@ -440,6 +461,30 @@ class Parser {
       }
       default:
         throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
+    }
+  }
+}
+
+// Le catene piatte (1+1+1+..., a[0][0]..., a.b.c...) il parser le legge in
+// modo iterativo, ma l'AST resta profondo quanto la catena e le fasi dopo
+// ci ricorrono sopra: si misura la profondità dell'AST con una pila
+// esplicita (niente ricorsione qui) e si rifiuta oltre il limite (A4).
+// Contano i nodi (oggetti con "tipo"); array e oggetti di servizio
+// (rami, coppie, argomenti nominati) sono trasparenti.
+function controllaProfonditaAST(istruzioni) {
+  const pila = istruzioni.map((istr) => [istr, 1]);
+  while (pila.length) {
+    const [nodo, profondita] = pila.pop();
+    if (profondita > PROFONDITA_MASSIMA)
+      throw new ErroreDante(MESSAGGIO_PROFONDITA, nodo.span);
+    for (const valore of Object.values(nodo)) {
+      if (Array.isArray(valore)) {
+        for (const elemento of valore)
+          if (elemento && typeof elemento === 'object')
+            pila.push([elemento, typeof elemento.tipo === 'string' ? profondita + 1 : profondita]);
+      } else if (valore && typeof valore === 'object' && valore !== nodo.span) {
+        pila.push([valore, typeof valore.tipo === 'string' ? profondita + 1 : profondita]);
+      }
     }
   }
 }

@@ -7,6 +7,7 @@ const {
   eseguiDante, generaC, generaIR, stampaIR, verificaIR, tokenizza,
 } = require('../dante.js');
 let passati = 0;
+let saltati = 0;
 function prova(nome, fn) {
   try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
   passati++; console.log('PASS', nome);
@@ -88,7 +89,7 @@ prova('compilatore: genera C per fibonacci (ABI DanteValore)', () => {
 });
 prova('compilatore: forse numero in funzione usa DanteValore forse', () => {
   const c = generaC(fs.readFileSync(path.join(__dirname, '..', 'esempi', 'forse.dante'), 'utf8'));
-  assert.ok(c.includes('DanteValore df_cerca_voto(DanteValore dp_nome)') && c.includes('dante_forse_assente()'));
+  assert.ok(c.includes('DanteValore df_cerca__voto(DanteValore dp_nome)') && c.includes('dante_forse_assente()'));
 });
 prova('compilatore: liste supportate nel backend nativo', () => {
   const c = generaC('spesa = ["pane"]\nper cosa in spesa {\n    scrivi cosa\n}');
@@ -411,11 +412,85 @@ prova('esempio moduli in esempi/moduli', () => {
     ['punto: Punto { x: 3, y: 4 }', 'ipotenusa al quadrato: 25', 'costante dal modulo: 42']);
 });
 
+// ---------- audit 1.0.2, gruppo G2: frontend/tipi (A2, A3, A4, A6, C-01) ----------
+// A2: scope = funzione o programma; riusare nel per una variabile/parametro
+// di altro tipo è errore italiano con posizione anche dentro una funzione
+// (prima: controlla/esegui ok, IR errore interno). Stesso tipo e
+// raffinamento da contenitore vuoto restano validi.
+prova('A2: per riusa variabile di altro tipo in funzione', () => assert.throws(
+  () => esegui('funzione f() -> numero {\n    x = 1\n    per x in ["a"] { scrivi x }\n    restituisci 0\n}\nscrivi f()'),
+  /Riga 3, colonna 5: "x" è già di tipo numero, ma il ciclo le assegna valori testo/));
+prova('A2: per riusa parametro di altro tipo', () => assert.throws(
+  () => esegui('funzione f(p: numero) -> numero {\n    per p in ["a"] { scrivi p }\n    restituisci 0\n}\nscrivi f(3)'),
+  /"p" è già di tipo numero, ma il ciclo le assegna valori testo/));
+prova('A2: per stesso tipo e raffinamento in funzione restano validi', () => {
+  assert.deepStrictEqual(
+    esegui('funzione f() {\n    x = 1\n    per x in [2, 3] { scrivi x }\n    y = []\n    per y in [[4]] { scrivi y }\n}\nf()'),
+    ['2', '3', '[4]']);
+  assert.ok(generaC('funzione f() { x = 1\n per x in [2] { scrivi x } }\nf()').includes('int main'));
+});
+// A3: solo la funzione principale è riservata; variabile/parametro omonimi
+// restano validi in interprete, IR e nativo (sonda 33)
+prova('A3: funzione principale riservata con posizione', () => assert.throws(
+  () => esegui('funzione principale() {\n    scrivi "ciao"\n}\nprincipale()'),
+  /Riga 1, colonna 1: "principale" è un nome riservato/));
+prova('A3: variabile e parametro principale restano validi', () => {
+  assert.deepStrictEqual(esegui('principale = 42\nscrivi principale'), ['42']);
+  assert.deepStrictEqual(
+    esegui('funzione f(principale: numero) -> numero { restituisci principale }\nscrivi f(7)'), ['7']);
+  assert.ok(generaC('principale = 42\nscrivi principale').includes('int main'));
+});
+// A4: annidamento estremo = errore Dante italiano con posizione, mai
+// RangeError; programmi profondi ma normali restano validi
+prova('A4: input molto annidato dà errore Dante, non RangeError', () => {
+  const casi = [
+    'scrivi ' + '('.repeat(900) + '1' + ')'.repeat(900),
+    'scrivi ' + Array(5000).fill('1').join('+'),
+    'se vero {'.repeat(2000) + 'scrivi 1' + '}'.repeat(2000),
+    'scrivi ' + '['.repeat(2000) + '1' + ']'.repeat(2000),
+    'scrivi ' + '-'.repeat(10000) + '1',
+    'scrivi ' + 'non '.repeat(5000) + 'vero',
+    'funzione f(n: numero) -> numero { restituisci n }\nscrivi ' + 'f('.repeat(5000) + '1' + ')'.repeat(5000),
+    'x: ' + 'lista['.repeat(2000) + 'numero' + ']'.repeat(2000) + ' = []\nscrivi 1',
+  ];
+  for (const codice of casi)
+    assert.throws(() => esegui(codice),
+      (e) => !(e instanceof RangeError) && /Riga \d+, colonna \d+: programma troppo annidato/.test(e.message));
+});
+prova('A4: programmi profondi ma normali restano validi', () => {
+  assert.deepStrictEqual(esegui('scrivi ' + '('.repeat(100) + '1' + ')'.repeat(100)), ['1']);
+  assert.deepStrictEqual(esegui('scrivi ' + Array(200).fill('1').join('+')), ['200']);
+  assert.deepStrictEqual(esegui('se vero {'.repeat(100) + 'scrivi 1' + '}'.repeat(100)), ['1']);
+  assert.deepStrictEqual(esegui('x = ' + '['.repeat(50) + '1' + ']'.repeat(50) + '\nscrivi 1'), ['1']);
+});
+// A6: BOM UTF-8 iniziale saltato, posizioni intatte
+prova('A6: BOM UTF-8 iniziale accettato', () => {
+  assert.deepStrictEqual(esegui('\ufeffscrivi "ciao"'), ['ciao']);
+  assert.throws(() => esegui('\ufeffscrivi pippo'), /Riga 1, colonna 8: la variabile "pippo"/);
+});
+// C-01: lettura dizionario[K, forse V] è forse V in tipi, IR e nativo;
+// chiave assente e valore niente coincidono. Stessa radice per _primo/_ultimo
+prova('C-01: dizionario di forse leggibile e compilabile', () => {
+  const codice = 'd: dizionario[testo, forse numero] = {}\nd["a"] = niente\nd["b"] = 5\n' +
+    'scrivi d["a"], d["b"], d["c"], oppure(d["a"], 0), oppure(d["b"], 0)';
+  assert.deepStrictEqual(esegui(codice), ['niente 5 niente 0 5']);
+  const ir = stampaIR(generaIR(codice));
+  assert.ok(ir.includes('chiave') && !ir.includes('forse forse'), ir);
+  assert.ok(generaC(codice).includes('dante_chiave'));
+});
+prova('C-01: _primo/_ultimo su lista di forse', () => {
+  const codice = 'l: lista[forse numero] = [niente, 3]\nvuota: lista[forse numero] = []\n' +
+    'scrivi _primo(l), _ultimo(l), _primo(vuota)';
+  assert.deepStrictEqual(esegui(codice), ['niente 3 niente']);
+  assert.ok(!stampaIR(generaIR(codice)).includes('forse forse'));
+  assert.ok(generaC(codice).includes('dante_primo'));
+});
+
 // ---------- conformità interprete <-> nativo ----------
 const conformita = require('./conformita.js').eseguiConformita();
 for (const fallito of conformita.falliti) console.error('FAIL conformità', fallito);
 assert.strictEqual(conformita.falliti.length, 0, 'conformità interprete/nativo');
-passati += conformita.passati;
+passati += conformita.passati; saltati += conformita.saltati;
 console.log(conformita.saltati
   ? `PASS conformità interprete/golden (${conformita.passati} programmi, nativo SKIP senza cc)`
   : `PASS conformità interprete <-> nativo (${conformita.passati} programmi)`);
@@ -425,19 +500,23 @@ const memoria = spawnSync('node', [path.join(__dirname, 'memoria.js')], { encodi
 process.stdout.write(memoria.stdout || '');
 if (memoria.stderr) process.stderr.write(memoria.stderr);
 assert.strictEqual(memoria.status, 0, 'test di memoria/sanitizer');
-const conteggioMemoria = /memoria: (\d+) PASS/.exec(memoria.stdout || '');
+const conteggioMemoria = /memoria: (\d+) PASS, \d+ FAIL, (\d+) SKIP/.exec(memoria.stdout || '');
 passati += conteggioMemoria ? Number(conteggioMemoria[1]) : 0;
+saltati += conteggioMemoria ? Number(conteggioMemoria[2]) : 0;
 
 // ---------- 0.7: esperienza sviluppatore (CLI/formatter/linter/LSP/debug) ----------
-passati += require('./strumenti.js').eseguiStrumenti();
+const strumenti = require('./strumenti.js').eseguiStrumenti();
+passati += strumenti.passati; saltati += strumenti.saltati;
 console.log('PASS strumenti 0.7 (CLI, formatter, linter, diagnostica, LSP, debug)');
 
 // ---------- 0.8: ecosistema (libreria standard, progetti, tutorial) ----------
-passati += require('./ecosistema.js').eseguiEcosistema();
+const ecosistema = require('./ecosistema.js').eseguiEcosistema();
+passati += ecosistema.passati; saltati += ecosistema.saltati;
 console.log('PASS ecosistema 0.8 (libreria standard, pacchetti, tutorial)');
 
 // ---------- 1.0: stabilita' (versioni, API congelate, installazione, release) ----------
-passati += require('./stabilita.js').eseguiStabilita();
+const stabilita = require('./stabilita.js').eseguiStabilita();
+passati += stabilita.passati; saltati += stabilita.saltati;
 console.log('PASS stabilita 1.0 (versioni, API, installazione, release deterministica)');
 
-console.log(`\n${passati} test PASS, 0 FAIL`);
+console.log(`\n${passati} test PASS, 0 FAIL, ${saltati} SKIP`);

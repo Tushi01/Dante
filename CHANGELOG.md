@@ -7,6 +7,79 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.0.3] - 2026-12-24
+
+Patch di correttezza dopo l'audit tecnico completo del 2026-12-24
+(~85 problemi unici, sei progetti realistici, oltre 250 sonde).
+Nessuna nuova funzionalità, nessuna riscrittura, semantica invariata
+salvo i casi sotto documentati in cui l'accettazione precedente era
+incoerente tra interprete e nativo. Ogni correzione ha un test di
+regressione permanente; le sonde dell'audit pertinenti sono diventate
+test. Windows nativo resta **NOT TESTED** (SKIP dichiarato).
+
+### Corretto
+- Backend C: letterali interi fuori range C emessi in forma double
+  (C-02); codifica dei nomi C iniettiva, `aè` e `a_ue8_` non sono più
+  lo stesso simbolo (C-03); lettura `dizionario[K, forse V]` senza
+  `forse forse` (C-01); chiave `NaN` ritrovabile come nell'interprete
+  (C-04); confronti con `NaN` IEEE in entrambi i motori (C-05);
+  grammatica di `numero()` identica (niente `nan`/hex nel nativo,
+  spazi Unicode ai bordi in entrambi) (C-06); `casuale`/`aspetta` con
+  infiniti o intervalli che traboccano sono errori coerenti, niente
+  cast fuori range (C-07, B4); `rimuovi_file` non cancella directory
+  (C-10); errori runtime nativi con nome file `file:riga:colonna`
+  come l'interprete (C-11); `scrivi` formatta ogni argomento al
+  momento della valutazione, una mutazione successiva nello stesso
+  `scrivi` non cambia l'output precedente.
+- Frontend/tipi: riuso di variabile/parametro in `per` con tipo
+  diverso è errore italiano con posizione in tutti i motori (A2);
+  `funzione principale()` è nome riservato con errore posizionato
+  (A3); programmi annidati oltre 300 livelli danno errore Dante
+  italiano invece di stack trace JavaScript (A4); BOM UTF-8 accettato
+  (A6); `_primo`/`_ultimo` su `lista[forse V]` compilabili.
+- Memoria: niente leak dei temporanei vivi attraverso `prova` in
+  errore (B1, verificato LSan); rilascio iterativo, niente segfault
+  su catene da 200.000 nodi e stdout flushato prima degli errori
+  runtime (B2).
+- CLI/progetti: `costruisci` rifiuta di sovrascrivere sorgente e file
+  esistenti (D-03); `nome`/`ingresso` del manifesto validati, niente
+  scritture fuori progetto (D-04); cambio URL git rilevato e lockfile
+  coerente URL+revisione (D-02); opzioni git non iniettabili (D-12);
+  symlink di dipendenza contenuti via realpath (D-13); `testa` su
+  cartella inesistente fallisce (D-20); argomenti/flag sconosciuti o
+  in eccesso sono errori d'uso exit 2 (D-09); import con backslash
+  normalizzati (D-07); impronta lockfile insensibile a CRLF (D-05);
+  errori italiani invece di stack trace per blocco invalido, `nuovo`
+  su file, `esegui` su cartella (D-10); `formatta`/`analizza`/`ir`/
+  `controlla` non bloccati da lockfile stantio (D-11).
+- LSP: URI Windows `file:///C:/...` e UNC corretti (D-08); richieste
+  malformate rispondono `-32600/-32602/-32603` e JSON rotto `-32700`,
+  niente client appeso (D-15).
+- Distribuzione/test: gate anti-drift del playground (F-01);
+  `installa.sh` con prefissi contenenti `$`/`"` funzionante (F-03);
+  la release rifiuta file estranei e symlink nelle cartelle invece
+  di includerli o ometterli in silenzio (F-04); gli SKIP sono
+  conteggiati separati dai PASS in tutta la suite (F-05).
+
+### Incompatibilità documentate
+- Programmi con `per` che riusa una variabile/parametro di altro
+  tipo, o che definiscono `funzione principale()`: prima accettati
+  da `controlla`/`esegui` ma non compilabili in nativo, ora rifiutati
+  subito con errore italiano posizionato (A2, A3).
+- Programmi annidati oltre 300 livelli: errore italiano invece di
+  crash o accettazione (A4). `aspetta(+Infinity)` è errore in
+  entrambi i motori (prima l'interprete si appendeva e il nativo
+  ritornava). Argomenti CLI in eccesso non sono più ignorati (D-09).
+
+### Aperto, dichiarato
+- **A1 (critico)**: soundness di `sconosciuto` con aliasing. Non
+  corretto in 1.0.3 perché richiede una decisione semantica: la
+  proposta tecnica (metavariabili + vincoli, zero rotture misurate
+  sul corpus) attende approvazione. Vedi `docs/LIMITI.md`.
+- Cicli di riferimenti non raccolti, dizionari lineari, niente
+  argv/stderr/exit code, generics rimandati: limiti dichiarati
+  invariati in `docs/LIMITI.md`.
+
 ## [1.0.2] - 2026-12-24
 
 Patch correttiva dopo la prima run CI su GitHub (workflow aggiunto
