@@ -21,13 +21,15 @@ policy di compatibilità) e 1.0 stabilità (specifica versionata, API
 congelate, CI multipiattaforma, installazione/release riproducibili)
 completate** (generics definiti dall'utente rimandati, vedi sotto;
 `docs/ROADMAP_TECNICA.md`).
-Piattaforma nativa verificata localmente: **Linux** (cc/gcc). CI
-multipiattaforma (`.github/workflows/ci.yml`, aggiunto su GitHub
-manualmente da Tushi: permesso Workflows assente nel push): prima run
-2026-12-24, suite verde su ubuntu/macOS, installazione Unix e suite
-Windows fallite, fix in corso; fino a una run verde macOS e Windows
-restano **NOT TESTED**
-(vedi sotto e `docs/LIMITI.md`).
+Piattaforme native verificate: **Linux** (cc/gcc) e **macOS**
+(clang). CI multipiattaforma (`.github/workflows/ci.yml`, aggiunto su
+GitHub manualmente da Tushi: permesso Workflows assente nel push)
+attiva e verde su tutti e 6 i job (ubuntu/macos/windows × Node 20/22)
+il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite completa verde sulle tre
+piattaforme, installazione verificata su Linux, macOS e Windows,
+release deterministica verificata in CI. Su Windows interprete e
+strumenti sono testati, la compilazione nativa resta **NOT TESTED**
+(vedi sotto e `docs/LIMITI.md`). 1.0.2 è stabile.
 
 ## Grammatica
 
@@ -454,14 +456,15 @@ C generato resta accanto all'eseguibile (`<exe>.c`) ed è deterministico
 (stesso sorgente Dante → stesso C). Se `cc` manca o fallisce, la CLI lo
 dice in italiano, mostra l'output del compilatore ed esce con 1.
 
-Piattaforme: Linux verificata con la suite di conformità. macOS (clang) e
-Windows: il C generato è C11 portabile e l'eseguibile prende `.exe` su
-Windows, e la CI multipiattaforma è in `.github/workflows/ci.yml`
-(ubuntu/macos/windows × Node 20/22, aggiunto su GitHub manualmente da
-Tushi: permesso Workflows assente nel push): prima run 2026-12-24 con
-suite verde su ubuntu/macOS e fallimenti su installazione Unix e
-suite Windows, fix in corso; fino a una run verde macOS e Windows
-nativi sono **NOT TESTED**. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
+Piattaforme: Linux e macOS (clang) verificate con la suite di
+conformità in CI. Windows: il C generato è C11 portabile e
+l'eseguibile prende `.exe` su Windows, ma la compilazione nativa
+resta **NOT TESTED**. La CI multipiattaforma è in
+`.github/workflows/ci.yml` (ubuntu/macos/windows × Node 20/22,
+aggiunto su GitHub manualmente da Tushi: permesso Workflows assente
+nel push), attiva e verde su tutti e 6 i job il 2026-12-24
+([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)), installazione e release deterministica
+incluse. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
 stub che restituiscono errore. MSVC non è supportato.
 
 ## Strumenti di sviluppo (0.7)
@@ -597,7 +600,7 @@ coperti dai sanitizer, non una prova formale.
 
 Altri limiti: generics definiti dall'utente rimandati (vedi decisione
 sopra), niente classi/metodi, niente rete, niente forma costante.
-Elenco completo e onesto (inclusi NOT TESTED: CI su GitHub, macOS e
-Windows nativi, firma GPG delle release) in `docs/LIMITI.md`.
+Elenco completo e onesto (inclusi NOT TESTED: Windows nativo, firma
+GPG delle release) in `docs/LIMITI.md`.
 L'interprete è il riferimento semantico per playground e sviluppo;
 la produzione è il nativo.

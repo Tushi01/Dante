@@ -107,4 +107,4 @@ con `$DANTE_CC` o `$CC` o `cc`:
 `-std=c11 -O2 -Wall -Wextra -Wno-infinite-recursion -o <exe> <exe>.c -lm`.
 Compilatore assente o fallito: diagnostica italiana, output del
 compilatore mostrato, sorgente C conservato, exit code 1.
-Verificato su Linux (gcc 13). macOS/Windows: **NOT TESTED**.
+Verificato su Linux (gcc 13) e su macOS (clang, CI 2026-12-24). Windows: **NOT TESTED**.

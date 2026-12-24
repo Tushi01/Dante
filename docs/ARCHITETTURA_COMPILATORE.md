@@ -18,9 +18,9 @@ automatica interprete ↔ nativo in `test/conformita.js` (casi golden in
 `test/conformita/`), sanitizer in `test/memoria.js`, strumenti in
 `test/strumenti.js`, ecosistema in `test/ecosistema.js`, stabilità
 1.0 in `test/stabilita.js`; CI in `.github/workflows/ci.yml` (su
-GitHub aggiunto manualmente da Tushi; prima run 2026-12-24: suite
-verde ubuntu/macOS, install Unix e suite Windows falliti, fix in
-corso). Linux verificata; macOS/Windows NOT TESTED fino a run verde.
+GitHub aggiunto manualmente da Tushi; prima run 2026-12-24 rossa,
+fix 1.0.2, poi run verde su tutti e 6 i job lo stesso giorno).
+Linux e macOS nativi verificati; Windows nativo NOT TESTED.
 LLVM resta futuro. Generics definiti dall'utente rimandati (decisione in
 `SPECIFICA.md`).
 

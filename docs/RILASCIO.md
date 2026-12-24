@@ -12,7 +12,7 @@ timestamp fissi da `SOURCE_DATE_EPOCH` o 0, uid/gid 0, modi
 normalizzati): due esecuzioni sullo stesso albero producono byte
 identici e quindi le stesse impronte in `dist/SHA256SUMS`. La cartella
 `.github/` non fa parte degli artefatti: la generazione funziona anche
-in un clone senza workflow (come il repository GitHub attuale). La suite
+in un clone senza workflow. La suite
 (`test/stabilita.js`) verifica determinismo e impronte a ogni run.
 Verifica da parte di chi scarica:
 
@@ -20,8 +20,10 @@ Verifica da parte di chi scarica:
 sha256sum -c SHA256SUMS   # Linux; macOS: shasum -a 256 -c SHA256SUMS
 ```
 
-Installazione dagli artefatti: estrai tarball/zip, poi `./installa.sh`
-(Linux/macOS) o `installa.ps1` (Windows); serve Node.js >= 18. Da
+Installazione dagli artefatti: estrai tarball/zip, poi
+`sh installa.sh` (Linux/macOS, verificata in CI il 2026-12-24 su
+entrambe) o `installa.ps1` (Windows, verificata in CI); serve
+Node.js >= 18. Da
 repository: `npm link` o `node bin/dante.js` espongono il comando
 `dante` dichiarato in `package.json`.
 

@@ -19,14 +19,14 @@ supportata senza implementazione, documentazione e test
   diagnostica JSON, LSP minimo, debug `-g`/`#line` + `--traccia`,
   progetti `dante.toml` con dipendenze percorso/git bloccate in
   `dante.blocco`, tutorial con snippet eseguiti dai test.
-- Piattaforma nativa verificata localmente: **Linux** (gcc/clang).
-  CI multipiattaforma in `.github/workflows/ci.yml`
+- Piattaforme native verificate: **Linux** (gcc/clang) e **macOS**
+  (clang). CI multipiattaforma in `.github/workflows/ci.yml`
   (ubuntu/macos/windows × Node 20/22, aggiunto su GitHub manualmente
-  da Tushi: il push non ha il permesso Workflows): prima run il
-  2026-12-24, suite completa verde su ubuntu e macOS (nativo clang
-  incluso), step installazione Unix e suite Windows falliti; fix in
-  1.0.2, dichiarazione definitiva solo dopo una run verde (vedi
-  sotto).
+  da Tushi: il push non ha il permesso Workflows) attiva e verde su
+  tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
+  completa verde sulle tre piattaforme, installazione verificata su
+  Linux, macOS e Windows, release deterministica verificata in CI.
+  1.0.2 è stabile; resta NOT TESTED solo il nativo Windows (sotto).
 
 ## Limiti del linguaggio
 
@@ -86,21 +86,20 @@ supportata senza implementazione, documentazione e test
 
 ## NOT TESTED (dichiarato, non nascosto)
 
-- **CI su GitHub**: workflow aggiunto manualmente da Tushi (l'app che
-  fa il push non ha il permesso Workflows) ed eseguito la prima volta
-  il 2026-12-24: suite completa verde su ubuntu e macOS, step
-  installazione Unix fallito su entrambi e suite fallita su Windows.
-  I fix sono in 1.0.2; finché una run non è verde su tutti i job,
-  macOS e Windows restano NOT TESTED come dichiarazione definitiva.
-- **macOS nativo**: nella prima run CI la suite completa è passata su
-  macOS con nativo clang (evidenza reale), ma lo step di installazione
-  è fallito: dichiarazione definitiva dopo la run verde completa.
+- **CI su GitHub**: non è più NOT TESTED. Workflow aggiunto
+  manualmente da Tushi (l'app che fa il push non ha il permesso
+  Workflows); prima run il 2026-12-24 rossa (installazione Unix e
+  suite Windows fallite), fix in 1.0.2, poi run
+  [51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690) verde su tutti e 6 i job lo stesso giorno.
+- **macOS nativo**: testato. Suite completa con nativo clang e step
+  di installazione Unix verdi in CI il 2026-12-24 (Node 20 e 22).
 - **Windows nativo**: interprete e strumenti girano con Node; la
   compilazione nativa è NOT TESTED e `elenca_cartella` /
   `crea_cartella` nel runtime C sono stub che restituiscono errore
   su Windows (`#ifdef _WIN32` in `src/backend-c.js`). La CI Windows
   testa interprete/strumenti/installatore saltando il nativo con SKIP
-  dichiarato finché il runtime Win32 non è implementato; nella prima
-  run (2026-12-24) la suite Windows è fallita, fix in 1.0.2.
+  dichiarato finché il runtime Win32 non è implementato. La suite
+  Windows (interprete/strumenti) e l'installatore sono verdi in CI
+  dal 2026-12-24, dopo i fix 1.0.2.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).

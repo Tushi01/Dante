@@ -14,6 +14,20 @@ manualmente da Tushi): suite completa verde su ubuntu e macOS (nativo
 clang incluso), ma step installazione Unix fallito su entrambi
 (ubuntu exit 126, macOS exit 1) e suite fallita su Windows.
 
+**Verifica CI completa (2026-12-24):** dopo i fix qui sotto e
+l'aggiornamento del workflow a `sh ./installa.sh` (commit `d786b60`),
+la run [51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690) è chiusa
+**verde su tutti e 6 i job** (ubuntu/macos/windows × Node 20/22):
+suite completa verde sulle tre piattaforme, nativo macOS clang
+testato, installazione verificata su Linux, macOS e Windows,
+artefatti di release deterministici verificati in CI (ubuntu Node 22).
+Al primo tentativo i job macOS erano stati cancellati da GitHub per
+capacità runner (nessuno step eseguito); il re-run dei job cancellati
+è passato su entrambi, step di installazione Unix incluso. Su Windows
+restano testati interprete e strumenti: la compilazione nativa è
+ancora **NOT TESTED** (SKIP dichiarato, runtime Win32 stub). Con
+questa verifica 1.0.2 è dichiarata stabile.
+
 ### Corretto
 - Windows: il test di dipendenza git scriveva in `dante.toml` il
   percorso temporaneo `C:\Users\...` senza escape: in TOML/JSON `\`
@@ -35,10 +49,10 @@ clang incluso), ma step installazione Unix fallito su entrambi
   interne (PowerShell 5.1), `libreria` validata prima di cancellare
   la precedente, exit code del wrapper controllato (niente falso
   "Installato").
-- Documentazione allineata alla prima run CI: non più "mai eseguita",
-  ma risultati reali per piattaforma; macOS/Windows restano NOT
-  TESTED come dichiarazione definitiva fino a una run verde completa,
-  Windows nativo resta NOT TESTED (SKIP dichiarato in CI).
+- Documentazione allineata ai risultati CI reali: prima run rossa
+  registrata com'è andata, poi run verde completa del 2026-12-24
+  (6/6 job, link sopra); macOS nativo testato, Windows nativo resta
+  NOT TESTED (SKIP dichiarato in CI).
 
 ## [1.0.1] - 2026-12-24
 

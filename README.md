@@ -95,7 +95,7 @@ memoria automatica a conteggio dei riferimenti verificata con sanitizer.
 frontend modulare + IR, backend C, runtime/memoria a conteggio dei
 riferimenti, funzionalità general purpose, esperienza sviluppatore,
 ecosistema, stabilità con specifica/API congelate, CI multipiattaforma
-definita localmente e installazione/release riproducibili). Interprete zero-dipendenze per
+attiva su GitHub e installazione/release riproducibili). Interprete zero-dipendenze per
 il playground, bundle `dante.js` generato da `src/` con
 `node costruisci.js`. La suite (`node test/test.js`) include la
 **conformità automatica interprete ↔ nativo** con casi golden a output
@@ -106,14 +106,16 @@ Limiti dichiarati (elenco completo in [docs/LIMITI.md](docs/LIMITI.md)):
 generics definiti dall'utente rimandati, niente classi/metodi/rete/
 thread, cicli di riferimenti non raccolti, ownership esplicita solo
 design futuro, LSP minimo, niente debugger interattivo, niente registro
-pacchetti. Piattaforma nativa verificata localmente: **Linux**; CI
-ubuntu/macos/windows in `.github/workflows/ci.yml` (aggiunto su GitHub
-manualmente da Tushi, il push non ha il permesso Workflows): prima run
-il 2026-12-24 con suite completa verde su ubuntu e macOS (nativo clang
-incluso), step installazione Unix e suite Windows falliti, fix in
-corso in 1.0.2; dichiarazione definitiva dopo una run verde, fino ad
-allora macOS/Windows nativi **NOT TESTED**
-(su Windows `elenca_cartella`/`crea_cartella` nativi sono stub).
+pacchetti. Piattaforme native verificate: **Linux** e **macOS**
+(clang); CI ubuntu/macos/windows in `.github/workflows/ci.yml`
+(aggiunto su GitHub manualmente da Tushi, il push non ha il permesso
+Workflows) attiva e verde su tutti e 6 i job il 2026-12-24
+([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite completa verde sulle tre piattaforme,
+installazione verificata su Linux, macOS e Windows, release
+deterministica verificata in CI. Su Windows interprete e strumenti
+sono testati, la compilazione nativa resta **NOT TESTED**
+(`elenca_cartella`/`crea_cartella` nativi sono stub). Con questa
+verifica **1.0.2 è stabile**.
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.
 

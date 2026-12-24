@@ -53,7 +53,7 @@ Poi rigenera bundle e playground.
 
 - [x] 0.2 Stabilizzazione del linguaggio
 - [x] 0.3 Frontend modulare e IR
-- [x] 0.4 Backend nativo affidabile (Linux verificata; macOS/Windows NOT TESTED)
+- [x] 0.4 Backend nativo affidabile (Linux verificata allora; macOS nativo verificato in CI con 1.0.2, Windows nativo NOT TESTED)
 - [x] 0.5 Runtime e memoria (conteggio dei riferimenti, sanitizer)
 - [x] 0.6 Funzionalità general purpose (moduli, strutture, enumerazioni,
   scegli, dizionari, esito; generics utente rimandati, vedi SPECIFICA.md)
@@ -61,11 +61,10 @@ Poi rigenera bundle e playground.
   diagnostica JSON, LSP, debug)
 - [x] 0.8 Ecosistema (libreria standard, progetti/dipendenze bloccate,
   tutorial testato, policy di compatibilità)
-- [x] 1.0 Stabilità (specifica/API congelate, CI multipiattaforma,
-  installazione/release riproducibili; prima run CI 2026-12-24: suite
-  verde ubuntu/macOS, install Unix e suite Windows falliti, fix in
-  corso; macOS/Windows nativi NOT TESTED fino a run verde, vedi
-  docs/LIMITI.md)
+- [x] 1.0 Stabilità (specifica/API congelate, CI multipiattaforma
+  attiva e verde 6/6 job il 2026-12-24, installazione/release
+  riproducibili verificate in CI; macOS nativo testato, Windows
+  nativo NOT TESTED, vedi docs/LIMITI.md)
 
 Dettagli in `docs/ROADMAP_TECNICA.md` e `docs/ARCHITETTURA_COMPILATORE.md`;
 ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`,

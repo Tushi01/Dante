@@ -42,7 +42,7 @@ Moduli in `src/` (lexer, parser, tipi, interprete, ir, backend-c, cli) con bundl
 
 ### 0.4 — Backend nativo affidabile ✅ completata su Linux (v0.4)
 
-Backend C completo per tutto il linguaggio di questa versione, liste incluse; ABI in `docs/ABI.md`; exit code e diagnostica italiana per errori del compilatore C e linking; compilazione riproducibile su Linux verificata dalla suite di conformità. macOS e Windows: **NOT TESTED** (C11 portabile, nessuna CI ancora) — non sono piattaforme dichiarate finché non vengono verificate.
+Backend C completo per tutto il linguaggio di questa versione, liste incluse; ABI in `docs/ABI.md`; exit code e diagnostica italiana per errori del compilatore C e linking; compilazione riproducibile su Linux verificata dalla suite di conformità. macOS e Windows allora **NOT TESTED** (C11 portabile, nessuna CI ancora); macOS nativo verificato poi in CI con 1.0.2 (2026-12-24), Windows nativo resta NOT TESTED.
 - Definire l'ABI interna e la convenzione di chiamata.
 - Completare il backend C per tutte le funzionalità incluse nella versione del linguaggio.
 - Gestire correttamente exit code, errori del compilatore C e linking.
@@ -133,14 +133,15 @@ Specifica versionata (**specifica 1.0, linguaggio/strumenti 1.0.0**) e
 API pubbliche congelate in `docs/API.md` (CLI, superficie linguaggio,
 libreria standard, codici diagnostici, formati `dante.toml`/
 `dante.blocco`, LSP), policy 1.0 in `docs/COMPATIBILITA.md`. CI
-multipiattaforma definita localmente `.github/workflows/ci.yml`
+multipiattaforma `.github/workflows/ci.yml`
 (ubuntu/macos/windows × Node 20/22: suite completa, formattazione,
-esempi, installatori, determinismo release; YAML validato localmente,
-workflow aggiunto su GitHub manualmente da Tushi — il push non ha il
-permesso Workflows — e **prima run il 2026-12-24**: suite verde su
-ubuntu/macOS, installazione Unix e suite Windows fallite, fix in
-1.0.2; macOS/Windows nativi restano NOT TESTED fino a run verde,
-Windows in CI testa interprete/strumenti con nativo SKIP dichiarato).
+esempi, installatori, determinismo release; workflow aggiunto su
+GitHub manualmente da Tushi — il push non ha il permesso Workflows —
+**prima run il 2026-12-24** rossa su installazione Unix e suite
+Windows, fix in 1.0.2, poi **run verde su tutti e 6 i job** lo
+stesso giorno: [51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690); macOS nativo testato, Windows in
+CI testa interprete/strumenti con nativo SKIP dichiarato, Windows
+nativo NOT TESTED).
 Suite di regressione con gate unico `node test/test.js`, conformità
 con casi golden a output congelato in `test/conformita/` (interprete
 verificato contro i golden anche senza compilatore C). Installazione
@@ -160,11 +161,11 @@ caso di regressione in conformità.
 
 **Completata quando:** specifica/API congelate e documentate, CI
 definita per le tre piattaforme, installazione e artefatti
-riproducibili verificati dalla suite, limiti dichiarati. Workflow
-aggiunto su GitHub manualmente da Tushi e prima run eseguita il
-2026-12-24 (suite verde ubuntu/macOS, install Unix e suite Windows
-falliti, fix in 1.0.2): macOS/Windows restano NOT TESTED come
-dichiarazione definitiva fino a una run verde completa.
+riproducibili verificati dalla suite, limiti dichiarati. Condizione
+chiusa anche in CI: workflow aggiunto su GitHub manualmente da Tushi,
+prima run rossa il 2026-12-24, fix 1.0.2 e run verde completa
+(6/6 job) lo stesso giorno; macOS nativo testato, Windows nativo
+NOT TESTED dichiarato.
 
 ## Regole di progetto
 
@@ -179,8 +180,9 @@ dichiarazione definitiva fino a una run verde completa.
 Fasi 0.2–1.0 completate (v1.0.0) mantenendo la suite verde ed
 estendendola (conformità interprete ↔ nativo con golden, sanitizer,
 strumenti, ecosistema, stabilità/installazione/release inclusi).
-Prossimo: run CI verde completa (dopo i fix 1.0.2 e l'aggiornamento
-manuale del workflow da parte di Tushi) per chiudere i NOT TESTED
-macOS/Windows; poi rivalutare i generics definiti dall'utente
+La run CI verde completa è arrivata il 2026-12-24 (6/6 job, dopo i
+fix 1.0.2 e l'aggiornamento manuale del workflow da parte di Tushi):
+NOT TESTED macOS chiuso, resta Windows nativo. Prossimo: rivalutare i
+generics definiti dall'utente
 e il runtime Win32 (`elenca_cartella`/`crea_cartella` nativi) con
 l'uso reale, dentro le garanzie di compatibilità 1.x.
