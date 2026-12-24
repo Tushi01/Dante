@@ -41,3 +41,14 @@ pubblica funzione seno(angolo: numero) -> numero {
 pubblica funzione coseno(angolo: numero) -> numero {
     restituisci _coseno(angolo)
 }
+
+# Logaritmo naturale (base e): logaritmo(1) è 0, logaritmo(0) è
+# -Infinity, logaritmo di un negativo è NaN (come Math.log/libm).
+pubblica funzione logaritmo(x: numero) -> numero {
+    restituisci _logaritmo(x)
+}
+
+# Tangente (angolo in radianti, come seno/coseno).
+pubblica funzione tangente(angolo: numero) -> numero {
+    restituisci _tangente(angolo)
+}

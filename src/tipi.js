@@ -32,7 +32,13 @@ const INCORPORATE = [
   '_contiene_testo', '_inizia_con', '_finisce_con', '_sostituisci',
   '_radice', '_assoluto', '_pavimento', '_soffitto', '_seno', '_coseno',
   '_potenza', '_minimo', '_massimo', '_ora', '_aspetta',
+  // B (1.2): carattere/numero esito, logaritmo/tangente, ora in ms
+  '_codice_carattere', '_carattere_da_codice', '_numero_esito',
+  '_logaritmo', '_tangente', '_ora_ms',
   '_inverti', '_ordina', '_primo', '_ultimo',
+  // processo: argomenti/ambiente/stderr/uscita/cartella corrente
+  '_argomenti', '_variabile_ambiente', '_scrivi_errore', '_esci',
+  '_cartella_corrente',
 ];
 // firme fisse delle primitive 0.7/0.8 (le generiche _inverti/_ordina/
 // _primo/_ultimo sono trattate a parte in tipoChiamata)
@@ -65,6 +71,17 @@ const PRIMITIVE = {
   _massimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
   _ora: { argomenti: [], restituisce: 'numero' },
   _aspetta: { argomenti: ['numero'], restituisce: 'niente' },
+  _argomenti: { argomenti: [], restituisce: 'lista[testo]' },
+  _variabile_ambiente: { argomenti: ['testo'], restituisce: 'forse testo' },
+  _scrivi_errore: { argomenti: ['testo'], restituisce: 'niente' },
+  _esci: { argomenti: ['numero'], restituisce: 'niente' },
+  _cartella_corrente: { argomenti: [], restituisce: 'testo' },
+  _codice_carattere: { argomenti: ['testo'], restituisce: 'numero' },
+  _carattere_da_codice: { argomenti: ['numero'], restituisce: 'esito[testo]' },
+  _numero_esito: { argomenti: ['testo'], restituisce: 'esito[numero]' },
+  _logaritmo: { argomenti: ['numero'], restituisce: 'numero' },
+  _tangente: { argomenti: ['numero'], restituisce: 'numero' },
+  _ora_ms: { argomenti: [], restituisce: 'numero' },
 };
 // domini ristretti delle metavariabili (N1): una meta con dominio può
 // risolversi solo in uno dei tipi elencati; il vincolo si valida al
@@ -552,7 +569,7 @@ class ControlloreTipi {
       istr.firma = { parametri: istr.parametri.map((p) => p.tipoRisolto), restituisce };
       this.funzioni.set(istr.nome, { ...istr.firma, nodo: istr });
     }
-    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set() };
+    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
     this.risolviEVerifica(istruzioni);
     istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
@@ -611,6 +628,21 @@ class ControlloreTipi {
     if (NOMI_RISERVATI.has(nome) || INCORPORATE.includes(nome))
       this.errore(`"${nome}" è un nome riservato di Dante (funzione incorporata o tipo): scegli un altro nome per ${cosa}`, nodo);
   }
+  // costante = legame fisso (controllo solo statico): il nome non si
+  // riassegna né si riusa come variabile di ciclo/cattura, ma il
+  // contenuto resta modificabile (aggiungi su una lista costante,
+  // campo di una struttura costante). Un parametro con lo stesso nome
+  // di una costante globale la nasconde e resta riassegnabile.
+  erroreSeCostante(nome, nodo, contesto, azione) {
+    const locale = contesto.costanti && contesto.costanti.has(nome);
+    const globale = contesto.inFunzione && contesto.costantiGlobali &&
+      contesto.costantiGlobali.has(nome) && !contesto.locali.has(nome);
+    if (!locale && !globale) return;
+    const mostrato = (nodo && nodo.nomeVisualizzato) || nome;
+    this.errore(
+      `"${mostrato}" è una costante: ${azione}. Il legame è fisso, ma il contenuto resta modificabile (esempio aggiungi su una lista costante)`,
+      nodo);
+  }
   controllaNomeVariabile(nome, nodo, contesto) {
     this.controllaNomeDichiarabile(nome, nodo, 'la variabile');
     if (this.funzioni.has(nome))
@@ -657,6 +689,8 @@ class ControlloreTipi {
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
         if (istr.operatore !== '=') {
+          this.erroreSeCostante(istr.nome, istr, contesto,
+            `non si può aggiornare con ${istr.operatore}`);
           if (!esistente)
             this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr, 'dante.nome-non-definito');
           const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
@@ -666,6 +700,10 @@ class ControlloreTipi {
           istr.tipoVista = esistente;
           break;
         }
+        if (istr.costante && esistente)
+          this.errore(`"${istr.nomeVisualizzato || istr.nome}" esiste già: una costante si dichiara una volta sola nello stesso scope e non si può ridichiarare`, istr);
+        if (!istr.costante)
+          this.erroreSeCostante(istr.nome, istr, contesto, 'non si può riassegnare');
         this.controllaNomeVariabile(istr.nome, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.nome);
         const dichiaratoSlot = ambiente.dichiarati && ambiente.dichiarati.get(istr.nome);
@@ -682,9 +720,13 @@ class ControlloreTipi {
           ? (ottenuto === 'niente' ? dichiaratoSlot : ottenuto)
           : tipoFinale;
         ambiente.set(istr.nome, vista);
+        if (istr.costante) {
+          if (!contesto.costanti) contesto.costanti = new Set();
+          contesto.costanti.add(istr.nome);
+        }
         if (!contesto.inFunzione) contesto.globali.add(istr.nome);
         if (istr.pubblica && primoLivello && !esistente)
-          this.pubbliche.push({ nome: istr.nome, tipo: tipoFinale, nodo: istr });
+          this.pubbliche.push({ nome: istr.nome, tipo: tipoFinale, nodo: istr, costante: !!istr.costante });
         istr.tipoVariabile = tipoFinale;
         break;
       }
@@ -763,6 +805,8 @@ class ControlloreTipi {
         }
         else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${this.mostraTipo(t)}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
+        this.erroreSeCostante(istr.variabile, istr, contesto,
+          'non si può usare come variabile del ciclo "per"');
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
         // scope = funzione o programma, i blocchi non creano scope: riusare
@@ -792,6 +836,8 @@ class ControlloreTipi {
           tipoRestituito: istr.firma.restituisce, nomeFunzione: istr.nome,
           globali: new Set(contesto.globali),
           locali: new Set(istr.parametri.map((p) => p.nome)),
+          costanti: new Set(),
+          costantiGlobali: new Set(contesto.costanti || []),
         };
         this.blocco(istr.corpo, locale, ctx);
         if (istr.firma.restituisce !== 'niente' && !this.garantisceRestituzione(istr.corpo))
@@ -877,6 +923,8 @@ class ControlloreTipi {
   }
   registraCattura(nome, tipo, ambiente, contesto, nodo) {
     if (nome === '_') return;
+    this.erroreSeCostante(nome, nodo, contesto,
+      'non si può usare come nome catturato in "scegli"');
     this.controllaNomeVariabile(nome, nodo, contesto);
     if (contesto.inFunzione) contesto.locali.add(nome);
     const esistente = ambiente.get(nome);
@@ -1057,6 +1105,8 @@ class ControlloreTipi {
       this.validaTipo(dentro, nodo); return;
     }
     if (this.strutture.has(t) || this.enumerazioni.has(t)) return;
+    if (t.includes('.'))
+      this.errore(`tipo qualificato "${t}" non riconosciuto: l'accesso qualificato richiede un alias dichiarato con importa "..." come ${t.split('.')[0]} e un tipo pubblico di quel modulo (i tipi privati non sono accessibili)`, nodo, 'dante.nome-non-definito');
     this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o una struttura/enumerazione definita`, nodo, 'dante.nome-non-definito');
   }
   tipoDi(expr, ambiente, contesto) {
@@ -1349,8 +1399,12 @@ class ControlloreTipi {
   tipoChiamata(expr, ambiente, contesto) {
     // costruzione di una variante con valori: Forma.Cerchio(3)
     if (expr.oggetto) {
-      if (expr.oggetto.tipo !== 'nome' || !this.enumerazioni.has(expr.oggetto.nome))
+      if (expr.oggetto.tipo !== 'nome' || !this.enumerazioni.has(expr.oggetto.nome)) {
+        if (expr.oggetto.tipo === 'nome' && !ambiente.has(expr.oggetto.nome) &&
+            !this.strutture.has(expr.oggetto.nome))
+          this.errore(`"${expr.oggetto.nome}" non è un alias di modulo dichiarato né una enumerazione: per l'accesso qualificato scrivi importa "..." come ${expr.oggetto.nome}, per una variante usa Enumerazione.Variante(...)`, expr, 'dante.nome-non-definito');
         this.errore('qui puoi chiamare solo una variante di enumerazione, esempio Forma.Cerchio(3): i campi di una struttura non sono funzioni', expr);
+      }
       if (expr.argomentiNominati && expr.argomentiNominati.length)
         this.errore('i valori di una variante si danno in ordine, senza nome', expr);
       const def = this.enumerazioni.get(expr.oggetto.nome);

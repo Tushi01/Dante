@@ -1,0 +1,47 @@
+# Modello delle prenotazioni: struttura, enumerazione degli stati e
+# conversioni testo <-> stato. Solo le dichiarazioni "pubblica" si
+# vedono dal programma principale.
+pubblica enumerazione Stato {
+    Confermata
+    InAttesa
+    Annullata
+}
+
+pubblica struttura Prenotazione {
+    nome: testo
+    sala: testo
+    posti: numero
+    stato: Stato
+}
+
+pubblica funzione stato_da_testo(testo_stato: testo) -> forse Stato {
+    se testo_stato == "confermata" {
+        restituisci Stato.Confermata
+    }
+    se testo_stato == "in-attesa" {
+        restituisci Stato.InAttesa
+    }
+    se testo_stato == "annullata" {
+        restituisci Stato.Annullata
+    }
+    restituisci niente
+}
+
+pubblica funzione nome_stato(stato: Stato) -> testo {
+    scegli stato {
+        caso Stato.Confermata {
+            restituisci "confermata"
+        }
+        caso Stato.InAttesa {
+            restituisci "in-attesa"
+        }
+        caso Stato.Annullata {
+            restituisci "annullata"
+        }
+    }
+}
+
+# Solo le confermate occupano posti; attesa e annullate no.
+pubblica funzione occupa_posti(prenotazione: Prenotazione) -> booleano {
+    restituisci prenotazione.stato == Stato.Confermata
+}

@@ -1,0 +1,35 @@
+# Libreria standard Dante: processo (argomenti, ambiente, stderr, uscita).
+# Uso: importa "std/processo.dante"
+# Avviare altri processi non è supportato: vedi docs/LIMITI.md.
+
+# Argomenti del programma, senza il nome del programma: con
+# "dante esegui programma.dante -- a b" sono ["a", "b"], nel nativo
+# sono gli argomenti dopo il nome dell'eseguibile. Lista nuova a ogni
+# chiamata: modificarla non cambia le chiamate successive.
+pubblica funzione argomenti() -> lista[testo] {
+    restituisci _argomenti()
+}
+
+# Valore di una variabile d'ambiente, o niente se non è impostata.
+# Un nome vuoto, con "=" o con un carattere NUL vale niente.
+pubblica funzione variabile_ambiente(nome: testo) -> forse testo {
+    restituisci _variabile_ambiente(nome)
+}
+
+# Scrive un messaggio su stderr, con fine riga e flush immediato:
+# per gli errori e gli avvisi, senza sporcare stdout.
+pubblica funzione scrivi_errore(messaggio: testo) {
+    _scrivi_errore(messaggio)
+}
+
+# Termina subito il programma con il codice dato (intero da 0 a 255):
+# stdout e stderr vengono svuotati prima. Un codice fuori intervallo
+# o non intero è un errore runtime con posizione, non un'uscita.
+pubblica funzione esci(codice: numero) {
+    _esci(codice)
+}
+
+# Cartella di lavoro corrente, percorso assoluto.
+pubblica funzione cartella_corrente() -> testo {
+    restituisci _cartella_corrente()
+}

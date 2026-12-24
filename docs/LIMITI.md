@@ -1,17 +1,21 @@
 # Limiti e funzionalità supportate di Dante 1.1
 
-Documento onesto di riferimento: cosa Dante 1.1.1 fa, cosa non fa, e cosa
+Documento onesto di riferimento: cosa Dante 1.2.0 fa, cosa non fa, e cosa
 è **NOT TESTED**. Regola di progetto: nessuna funzionalità è dichiarata
 supportata senza implementazione, documentazione e test
 (`docs/ROADMAP_TECNICA.md`).
 
 ## Supportato e testato
 
-- Linguaggio completo di `SPECIFICA.md` v1.1 in interprete e nativo
+- Linguaggio completo di `SPECIFICA.md` v1.2 in interprete e nativo
   (backend C11): tipi statici, `forse` senza null, `esito`/`prova`,
   strutture, enumerazioni, `scegli`/`caso`, dizionari, moduli con
-  `pubblica`, libreria standard `std/` (file, testo, matematica,
-  collezioni, tempo).
+  `pubblica`, costanti contestuali a legame fisso, alias di modulo
+  `come` con accesso qualificato e ri-esportazione `pubblica importa`
+  (Milestone D), libreria standard `std/`
+  (file, testo, matematica,
+  collezioni, tempo, json, csv, processo: argomenti, ambiente, stderr,
+  codice di uscita, cartella corrente — aggiunte 1.2.0).
 - Conformità automatica interprete ↔ nativo (stdout/stderr/codice di
   uscita identici) inclusi casi golden con output congelato in
   `test/conformita/`; sanitizer ASan/UBSan/LSan su Linux.
@@ -26,9 +30,10 @@ supportata senza implementazione, documentazione e test
   tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
   completa verde sulle tre piattaforme, installazione verificata su
   Linux, macOS e Windows, release deterministica verificata in CI.
-  1.1.1 è la versione corrente (minor con eccezione dichiarata che
-  chiude l'audit A1, vedi CHANGELOG); i NOT TESTED dichiarati sono
-  sotto (nativo Windows, Node 18, browser/playground, npm, GPG).
+  1.2.0 è la versione corrente (minor additiva sopra il
+  consolidamento 1.1.1; audit A1 chiuso in 1.1.0, vedi CHANGELOG); i NOT TESTED dichiarati sono
+  sotto (nativo Windows in verifica in CI su questo branch, Node 18,
+  browser/playground, npm, GPG).
 
 ## Limiti del linguaggio
 
@@ -39,9 +44,27 @@ supportata senza implementazione, documentazione e test
   (`ordina_numeri`/`ordina_testi`, ecc.).
 - Niente classi/metodi, niente interfacce/trait, niente closure di
   prima classe, niente eccezioni (errori come valori `esito[T]`),
-  niente forma costante (tutte le variabili sono riassegnabili),
   niente thread/async, niente rete nella libreria standard.
-- Scope = funzione o programma (i blocchi non creano scope); funzioni,
+- Costanti: il legame è fisso ma il **contenuto è modificabile**
+  (`aggiungi` su una lista costante, campo di struttura costante):
+  non è un'immutabilità profonda. Alias di modulo: la stampa di un
+  valore di tipo qualificato usa il nome del modulo (`a.Punto { ... }`
+  dal file `a.dante`), non l'alias scelto; una firma pubblica che
+  espone un tipo pubblico di un altro modulo richiede che chi la
+  nomina importi quel modulo (o che il modulo lo ri-esporti con
+  `pubblica importa`). Primitive interne `_nome` e nomi solo
+  transitivi sono deprecati con avviso linter ma funzionanti dentro
+  la major 1.
+- **Processi esterni: non supportati.** `std/processo.dante` copre
+  argomenti, ambiente, stderr, codice di uscita e cartella corrente,
+  ma avviare altri programmi (spawn/exec, pipe, segnali) richiede un
+  design separato (niente shell, argomenti strutturati) e non è in
+  questo giro. `esci(codice)` termina subito senza svolgere gli scope:
+  i valori ancora vivi li libera il registro del runtime o il sistema
+  operativo a fine processo.
+- Scope = funzione o programma (i blocchi non creano scope; il linter
+  avvisa `scope-blocco` sulle letture fuori dal blocco dichiarante,
+  senza cambiare la semantica); funzioni,
   strutture ed enumerazioni solo a primo livello; dentro una funzione
   le globali si leggono ma non si riassegnano.
 - `numero` è un double: niente interi a precisione arbitraria;
@@ -54,13 +77,41 @@ supportata senza implementazione, documentazione e test
   programmi oltre 2 milioni di passi, il nativo no. Il limite è
   configurabile con `DANTE_LIMITE_PASSI=<n>` (`0` = nessun limite) e il
   messaggio lo dichiara come limite dell'interprete.
-- `seno`/`coseno`/`radice`/`potenza` usano libm/`Math` della
-  piattaforma: l'ultimo bit può differire tra interprete e nativo.
+- `seno`/`coseno`/`tangente`/`logaritmo`/`radice`/`potenza` usano
+  libm/`Math` della piattaforma: l'ultimo bit può differire tra
+  interprete e nativo (domini NaN/Infinity identici).
+- JSON: `analizza_json` accetta al massimo 200 contenitori
+  annidati, numeri che traboccano il double e `\u0000` rifiutati
+  come esito, chiavi duplicate: vince l'ultima; `serializza_json`
+  è iterativa (pila esplicita, nessuna chiamata per livello), quindi
+  un `Json` costruito più profondo dei 200 si serializza uguale in
+  interprete e nativo (verificato a 900 livelli) finché c'è memoria.
+  Un `Json` ciclico costruito a mano (impossibile da `analizza_json`)
+  non viene rilevato da `serializza_json`: l'interprete si ferma al
+  limite passi, il nativo continua a produrre output (limite dichiarato,
+  revisione finale 2026-12-24). CSV stretto: virgolette in un
+  campo non quotato = errore esito (niente letterale stile Excel);
+  una riga senza campi non è rappresentabile in serializzazione.
+  Date solo UTC 1970..9999, niente fusi orari né parsing di date.
+  `ora_millisecondi` nel nativo Windows (non ancora certificato) usa
+  `GetSystemTimeAsFileTime`: valore in millisecondi Unix, granularità
+  dell'orologio di sistema.
+- Costi del testo: `per carattere in testo` è lineare (caratteri
+  materializzati una volta all'inizio del ciclo, fotografia come
+  per le chiavi di dizionario); `lunghezza(testo)` è O(n) e
+  `testo[i]` è O(i) per accesso, quindi un ciclo manuale con indice
+  su un testo grande resta quadratico — dichiarato, non nascosto
+  (`docs/PERFORMANCE.md`). JSON/CSV da ~100 KB girano in frazioni di
+  secondo nel nativo; nell'interprete il limite di passi di default
+  (2 milioni) può fermare un `analizza_json` da 100 KB: alzarlo con
+  `DANTE_LIMITE_PASSI` o compilare in nativo.
 - `maiuscolo`/`minuscolo` coprono ASCII e latino-1; oltre (es. `ß`)
   il carattere resta invariato. Il testo Dante è UTF-8 senza NUL: ai
   confini di input (`chiedi`, `leggi_file`, nomi di `elenca_cartella`)
   byte invalidi e NUL diventano U+FFFD in entrambi i motori; nel
-  sorgente un NUL è un errore lessicale.
+  sorgente un NUL è un errore lessicale. La stessa decodifica vale per
+  argomenti, valori d'ambiente e cartella corrente di
+  `std/processo.dante`.
 
 ## Limiti di memoria e runtime
 
@@ -71,8 +122,9 @@ supportata senza implementazione, documentazione e test
   Dante non dichiara una prova formale di memory safety: dichiara
   sicurezza automatica nei percorsi coperti dai sanitizer.
 - Il rilascio dei valori è iterativo (niente segfault su catene
-  profonde, corretto in 1.0.3); dizionari a ricerca lineare
-  (niente hash map). Il frontend rifiuta programmi annidati oltre
+  profonde, corretto in 1.0.3); dizionari con indice hash oltre 16
+  chiavi (ricerca/inserimento O(1) ammortizzati, `rimuovi` O(n);
+  `docs/PERFORMANCE.md`). Il frontend rifiuta programmi annidati oltre
   300 livelli con errore italiano (1.0.3).
 - **Soundness dei contenitori vuoti (audit A1, chiuso in 1.1.0)**:
   metavariabili + vincoli danno a ogni contenitore vuoto un solo tipo
@@ -84,7 +136,7 @@ supportata senza implementazione, documentazione e test
   mai determinato vale `numero` per default.
 - Backend solo C: **niente LLVM** (futuro, non promesso). MSVC non
   supportato: serve un compilatore C11 gcc/clang (MinGW su Windows:
-  NOT TESTED, vedi sotto).
+  in verifica in CI su questo branch, vedi sotto).
 
 ## Limiti di strumenti ed ecosistema
 
@@ -121,14 +173,21 @@ supportata senza implementazione, documentazione e test
   [51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690) verde su tutti e 6 i job lo stesso giorno.
 - **macOS nativo**: testato. Suite completa con nativo clang e step
   di installazione Unix verdi in CI il 2026-12-24 (Node 20 e 22).
-- **Windows nativo**: interprete e strumenti girano con Node; la
-  compilazione nativa è NOT TESTED e `elenca_cartella` /
-  `crea_cartella` nel runtime C sono stub che restituiscono errore
-  su Windows (`#ifdef _WIN32` in `src/backend-c.js`). La CI Windows
-  testa interprete/strumenti/installatore saltando il nativo con SKIP
-  dichiarato finché il runtime Win32 non è implementato. La suite
-  Windows (interprete/strumenti) e l'installatore sono verdi in CI
-  dal 2026-12-24, dopo i fix 1.0.2.
+- **Windows nativo**: interprete e strumenti girano con Node e sono
+  verdi in CI dal 2026-12-24. Il runtime Win32 wide è implementato su
+  questo branch (`elenca_cartella`/`crea_cartella`/`rimuovi_file`,
+  `aspetta` con `Sleep`, argomenti/ambiente/cartella corrente in
+  UTF-8, CLI che prova `cc`/`gcc`/`clang`) e la CI Windows non salta
+  più il nativo con un `DANTE_CC` finto: **in verifica in CI su questo
+  branch, NOT TESTED in locale** (nessun compilatore Windows
+  nell'ambiente di sviluppo; sintassi del ramo `_WIN32` controllata
+  con header stub). Percorsi Windows oltre MAX_PATH (260): gli
+  assoluti (disco o UNC) lunghi senza componenti `.`/`..` ricevono
+  il prefisso `\\?\` nel runtime nativo; restano fuori i relativi
+  lunghi e gli assoluti lunghi con `.`/`..` (con `\\?\` Win32 non
+  li risolverebbe), che possono fallire come esito di errore. Windows nativo **non è dichiarato supportato**
+  finché la CI non è verde con i PASS nativi nei log; i sanitizer su
+  MinGW restano SKIP dichiarato e contato.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).
 - **Node 18**: `package.json` dichiara `node >= 18`, ma la CI gira

@@ -492,15 +492,28 @@ class Parser {
       case 'IMPORTA': {
         this.avanza();
         const percorso = this.aspetta('TESTO', 'dopo "importa" serve il percorso del file tra virgolette, esempio: importa "utilita.dante"');
+        // "come" è contestuale: importa "x.dante" come nome tiene i nomi
+        // pubblici fuori dallo spazio piatto (accesso nome.funzione()).
+        // Altrove "come" resta un nome lecito.
+        let alias = null;
+        if (this.guarda().tipo === 'NOME' && this.guarda().valore === 'come') {
+          this.avanza();
+          alias = this.aspetta('NOME',
+            'dopo "come" serve il nome del modulo, esempio: importa "utilita.dante" come utilita').valore;
+        } else if (this.guarda().tipo === 'NOME') {
+          throw new ErroreDante(
+            `dopo il percorso di "importa" puoi scrivere solo "come nome" per l'accesso qualificato, esempio: importa "${percorso.valore}" come modulo`,
+            this.guarda().span);
+        }
         this.fineRiga();
-        return this.nodo({ tipo: 'importa', percorso: percorso.valore }, t);
+        return this.nodo({ tipo: 'importa', percorso: percorso.valore, alias }, t);
       }
       case 'PUBBLICA': {
         this.avanza();
         const decl = this.istruzione();
-        if (!['funzione', 'struttura', 'enumerazione'].includes(decl.tipo) &&
+        if (!['funzione', 'struttura', 'enumerazione', 'importa'].includes(decl.tipo) &&
             !(decl.tipo === 'assegna' && decl.nome && decl.operatore === '='))
-          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione o alla creazione di una variabile globale', t.span);
+          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione, importa (ri-esportazione) o alla creazione di una variabile globale', t.span);
         decl.pubblica = true;
         return decl;
       }
@@ -571,6 +584,29 @@ class Parser {
         return nodoSc;
       }
       case 'NOME': {
+        // "costante" è una parola contestuale, non riservata: è una
+        // dichiarazione solo nella forma costante nome = valore oppure
+        // costante nome: tipo = valore. Una variabile o una funzione
+        // chiamata "costante" resta lecita (costante = 5, costante()).
+        if (t.valore === 'costante' &&
+            this.token[this.pos + 1] && this.token[this.pos + 1].tipo === 'NOME' &&
+            this.token[this.pos + 2] && ['=', ':'].includes(this.token[this.pos + 2].tipo)) {
+          this.avanza(); // costante
+          const nome = this.avanza().valore;
+          let tipoDichiarato = null;
+          if (this.accetta(':')) {
+            tipoDichiarato = this.tipo();
+            if (this.guarda().tipo !== '=')
+              throw new ErroreDante('dopo il tipo serve = e un valore, esempio: costante limite: numero = 100', t.span);
+          }
+          this.aspetta('=', 'dopo il nome della costante serve = e un valore, esempio: costante limite = 100');
+          const valore = this.espressione();
+          this.fineRiga();
+          return this.nodo({
+            tipo: 'assegna', nome, destinazione: null, operatore: '=',
+            valore, tipoDichiarato, costante: true,
+          }, t);
+        }
         // dichiarazione con tipo: nome: tipo = valore
         if (this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
           const nome = this.avanza().valore;
@@ -628,8 +664,14 @@ class Parser {
     }
     const nomeTok = this.aspetta('NOME',
       'modello non valido: usa un valore (caso 1), una variante (caso Colore.Rosso), successo(nome), errore(nome) o un nome');
-    if (this.accetta('.')) {
-      const variante = this.aspetta('NOME', 'dopo il punto serve il nome della variante').valore;
+    if (this.guarda().tipo === '.') {
+      // Colore.Rosso oppure qualificato modulo.Colore.Rosso (anche
+      // modulo.sottomodulo.Colore.Rosso con ri-esportazione come)
+      const parti = [nomeTok.valore];
+      while (this.accetta('.'))
+        parti.push(this.aspetta('NOME', 'dopo il punto serve un nome, esempio: caso modulo.Colore.Rosso').valore);
+      const variante = parti.pop();
+      const nomeTipo = parti.join('.');
       const nomi = [];
       if (this.accetta('(')) {
         if (this.guarda().tipo !== ')') {
@@ -638,7 +680,7 @@ class Parser {
         }
         this.aspetta(')', 'manca la parentesi chiusa nel modello');
       }
-      return this.nodo({ tipo: 'variante', nomeTipo: nomeTok.valore, variante, nomi }, nomeTok);
+      return this.nodo({ tipo: 'variante', nomeTipo, variante, nomi }, nomeTok);
     }
     if ((nomeTok.valore === 'successo' || nomeTok.valore === 'errore') && this.guarda().tipo === '(') {
       this.avanza();
@@ -672,10 +714,13 @@ class Parser {
       return `dizionario[${chiave}, ${valore}]`;
     }
     this.rifiutaGenerici(nome);
-    // nome qualificato di un modulo importato: modulo.Persona
-    if (this.accetta('.')) {
-      const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
-      return `${nome}.${secondo}`;
+    // nome qualificato di un modulo importato come alias:
+    // alias.Persona (anche alias.sottomodulo.Persona)
+    if (this.guarda().tipo === '.') {
+      const parti = [nome];
+      while (this.accetta('.'))
+        parti.push(this.aspetta('NOME', 'dopo il punto serve il nome del tipo, esempio: alias.Persona').valore);
+      return parti.join('.');
     }
     return nome;
   }
@@ -1388,15 +1433,28 @@ module.exports = {
 });
 __danteDefinisci("src/moduli.js", function (module, exports, require) {
 'use strict';
-// Moduli e import (0.6): `importa "file.dante"` a primo livello, percorso
-// relativo al file che importa. Solo le dichiarazioni `pubblica` di un
-// modulo sono visibili fuori; le altre sono private del modulo e vengono
-// rinominate internamente (modulo.nome) così non collidono né si vedono.
-// I nomi pubblici importati entrano nello spazio dei nomi del programma
-// (niente prefisso): se due moduli esportano lo stesso nome è un errore.
-// Gli import sono transitivi e ogni file si carica una volta sola; i cicli
-// di import sono un errore. Il codice di primo livello di un modulo gira
-// prima di quello di chi lo importa, in ordine di import.
+// Moduli e import (0.6, alias Milestone D): `importa "file.dante"` a primo
+// livello, percorso relativo al file che importa. Solo le dichiarazioni
+// `pubblica` di un modulo sono visibili fuori; le altre sono private e
+// rinominate internamente (modulo.nome) così non collidono né si vedono:
+// nominare un privato indovinando il prefisso (modulo.Tipo) è un errore,
+// non un accesso (chiusura del leak §3.4 della proposta D).
+// Import piatto (come sempre): i nomi pubblici entrano nello spazio del
+// file che importa, transitivamente attraverso gli import piatti; due
+// nomi piatti uguali da moduli diversi nello stesso file sono un errore.
+// Import con alias: `importa "file.dante" come nome` NON mette i nomi
+// nello spazio piatto; si usano qualificati (nome.funzione(),
+// nome.Struttura(...), nome.Enum.Variante, nome.costante, tipo
+// nome.Struttura), così le collisioni si evitano. `pubblica importa`
+// ri-esporta: piatto ri-esporta i nomi, `come nome` ri-esporta il
+// namespace (altro.nome.funzione()).
+// Internamente un nome pubblico resta senza prefisso solo se il modulo
+// è raggiungibile dal programma principale con soli import piatti
+// (comportamento e stampa dei tipi invariati); altrimenti è
+// prefisso.nome, così moduli incapsulati da un alias non collidono con
+// lo spazio piatto. Ogni file si carica una volta sola, i cicli sono un
+// errore, il codice di primo livello di un modulo gira prima di quello
+// di chi lo importa, in ordine di import.
 const { ErroreDante } = require('./errori.js');
 const { analizzaSintassi } = require('./parser.js');
 const { trovaManifesto } = require('./progetto.js');
@@ -1408,146 +1466,73 @@ function pathNode() {
   try { return require('path'); } catch { return null; }
 }
 
-// rinomina i riferimenti a nomi privati dentro un modulo; i nomi locali
-// (parametri, variabili di funzione, catture) fanno ombra e non si toccano
-function rinominaTipo(tipo, mappa) {
-  if (!tipo) return tipo;
-  return tipo.replace(/[\p{L}_][\p{L}\p{M}\p{N}_]*/gu,
-    (parola) => mappa.get(parola) || parola);
-}
-function nomiLocaliFunzione(fn) {
-  const locali = new Set(fn.parametri.map((p) => p.nome));
-  const visita = (istruzioni) => {
-    for (const istr of istruzioni) {
-      if (istr.tipo === 'assegna' && istr.nome) locali.add(istr.nome);
-      if (istr.tipo === 'per') locali.add(istr.variabile);
-      if (istr.tipo === 'scegli') {
-        for (const caso of istr.casi) {
-          if (caso.modello.nome && caso.modello.nome !== '_') locali.add(caso.modello.nome);
-          (caso.modello.nomi || []).forEach((n) => { if (n !== '_') locali.add(n); });
-        }
-      }
-      if (istr.rami) istr.rami.forEach((r) => visita(r.corpo));
-      if (istr.altrimenti) visita(istr.altrimenti);
-      if (istr.corpo && istr.tipo !== 'funzione') visita(istr.corpo);
-      if (istr.casi) istr.casi.forEach((c) => visita(c.corpo));
-    }
-  };
-  visita(fn.corpo);
-  return locali;
-}
-function rinominaEspressione(expr, mappa, locali) {
-  if (!expr || typeof expr !== 'object') return;
-  if (expr.tipo === 'nome' && !locali.has(expr.nome) && mappa.has(expr.nome))
-    expr.nome = mappa.get(expr.nome);
-  if (expr.tipo === 'chiamata') {
-    if (expr.nome && !locali.has(expr.nome) && mappa.has(expr.nome))
-      expr.nome = mappa.get(expr.nome);
-    if (expr.oggetto && expr.oggetto.tipo === 'nome' && mappa.has(expr.oggetto.nome))
-      expr.oggetto.nome = mappa.get(expr.oggetto.nome);
-  }
-  if (expr.tipo === 'campo' && expr.oggetto && expr.oggetto.tipo === 'nome' &&
-      !locali.has(expr.oggetto.nome) && mappa.has(expr.oggetto.nome))
-    expr.oggetto.nome = mappa.get(expr.oggetto.nome);
-  for (const chiave of Object.keys(expr)) {
-    const v = expr[chiave];
-    if (Array.isArray(v)) v.forEach((e) => rinominaEspressione(e && e.valore ? e.valore : e, mappa, locali));
-    else if (v && typeof v === 'object' && v.tipo) rinominaEspressione(v, mappa, locali);
-  }
-  if (expr.coppie) expr.coppie.forEach((c) => {
-    rinominaEspressione(c.chiave, mappa, locali);
-    rinominaEspressione(c.valore, mappa, locali);
-  });
-}
-function rinominaIstruzioni(istruzioni, mappa, locali) {
-  for (const istr of istruzioni) {
-    if (istr.tipo === 'funzione') {
-      istr.parametri.forEach((p) => { p.tipo = rinominaTipo(p.tipo, mappa); });
-      istr.tipoRestituito = rinominaTipo(istr.tipoRestituito, mappa);
-      rinominaIstruzioni(istr.corpo, mappa, nomiLocaliFunzione(istr));
-      continue;
-    }
-    if (istr.tipo === 'struttura') {
-      istr.campi.forEach((c) => { c.tipo = rinominaTipo(c.tipo, mappa); });
-      continue;
-    }
-    if (istr.tipo === 'enumerazione') {
-      istr.varianti.forEach((v) => { v.tipi = v.tipi.map((t) => rinominaTipo(t, mappa)); });
-      continue;
-    }
-    if (istr.tipo === 'assegna') {
-      istr.tipoDichiarato = rinominaTipo(istr.tipoDichiarato, mappa);
-      // al primo livello del modulo il nome assegnato è la globale stessa:
-      // se è privata va rinominata; dentro una funzione è una locale
-      if (istr.nome && !locali.has(istr.nome) && mappa.has(istr.nome))
-        istr.nome = mappa.get(istr.nome);
-      if (istr.destinazione) rinominaEspressione(istr.destinazione, mappa, locali);
-      rinominaEspressione(istr.valore, mappa, locali);
-      continue;
-    }
-    if (istr.tipo === 'scegli') {
-      rinominaEspressione(istr.valore, mappa, locali);
-      for (const caso of istr.casi) {
-        if (caso.modello.tipo === 'variante' && mappa.has(caso.modello.nomeTipo))
-          caso.modello.nomeTipo = mappa.get(caso.modello.nomeTipo);
-        // cattura al primo livello del modulo: è una globale privata
-        if (caso.modello.nome && caso.modello.nome !== '_' &&
-            !locali.has(caso.modello.nome) && mappa.has(caso.modello.nome))
-          caso.modello.nome = mappa.get(caso.modello.nome);
-        if (caso.modello.nomi)
-          caso.modello.nomi = caso.modello.nomi.map((n) =>
-            n !== '_' && !locali.has(n) && mappa.has(n) ? mappa.get(n) : n);
-        rinominaIstruzioni(caso.corpo, mappa, locali);
-      }
-      continue;
-    }
-    if (istr.tipo === 'per' && !locali.has(istr.variabile) && mappa.has(istr.variabile))
-      istr.variabile = mappa.get(istr.variabile);
-    for (const chiave of ['argomenti', 'condizione', 'volte', 'lista', 'expr', 'valore'])
-      if (istr[chiave]) {
-        const v = istr[chiave];
-        if (Array.isArray(v)) v.forEach((e) => rinominaEspressione(e, mappa, locali));
-        else rinominaEspressione(v, mappa, locali);
-      }
-    if (istr.rami) istr.rami.forEach((r) => {
-      rinominaEspressione(r.condizione, mappa, locali);
-      rinominaIstruzioni(r.corpo, mappa, locali);
-    });
-    if (istr.altrimenti) rinominaIstruzioni(istr.altrimenti, mappa, locali);
-    if (istr.corpo) rinominaIstruzioni(istr.corpo, mappa, locali);
-  }
-}
+const TIPI_BASE = new Set(['numero', 'testo', 'booleano', 'niente',
+  'lista', 'dizionario', 'esito', 'forse']);
 
 function dichiarazioniModulo(istruzioni) {
   const decl = [];
   for (const istr of istruzioni) {
     if (['funzione', 'struttura', 'enumerazione'].includes(istr.tipo))
-      decl.push({ nome: istr.nome, pubblica: !!istr.pubblica, nodo: istr });
+      decl.push({ nome: istr.nome, tipo: istr.tipo, pubblica: !!istr.pubblica, costante: false, nodo: istr });
     else if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' &&
              !decl.some((d) => d.nome === istr.nome))
-      decl.push({ nome: istr.nome, pubblica: !!istr.pubblica, nodo: istr });
+      decl.push({ nome: istr.nome, tipo: 'variabile', pubblica: !!istr.pubblica, costante: !!istr.costante, nodo: istr });
   }
   return decl;
 }
-// tutte le globali di un modulo (anche dichiarate in rami/cicli di primo
-// livello): se non sono pubbliche sono private e vanno rinominate
-function globaliModulo(istruzioni, nomi = new Set()) {
+// tutte le globali di un file (anche dichiarate in rami/cicli di primo
+// livello): nome -> { costante, nodo }
+function globaliModulo(istruzioni, mappa = new Map()) {
+  const segna = (nome, nodo, costante = false) => {
+    if (!nome || nome === '_') return;
+    if (!mappa.has(nome)) mappa.set(nome, { costante, nodo });
+    else if (costante) mappa.get(nome).costante = true;
+  };
   for (const istr of istruzioni) {
     if (istr.tipo === 'funzione') continue;
-    if (istr.tipo === 'assegna' && istr.nome) nomi.add(istr.nome);
-    if (istr.tipo === 'per') nomi.add(istr.variabile);
+    if (istr.tipo === 'assegna' && istr.nome) segna(istr.nome, istr, !!istr.costante);
+    if (istr.tipo === 'per') segna(istr.variabile, istr);
     if (istr.tipo === 'scegli') {
       for (const caso of istr.casi) {
-        if (caso.modello.nome && caso.modello.nome !== '_') nomi.add(caso.modello.nome);
-        (caso.modello.nomi || []).forEach((n) => { if (n !== '_') nomi.add(n); });
-        globaliModulo(caso.corpo, nomi);
+        if (caso.modello.nome) segna(caso.modello.nome, caso.modello);
+        (caso.modello.nomi || []).forEach((n) => segna(n, caso.modello));
+        globaliModulo(caso.corpo, mappa);
       }
     }
-    if (istr.rami) istr.rami.forEach((r) => globaliModulo(r.corpo, nomi));
-    if (istr.altrimenti) globaliModulo(istr.altrimenti, nomi);
-    if (istr.corpo) globaliModulo(istr.corpo, nomi);
+    if (istr.rami) istr.rami.forEach((r) => globaliModulo(r.corpo, mappa));
+    if (istr.altrimenti && Array.isArray(istr.altrimenti)) globaliModulo(istr.altrimenti, mappa);
+    if (istr.corpo) globaliModulo(istr.corpo, mappa);
   }
-  return nomi;
+  return mappa;
+}
+// nomi locali di una funzione con il loro ruolo (per ombre e conflitti
+// con nomi importati piatti / alias)
+function localiFunzione(fn) {
+  const dettaglio = { nomi: new Set(), parametri: [], assegnazioni: [], cicli: [], catture: [] };
+  const segna = (elenco, nome, nodo) => {
+    if (!nome || nome === '_') return;
+    dettaglio.nomi.add(nome);
+    elenco.push({ nome, nodo });
+  };
+  fn.parametri.forEach((p) => segna(dettaglio.parametri, p.nome, p));
+  const visita = (istruzioni) => {
+    for (const istr of istruzioni) {
+      if (istr.tipo === 'assegna' && istr.nome) segna(dettaglio.assegnazioni, istr.nome, istr);
+      if (istr.tipo === 'per') segna(dettaglio.cicli, istr.variabile, istr);
+      if (istr.tipo === 'scegli') {
+        for (const caso of istr.casi) {
+          if (caso.modello.nome) segna(dettaglio.catture, caso.modello.nome, caso.modello);
+          (caso.modello.nomi || []).forEach((n) => segna(dettaglio.catture, n, caso.modello));
+        }
+      }
+      if (istr.rami) istr.rami.forEach((r) => visita(r.corpo));
+      if (istr.altrimenti && Array.isArray(istr.altrimenti)) visita(istr.altrimenti);
+      if (istr.corpo && istr.tipo !== 'funzione') visita(istr.corpo);
+      if (istr.casi) istr.casi.forEach((c) => visita(c.corpo));
+    }
+  };
+  visita(fn.corpo);
+  return dettaglio;
 }
 
 // Cartelle candidate della libreria standard (0.8): importa "std/testo.dante"
@@ -1559,8 +1544,6 @@ function radiciLibreria(opzioni, istr) {
   if (opzioni.libreriaStd) return [opzioni.libreriaStd];
   const daAmbiente = typeof process !== 'undefined' && process.env
     ? process.env.DANTE_LIBRERIA : null;
-  // impostata anche vuota ("") conta: e' autorevole e non e' una
-  // cartella, quindi errore, non fallback silenzioso
   if (daAmbiente !== undefined && daAmbiente !== null) {
     // D-26: DANTE_LIBRERIA impostata e' autorevole: se non e' una
     // cartella esistente e' un errore italiano, non un fallback
@@ -1584,39 +1567,90 @@ function radiciLibreria(opzioni, istr) {
 }
 
 // Carica sorgente + moduli importati e restituisce le istruzioni unite
-// (moduli prima, in ordine di dipendenza). opzioni.leggiFile(percorso)
-// può sostituire la lettura da disco (test); senza file system (playground)
-// importa dà un errore italiano chiaro. Percorsi speciali (0.8):
-// "std/<modulo>.dante" dalla libreria standard e
-// "<nome-dipendenza>/<modulo>.dante" da dante.toml (vedi src/progetto.js).
+// (moduli prima, in ordine di dipendenza), con metadatiModuli allegati
+// per il linter (origineStd, usi transitivi, usi di primitive interne).
+// opzioni.leggiFile(percorso) può sostituire la lettura da disco (test);
+// senza file system (playground) importa dà un errore italiano chiaro.
+// Percorsi speciali (0.8): "std/<modulo>.dante" dalla libreria standard
+// e "<nome-dipendenza>/<modulo>.dante" da dante.toml (src/progetto.js).
 function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const istruzioni = analizzaSintassi(sorgente, nomeFile);
-  if (!istruzioni.some((i) => i.tipo === 'importa')) return istruzioni;
   const fs = fsNode();
   const path = pathNode();
+  const filePrincipale = nomeFile && path ? path.resolve(nomeFile) : nomeFile;
+  const principale = creaRecord({
+    percorso: filePrincipale || null,
+    canonico: filePrincipale || '<principale>',
+    istruzioni, principale: true, origineStd: false,
+  });
+  if (!istruzioni.some((i) => i.tipo === 'importa')) {
+    istruzioni.metadatiModuli = {
+      principale: infoRecord(principale), moduli: [],
+      usiTransitivi: [], usiPrimitive: [],
+    };
+    return istruzioni;
+  }
   const leggiFile = opzioni.leggiFile || ((percorso) => {
     if (!fs) return null;
     return fs.readFileSync(percorso, 'utf8');
   });
-  const uniti = [];
-  const caricati = new Set();
-  const pubblici = new Map(); // nome -> file che lo esporta
+  const records = new Map(); // canonico -> record modulo
+  const ordinePost = []; // moduli in ordine di dipendenza
   const prefissiUsati = new Set();
-  const manifesti = new Map(); // dir -> trovaManifesto (cache)
+  const manifesti = new Map();
+
+  function creaRecord({ percorso, canonico, istruzioni: istrs, principale: ePrincipale, origineStd }) {
+    const dichiarazioni = new Map();
+    for (const decl of dichiarazioniModulo(istrs))
+      if (!dichiarazioni.has(decl.nome)) dichiarazioni.set(decl.nome, decl);
+    const globali = globaliModulo(istrs);
+    const nomiPubblici = new Set(
+      [...dichiarazioni.values()].filter((d) => d.pubblica).map((d) => d.nome));
+    const privati = new Map(); // nome -> { tipo, costante, nodo }
+    for (const decl of dichiarazioni.values())
+      if (!decl.pubblica) privati.set(decl.nome, decl);
+    for (const [nome, info] of globali)
+      if (!nomiPubblici.has(nome) && !privati.has(nome))
+        privati.set(nome, { nome, tipo: 'variabile', pubblica: false, costante: info.costante, nodo: info.nodo });
+    return {
+      percorso, canonico, istruzioni: istrs, principale: !!ePrincipale,
+      origineStd: !!origineStd, percorsoStd: null, percorsoDipendenza: null,
+      dichiarazioni, globali, privati,
+      importazioni: [], esportazioni: new Map(), aliasEsportati: new Map(),
+      prefisso: null, espostoPiatto: false, interni: new Map(), scope: null,
+      usiTransitivi: [], usiPrimitive: [],
+    };
+  }
+  function infoRecord(record) {
+    return {
+      percorso: record.percorso, prefisso: record.prefisso,
+      principale: record.principale, origineStd: record.origineStd,
+      importazioni: record.importazioni.map((e) => ({
+        percorso: e.scritto, alias: e.alias, pubblica: e.pubblica,
+        modulo: e.a ? e.a.percorso : null,
+        origineStd: e.a ? e.a.origineStd : false,
+      })),
+      esportazioni: [...record.esportazioni.keys()],
+      aliasEsportati: [...record.aliasEsportati.keys()],
+    };
+  }
+  const base = (percorso) => (percorso && path ? path.basename(percorso) : 'modulo');
+  const internoVoce = (voce) => voce.origine.interni.get(voce.nome) || voce.nome;
+  const chiaveVoce = (voce) => `${voce.origine.canonico}:${voce.nome}`;
+
   // D-13: contenimento sul percorso reale: un symlink dentro la
   // dipendenza (o la libreria) non può puntare fuori
   function dentroReale(dirBase, candidato) {
-    if (!fs || !fs.existsSync(candidato)) return true; // sotto: non trovato
+    if (!fs || !fs.existsSync(candidato)) return true;
     try {
-      const base = fs.realpathSync(dirBase);
+      const baseReale = fs.realpathSync(dirBase);
       const reale = fs.realpathSync(candidato);
-      return reale.startsWith(base + path.sep);
+      return reale.startsWith(baseReale + path.sep);
     } catch { return true; }
   }
-  // risolve il percorso scritto in importa in un percorso assoluto
+  // risolve il percorso scritto in importa: { percorso, tipo, scritto }
+  // tipo: 'std' (flag origineStd), 'dipendenza' o 'locale'
   function risolviImport(istr, fileCorrente) {
-    // D-07: percorsi scritti con backslash (abitudine Windows) valgono
-    // come con slash, anche per std/ e dipendenze
     const scritto = istr.percorso.replace(/\\/g, '/');
     if (scritto.startsWith('std/')) {
       const resto = scritto.slice(4);
@@ -1627,19 +1661,18 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           if (!dentroReale(radice, candidato))
             throw new ErroreDante(
               `import fuori dalla libreria standard: "${scritto}"`, istr.span);
-          return candidato;
+          return { percorso: candidato, tipo: 'std', scritto };
         }
-        if (!fs) return candidato;
+        if (!fs) return { percorso: candidato, tipo: 'std', scritto };
       }
       throw new ErroreDante(
-        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni, istr).join(', ') || 'nessuna cartella libreria'})`,
+        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante, std/json.dante, std/csv.dante, std/processo.dante; cercato in ${radiciLibreria(opzioni, istr).join(', ') || 'nessuna cartella libreria'})`,
         istr.span);
     }
     if (!fileCorrente)
       throw new ErroreDante(
         '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
         istr.span);
-    // dipendenza di progetto: "nome-dipendenza/modulo.dante" da dante.toml
     const primoSegmento = scritto.split('/')[0];
     if (scritto.includes('/') && !scritto.startsWith('.')) {
       const dirCorrente = path.dirname(fileCorrente);
@@ -1659,109 +1692,805 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           throw new ErroreDante(
             `dipendenza git "${dep.nome}" non installata: esegui "dante installa" nella cartella del progetto`,
             istr.span);
-        return candidato;
+        return { percorso: candidato, tipo: 'dipendenza', scritto };
       }
     }
-    return path.resolve(path.dirname(fileCorrente), scritto);
+    return { percorso: path.resolve(path.dirname(fileCorrente), scritto), tipo: 'locale', scritto };
   }
-  function carica(istrs, fileCorrente, catena) {
-    for (const istr of istrs) {
+
+  // scoperta del grafo: ogni file letto e analizzato una volta sola;
+  // prefisso assegnato in post-ordine (come prima degli alias)
+  function scopri(record, catena) {
+    for (const istr of record.istruzioni) {
       if (istr.tipo !== 'importa') continue;
       if (!path)
         throw new ErroreDante(
           '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
           istr.span);
-      // D-28: importa accetta solo file .dante (estensione
-      // case-insensitive: .DANTE vale come .dante, come su Windows)
       if (!/\.dante$/i.test(istr.percorso.replace(/\\/g, '/')))
         throw new ErroreDante(
           `importa accetta solo file .dante: "${istr.percorso}" non lo è (rinomina il modulo in .dante o correggi il percorso)`,
           istr.span);
-      const percorso = risolviImport(istr, fileCorrente);
-      let canonico = percorso;
-      try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
-      if (catena.includes(canonico))
+      const risolto = risolviImport(istr, record.percorso);
+      let canonico = risolto.percorso;
+      try { if (fs) canonico = fs.realpathSync(risolto.percorso); } catch { /* sotto: errore chiaro */ }
+      if (catena.some((r) => r.canonico === canonico))
         throw new ErroreDante(
-          `import circolare: ${[...catena, canonico].map((f) => path.basename(f)).join(' importa ')}: i moduli non possono importarsi a vicenda`,
+          `import circolare: ${[...catena.map((r) => base(r.percorso)), base(risolto.percorso)].join(' importa ')}: i moduli non possono importarsi a vicenda`,
           istr.span);
-      if (caricati.has(canonico)) continue;
-      let testoModulo;
-      try {
-        testoModulo = leggiFile(percorso);
-      } catch (e) {
-        if (e && e.code === 'ENOENT')
-          throw new ErroreDante(
-            `modulo non trovato: "${istr.percorso}" (cercato in ${path.dirname(percorso)})`, istr.span);
-        throw new ErroreDante(`non riesco a leggere il modulo "${istr.percorso}": ${e.message}`, istr.span);
-      }
-      if (testoModulo === null || testoModulo === undefined)
-        throw new ErroreDante(
-          '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
-          istr.span);
-      caricati.add(canonico);
-      const istrModulo = analizzaSintassi(testoModulo, percorso);
-      carica(istrModulo, percorso, [...catena, canonico]);
-      // visibilità: private rinominate modulo.nome, pubbliche senza prefisso
-      let prefisso = path.basename(percorso).replace(/\.dante$/i, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
-      if (prefissiUsati.has(prefisso)) {
-        let n = 2;
-        while (prefissiUsati.has(prefisso + n)) n++;
-        prefisso = prefisso + n;
-      }
-      prefissiUsati.add(prefisso);
-      const mappa = new Map();
-      const nomiPubblici = new Set();
-      for (const decl of dichiarazioniModulo(istrModulo)) {
-        if (decl.pubblica) {
-          if (pubblici.has(decl.nome))
+      const arco = {
+        istr, da: record, a: null, alias: istr.alias || null,
+        pubblica: !!istr.pubblica, scritto: istr.percorso,
+        tipoRisoluzione: risolto.tipo,
+      };
+      record.importazioni.push(arco);
+      if (records.has(canonico)) {
+        arco.a = records.get(canonico);
+      } else {
+        let testoModulo;
+        try {
+          testoModulo = leggiFile(risolto.percorso);
+        } catch (e) {
+          if (e && e.code === 'ENOENT')
             throw new ErroreDante(
-              `il nome pubblico "${decl.nome}" è esportato da due moduli (${path.basename(pubblici.get(decl.nome))} e ${path.basename(percorso)}): rinomina uno dei due`,
-              decl.nodo.span);
-          pubblici.set(decl.nome, percorso);
-          nomiPubblici.add(decl.nome);
-        } else if (['funzione', 'struttura', 'enumerazione'].includes(decl.nodo.tipo)) {
-          mappa.set(decl.nome, `${prefisso}.${decl.nome}`);
-          decl.nodo.nome = `${prefisso}.${decl.nome}`;
+              `modulo non trovato: "${istr.percorso}" (cercato in ${path.dirname(risolto.percorso)})`, istr.span);
+          throw new ErroreDante(`non riesco a leggere il modulo "${istr.percorso}": ${e.message}`, istr.span);
         }
+        if (testoModulo === null || testoModulo === undefined)
+          throw new ErroreDante(
+            '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
+            istr.span);
+        const modulo = creaRecord({
+          percorso: risolto.percorso, canonico,
+          istruzioni: analizzaSintassi(testoModulo, risolto.percorso),
+          principale: false, origineStd: risolto.tipo === 'std',
+        });
+        records.set(canonico, modulo);
+        arco.a = modulo;
+        scopri(modulo, [...catena, modulo]);
+        let prefisso = base(risolto.percorso).replace(/\.dante$/i, '')
+          .replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
+        if (prefissiUsati.has(prefisso)) {
+          let n = 2;
+          while (prefissiUsati.has(prefisso + n)) n++;
+          prefisso = prefisso + n;
+        }
+        prefissiUsati.add(prefisso);
+        modulo.prefisso = prefisso;
+        ordinePost.push(modulo);
       }
-      for (const nome of globaliModulo(istrModulo))
-        if (!nomiPubblici.has(nome) && !mappa.has(nome))
-          mappa.set(nome, `${prefisso}.${nome}`);
-      // una dichiarazione pubblica non può esporre un tipo privato del modulo
-      const tipiPrivati = new Set([...mappa.keys()].filter((n) =>
-        istrModulo.some((i) => ['struttura', 'enumerazione'].includes(i.tipo) &&
-          i.nome === `${prefisso}.${n}`)));
-      for (const istr of istrModulo) {
-        if (!istr.pubblica) continue;
-        const tipiEsposti = istr.tipo === 'funzione'
-          ? [...istr.parametri.map((p) => p.tipo), istr.tipoRestituito]
-          : istr.tipo === 'struttura' ? istr.campi.map((c) => c.tipo)
-          : istr.tipo === 'enumerazione' ? istr.varianti.flatMap((v) => v.tipi)
-          : [istr.tipoDichiarato];
-        for (const t of tipiEsposti)
-          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${p}([^\\p{L}\\p{M}\\p{N}_]|$)`, 'u').test(t)))
-            throw new ErroreDante(
-              `"${istr.nome}" è pubblica ma usa un tipo privato del modulo in "${t}": rendi pubblico anche quel tipo o cambia la firma`,
-              istr.span);
+      if (risolto.tipo === 'std') {
+        arco.a.origineStd = true;
+        if (!arco.a.percorsoStd) arco.a.percorsoStd = risolto.scritto;
       }
-      if (mappa.size) rinominaIstruzioni(istrModulo, mappa, new Set());
-      uniti.push(...istrModulo.filter((i) => i.tipo !== 'importa'));
+      if (risolto.tipo === 'dipendenza' && !arco.a.percorsoDipendenza)
+        arco.a.percorsoDipendenza = risolto.scritto;
     }
   }
-  const filePrincipale = nomeFile && path ? path.resolve(nomeFile) : nomeFile;
-  carica(istruzioni, filePrincipale, filePrincipale ? [filePrincipale] : []);
-  // un nome pubblico importato non può collidere con una dichiarazione del
-  // programma principale
-  for (const decl of dichiarazioniModulo(istruzioni)) {
-    if (pubblici.has(decl.nome))
-      throw new ErroreDante(
-        `"${decl.nome}" è già importato da ${path.basename(pubblici.get(decl.nome))}: scegli un altro nome nel programma principale`,
-        decl.nodo.span);
+  principale.prefisso = base(filePrincipale).replace(/\.dante$/i, '')
+    .replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_') || 'principale';
+  scopri(principale, [principale]);
+  const tutti = [principale, ...ordinePost];
+
+  // origineStd si propaga agli import locali di un modulo std (helper
+  // della libreria): il flag viene dal caricamento via std/, mai dal
+  // percorso scritto nel sorgente utente
+  for (let cambiato = true; cambiato;) {
+    cambiato = false;
+    for (const record of tutti) {
+      if (!record.origineStd) continue;
+      for (const arco of record.importazioni)
+        if (arco.tipoRisoluzione === 'locale' && arco.a && !arco.a.origineStd) {
+          arco.a.origineStd = true;
+          cambiato = true;
+        }
+    }
   }
-  return [...uniti, ...istruzioni.filter((i) => i.tipo !== 'importa')];
+  // esposto piatto: raggiungibile dal principale con soli import piatti
+  {
+    const visitati = new Set();
+    const visita = (record) => {
+      for (const arco of record.importazioni) {
+        if (arco.alias || !arco.a) continue;
+        arco.a.espostoPiatto = true;
+        if (!visitati.has(arco.a.canonico)) {
+          visitati.add(arco.a.canonico);
+          visita(arco.a);
+        }
+      }
+    };
+    visita(principale);
+  }
+  // nomi interni
+  for (const record of tutti) {
+    const nomi = new Set([...record.dichiarazioni.keys(), ...record.globali.keys()]);
+    for (const nome of nomi) {
+      const decl = record.dichiarazioni.get(nome);
+      const pubblica = !!(decl && decl.pubblica);
+      record.interni.set(nome,
+        record.principale || (pubblica && record.espostoPiatto)
+          ? nome
+          : `${record.prefisso}.${nome}`);
+    }
+  }
+  // esportazioni (proprie pubbliche + ri-esportazioni), in post-ordine
+  for (const record of ordinePost) {
+    for (const decl of record.dichiarazioni.values())
+      if (decl.pubblica)
+        record.esportazioni.set(decl.nome, {
+          nome: decl.nome, tipo: decl.tipo, costante: decl.costante,
+          pubblica: true, proprio: true, origine: record, nodo: decl.nodo,
+        });
+    for (const arco of record.importazioni) {
+      if (!arco.pubblica || !arco.a) continue;
+      if (arco.alias) {
+        const esistente = record.aliasEsportati.get(arco.alias);
+        if (esistente && esistente.target !== arco.a)
+          throw new ErroreDante(
+            `l'alias "${arco.alias}" è ri-esportato da due moduli diversi in ${base(record.percorso)}: scegli un altro alias`,
+            arco.istr.span);
+        if (record.esportazioni.has(arco.alias))
+          throw new ErroreDante(
+            `l'alias ri-esportato "${arco.alias}" collide con il nome pubblico "${arco.alias}" di ${base(record.percorso)}: scegli un altro alias`,
+            arco.istr.span);
+        record.aliasEsportati.set(arco.alias, { target: arco.a, istr: arco.istr, da: record });
+      } else {
+        for (const voce of arco.a.esportazioni.values()) {
+          const esistente = record.esportazioni.get(voce.nome);
+          if (esistente && chiaveVoce(esistente) !== chiaveVoce(voce))
+            throw new ErroreDante(
+              `il nome pubblico "${voce.nome}" è esportato da due moduli (${base(esistente.origine.percorso)} e ${base(voce.origine.percorso)}): rinomina uno dei due oppure ri-esporta uno dei due con "pubblica importa ... come nome"`,
+              (voce.nodo && voce.nodo.span) || arco.istr.span);
+          if (record.aliasEsportati.has(voce.nome))
+            throw new ErroreDante(
+              `il nome ri-esportato "${voce.nome}" collide con l'alias ri-esportato "${voce.nome}" di ${base(record.percorso)}: scegli un altro alias`,
+              arco.istr.span);
+          if (!esistente)
+            record.esportazioni.set(voce.nome, { ...voce, proprio: false, riesportata: true, via: record });
+        }
+        for (const [alias, info] of arco.a.aliasEsportati) {
+          const esistente = record.aliasEsportati.get(alias);
+          if (esistente && esistente.target !== info.target)
+            throw new ErroreDante(
+              `l'alias "${alias}" è ri-esportato da due moduli diversi in ${base(record.percorso)}: scegli un altro alias`,
+              arco.istr.span);
+          if (!esistente && !record.esportazioni.has(alias))
+            record.aliasEsportati.set(alias, { ...info, via: record });
+        }
+      }
+    }
+  }
+
+  // --- scope di un file: nomi piatti visibili, alias, privati importati
+  function vocePropria(record, nome) {
+    const decl = record.dichiarazioni.get(nome);
+    const globale = record.globali.get(nome);
+    return {
+      nome, tipo: decl ? decl.tipo : 'variabile',
+      costante: !!(decl ? decl.costante : globale && globale.costante),
+      pubblica: !!(decl && decl.pubblica), proprio: true,
+      origine: record, nodo: decl ? decl.nodo : globale && globale.nodo,
+      diretta: true, via: null,
+    };
+  }
+  function calcolaScope(record) {
+    const nomiPiatti = new Map();
+    const alias = new Map(); // alias -> { target, diretta, via, istr }
+    const privati = new Map(); // nome -> { origine, tipo, costante }
+    const segnaPrivati = (modulo) => {
+      for (const [nome, info] of modulo.privati)
+        if (!privati.has(nome))
+          privati.set(nome, { origine: modulo, tipo: info.tipo, costante: info.costante });
+    };
+    const aggiungiVoce = (voceGrezza, diretta, via) => {
+      // proprio = dichiarato in questo file (non nel modulo di origine)
+      const voce = { ...voceGrezza, proprio: voceGrezza.origine === record };
+      const esistente = nomiPiatti.get(voce.nome);
+      if (!esistente) {
+        nomiPiatti.set(voce.nome, { ...voce, diretta, via });
+        return;
+      }
+      if (chiaveVoce(esistente) === chiaveVoce(voce)) {
+        if (diretta && !esistente.diretta) {
+          esistente.diretta = true;
+          esistente.via = via;
+        }
+        return;
+      }
+      // un nome privato proprio fa ombra al nome piatto importato
+      if (esistente.proprio && !esistente.pubblica && !record.principale) return;
+      if (voce.proprio && !voce.pubblica && !record.principale) {
+        nomiPiatti.set(voce.nome, { ...voce, diretta, via });
+        return;
+      }
+      if (record.principale && (esistente.proprio || voce.proprio)) {
+        const importata = esistente.proprio ? voce : esistente;
+        throw new ErroreDante(
+          `"${voce.nome}" è già importato da ${base(importata.origine.percorso)}: scegli un altro nome nel programma principale oppure importa il modulo con "come nome" e usalo qualificato`,
+          ((esistente.proprio ? esistente.nodo : voce.nodo) || {}).span || null);
+      }
+      throw new ErroreDante(
+        `il nome pubblico "${voce.nome}" è esportato da due moduli (${base(esistente.origine.percorso)} e ${base(voce.origine.percorso)}): rinomina uno dei due oppure importa uno dei due con "come nome" e usalo qualificato`,
+        (voce.nodo && voce.nodo.span) || null);
+    };
+    const aggiungiAlias = (nomeAlias, target, diretta, via, istr) => {
+      if (nomeAlias.startsWith('_'))
+        throw new ErroreDante(
+          `l'alias "${nomeAlias}" non è valido: i nomi con prefisso _ sono riservati alle primitive interne della libreria standard`,
+          istr && istr.span);
+      const esistente = alias.get(nomeAlias);
+      if (esistente) {
+        if (esistente.target !== target)
+          throw new ErroreDante(
+            `l'alias "${nomeAlias}" è già usato per il modulo ${base(esistente.target.percorso)}: scegli un altro alias per ${base(target.percorso)}`,
+            istr && istr.span);
+        if (diretta && !esistente.diretta) esistente.diretta = true;
+        return;
+      }
+      alias.set(nomeAlias, { target, diretta, via, istr });
+    };
+    // nomi propri prima (i privati fanno ombra agli importati piatti)
+    const nomiPropri = new Set([...record.dichiarazioni.keys(), ...record.globali.keys()]);
+    for (const nome of nomiPropri) aggiungiVoce(vocePropria(record, nome), true, null);
+    // chiusura piatta: esportazioni dirette + transitive via import piatti
+    const visitati = new Map(); // canonico -> diretta già processata
+    const visitaPiatta = (modulo, diretta, viaIntermedio) => {
+      const gia = visitati.get(modulo.canonico);
+      if (gia === true || (gia === false && !diretta)) {
+        // già processato con almeno la stessa diretta: niente da fare,
+        // ma i privati vanno comunque segnati una volta
+        if (gia === undefined) segnaPrivati(modulo);
+        return;
+      }
+      visitati.set(modulo.canonico, diretta);
+      segnaPrivati(modulo);
+      // via = modulo intermedio diretto da cui il nome transitivo
+      // arriva in questo file (per l'avviso deprecato)
+      const via = diretta ? modulo : viaIntermedio;
+      for (const voce of modulo.esportazioni.values())
+        aggiungiVoce(voce, diretta, via);
+      for (const [nomeAlias, info] of modulo.aliasEsportati)
+        aggiungiAlias(nomeAlias, info.target, diretta, via, info.istr);
+      for (const arco of modulo.importazioni)
+        if (!arco.alias && arco.a)
+          visitaPiatta(arco.a, false, diretta ? modulo : viaIntermedio);
+    };
+    const aliasDiretti = new Set();
+    for (const arco of record.importazioni) {
+      if (!arco.a) continue;
+      if (arco.alias) {
+        if (aliasDiretti.has(arco.alias))
+          throw new ErroreDante(
+            `alias "${arco.alias}" duplicato: ogni alias di modulo si dichiara una volta sola in un file`,
+            arco.istr.span);
+        aliasDiretti.add(arco.alias);
+        aggiungiAlias(arco.alias, arco.a, true, null, arco.istr);
+        segnaPrivati(arco.a);
+      } else {
+        visitaPiatta(arco.a, true);
+      }
+    }
+    // conflitti alias / nomi piatti e locali
+    const localiPerFunzione = [];
+    for (const istr of record.istruzioni)
+      if (istr.tipo === 'funzione')
+        localiPerFunzione.push({ fn: istr, dettaglio: localiFunzione(istr) });
+    for (const [nomeAlias, info] of alias) {
+      const voce = nomiPiatti.get(nomeAlias);
+      if (voce)
+        throw new ErroreDante(
+          voce.proprio
+            ? `l'alias "${nomeAlias}" collide con ${voce.tipo === 'variabile' ? 'la variabile' : `la dichiarazione`} "${nomeAlias}" di questo file: scegli un altro alias per il modulo ${base(info.target.percorso)}`
+            : `l'alias "${nomeAlias}" collide con il nome piatto "${nomeAlias}" importato da ${base(voce.origine.percorso)}: scegli un altro alias`,
+          info.istr && info.istr.span);
+      for (const { dettaglio } of localiPerFunzione) {
+        const locale = [...dettaglio.parametri, ...dettaglio.assegnazioni,
+          ...dettaglio.cicli, ...dettaglio.catture].find((l) => l.nome === nomeAlias);
+        if (locale)
+          throw new ErroreDante(
+            `l'alias "${nomeAlias}" collide con il nome locale "${nomeAlias}" usato in questo file: scegli un altro alias per il modulo ${base(info.target.percorso)}`,
+            locale.nodo && locale.nodo.span);
+      }
+    }
+    // conflitti locali / nomi piatti importati o pubblici propri: la
+    // semantica interna di un modulo non deve dipendere da come viene
+    // importato (piatto o come alias)
+    for (const { fn, dettaglio } of localiPerFunzione) {
+      for (const parametro of dettaglio.parametri) {
+        const voce = nomiPiatti.get(parametro.nome);
+        if (voce && voce.tipo === 'funzione' && (!voce.proprio || voce.pubblica))
+          throw new ErroreDante(
+            `il parametro "${parametro.nome}" ha lo stesso nome di una funzione: scegli un altro nome`,
+            parametro.nodo && parametro.nodo.span);
+      }
+      const localiDichiarati = [...dettaglio.assegnazioni, ...dettaglio.cicli, ...dettaglio.catture];
+      for (const locale of localiDichiarati) {
+        const voce = nomiPiatti.get(locale.nome);
+        if (!voce) continue;
+        if (voce.proprio && !voce.pubblica && !record.principale) continue; // ombra sul privato proprio
+        // globale propria dichiarata dopo la funzione: la locale la
+        // precede nel testo e resta lecita (semantica storica)
+        if (voce.proprio && voce.tipo === 'variabile' && voce.nodo && voce.nodo.span &&
+            fn.span && voce.nodo.span.inizio > fn.span.inizio) continue;
+        const span = locale.nodo && locale.nodo.span;
+        if (voce.costante)
+          throw new ErroreDante(
+            `"${locale.nome}" è una costante: non si può riassegnare. Il legame è fisso, ma il contenuto resta modificabile (esempio aggiungi su una lista costante)`,
+            span);
+        if (voce.tipo === 'funzione')
+          throw new ErroreDante(
+            `"${locale.nome}" è già il nome di una funzione: una variabile non può chiamarsi così`, span);
+        if (voce.tipo === 'struttura' || voce.tipo === 'enumerazione')
+          throw new ErroreDante(
+            `"${locale.nome}" è già il nome di un tipo: una variabile non può chiamarsi così`, span);
+        throw new ErroreDante(
+          `"${locale.nome}" è una variabile globale: dentro una funzione le globali si leggono ma non si riassegnano, usa un altro nome per la variabile locale`,
+          span);
+      }
+    }
+    record.scope = { nomiPiatti, alias, privati, localiPerFunzione };
+    return record.scope;
+  }
+  for (const record of tutti) calcolaScope(record);
+
+  // --- riscrittura dei riferimenti di un file sui nomi interni
+  function percorsoImportDiretto(daRecord, origine) {
+    if (origine.percorsoStd) return origine.percorsoStd;
+    if (origine.percorsoDipendenza) return origine.percorsoDipendenza;
+    if (!daRecord.percorso || !origine.percorso || !path) return base(origine.percorso);
+    const relativo = path.relative(path.dirname(daRecord.percorso), origine.percorso)
+      .split(path.sep).join('/');
+    return relativo || base(origine.percorso);
+  }
+  function riscriviRecord(record) {
+    const scope = record.scope;
+    const errore = (messaggio, nodo) => {
+      throw new ErroreDante(messaggio, nodo && nodo.span ? nodo.span : null);
+    };
+    const registraUsoPiatto = (voce, nodo) => {
+      if (!voce || voce.proprio || voce.diretta) return;
+      record.usiTransitivi.push({
+        nome: voce.nome, file: record.percorso,
+        riga: nodo ? nodo.riga : null, colonna: nodo ? nodo.colonna : null,
+        span: nodo ? nodo.span : null, origineStd: record.origineStd,
+        origine: voce.origine.percorso,
+        via: voce.via ? voce.via.percorso : null,
+        suggerimento: percorsoImportDiretto(record, voce.origine),
+      });
+    };
+    const errorePrivato = (nome, origine, nodo, visualizzato) => {
+      errore(
+        `"${visualizzato || nome}" è privata in ${base(origine.percorso)}: solo le dichiarazioni "pubblica" sono visibili fuori dal modulo, rendila pubblica per usarla da qui`,
+        nodo);
+    };
+    const moduloIndovinato = (nome) => ordinePost.find((m) =>
+      m.prefisso === nome ||
+      base(m.percorso).replace(/\.dante$/i, '') === nome);
+    const erroreQualificatore = (parti, nodo) => {
+      const primo = parti[0];
+      const catena = parti.join('.');
+      const voce = scope.nomiPiatti.get(primo);
+      if (voce && (voce.tipo === 'struttura' || voce.tipo === 'enumerazione') &&
+          parti.length > 2)
+        errore(`"${catena}" non è un nome valido: ${primo} è un tipo, usa ${primo}.${parti[1]} per la variante oppure dichiara un alias di modulo`, nodo);
+      const candidato = moduloIndovinato(primo);
+      if (candidato && parti[1] && candidato.privati.has(parti[1]))
+        errore(
+          `"${catena}" è privata in ${base(candidato.percorso)}: i nomi privati non sono accessibili fuori dal modulo, nemmeno indovinando il prefisso; rendila pubblica e importala (piatta o con "come ${primo}")`,
+          nodo);
+      if (candidato)
+        errore(
+          `"${primo}" non è un alias di modulo dichiarato in questo file: per l'accesso qualificato scrivi importa "${percorsoImportDiretto(record, candidato)}" come ${primo}, oppure usa il nome pubblico senza prefisso se lo importi piatto`,
+          nodo);
+      errore(
+        `"${primo}" non è un alias di modulo dichiarato in questo file: l'accesso qualificato richiede importa "..." come ${primo}`,
+        nodo);
+    };
+    // risolve alias[.sottomodulo...].membro: restituisce modulo, voce
+    // (o null se privato/mancante, con errore già sollevato), resto
+    function risolviQualificato(parti, nodo, { tipoAtteso = false } = {}) {
+      const infoAlias = scope.alias.get(parti[0]);
+      let modulo = infoAlias.target;
+      let consumati = 1;
+      // segmenti namespace ri-esportati (alias.sottomodulo.membro)
+      while (consumati < parti.length - 1 &&
+             modulo.aliasEsportati.has(parti[consumati])) {
+        modulo = modulo.aliasEsportati.get(parti[consumati]).target;
+        consumati++;
+      }
+      if (consumati >= parti.length)
+        errore(`"${parti.join('.')}" è un modulo: usa un suo nome pubblico, esempio ${parti.join('.')}.funzione()`, nodo);
+      const membro = parti[consumati];
+      const visualizzato = parti.slice(0, consumati + 1).join('.');
+      const voce = modulo.esportazioni.get(membro);
+      if (!voce) {
+        if (modulo.privati.has(membro))
+          errorePrivato(membro, modulo, nodo, visualizzato);
+        const pubblici = [...modulo.esportazioni.keys()];
+        errore(
+          `"${parti.slice(0, consumati).join('.')}" non ha un nome pubblico "${membro}"` +
+            (pubblici.length ? ` (nomi pubblici: ${pubblici.join(', ')})` : ' (il modulo non esporta nomi)'),
+          nodo);
+      }
+      if (!infoAlias.diretta && !record.origineStd) {
+        record.usiTransitivi.push({
+          nome: parti[0], file: record.percorso,
+          riga: nodo ? nodo.riga : null, colonna: nodo ? nodo.colonna : null,
+          span: nodo ? nodo.span : null, origineStd: record.origineStd,
+          origine: infoAlias.target.percorso,
+          via: infoAlias.via ? infoAlias.via.percorso : null,
+          suggerimento: percorsoImportDiretto(record, infoAlias.target),
+          alias: true,
+        });
+      }
+      return { modulo, voce, membro, visualizzato, resto: parti.slice(consumati + 1) };
+    }
+    function riscriviTipo(tipo, nodo, pubblicaDi = null) {
+      if (!tipo) return tipo;
+      return tipo.replace(/[\p{L}_][\p{L}\p{M}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*/gu,
+        (catena) => {
+          const parti = catena.split('.');
+          if (parti.length > 1) {
+            if (!scope.alias.has(parti[0])) erroreQualificatore(parti, nodo);
+            const { voce } = risolviQualificato(parti, nodo, { tipoAtteso: true });
+            if (voce.tipo !== 'struttura' && voce.tipo !== 'enumerazione')
+              errore(`"${catena}" non è un tipo: è ${voce.tipo === 'funzione' ? 'una funzione' : 'una variabile'} pubblica del modulo`, nodo);
+            return internoVoce(voce);
+          }
+          const nome = parti[0];
+          if (TIPI_BASE.has(nome)) return nome;
+          const voce = scope.nomiPiatti.get(nome);
+          if (voce && (voce.tipo === 'struttura' || voce.tipo === 'enumerazione')) {
+            if (pubblicaDi && voce.proprio && !voce.pubblica)
+              errore(
+                `"${pubblicaDi}" è pubblica ma usa un tipo privato del modulo in "${tipo}": rendi pubblico anche quel tipo o cambia la firma`,
+                nodo);
+            registraUsoPiatto(voce, nodo);
+            return internoVoce(voce);
+          }
+          if (!voce && scope.privati.has(nome))
+            errorePrivato(nome, scope.privati.get(nome).origine, nodo);
+          return nome;
+        });
+    }
+    const nodoNome = (nomeInterno, visualizzato, riferimento) => ({
+      tipo: 'nome', nome: nomeInterno, nomeVisualizzato: visualizzato,
+      riga: riferimento.riga, colonna: riferimento.colonna, span: riferimento.span,
+    });
+    function appiattisciCampo(expr) {
+      const parti = [];
+      let corrente = expr;
+      while (corrente && corrente.tipo === 'campo') {
+        parti.unshift(corrente.campo);
+        corrente = corrente.oggetto;
+      }
+      if (!corrente || corrente.tipo !== 'nome') return null;
+      return [corrente.nome, ...parti];
+    }
+    function catenaCampi(radice, campi, riferimento) {
+      let corrente = radice;
+      for (const campo of campi)
+        corrente = {
+          tipo: 'campo', oggetto: corrente, campo,
+          riga: riferimento.riga, colonna: riferimento.colonna, span: riferimento.span,
+        };
+      return corrente;
+    }
+    function riscriviQualificatoCampo(expr, parti) {
+      const { voce, visualizzato, resto } = risolviQualificato(parti, expr);
+      if (!resto.length) {
+        if (voce.tipo === 'variabile')
+          return nodoNome(internoVoce(voce), visualizzato, expr);
+        if (voce.tipo === 'funzione')
+          errore(`"${visualizzato}" è una funzione: chiamala con le parentesi, esempio ${visualizzato}(...)`, expr);
+        if (voce.tipo === 'struttura')
+          errore(`"${visualizzato}" è una struttura: creala con i campi nominati, esempio ${visualizzato}(campo: valore)`, expr);
+        errore(`"${visualizzato}" è una enumerazione: usa una variante, esempio ${visualizzato}.${'Variante'}`, expr);
+      }
+      if (voce.tipo === 'enumerazione' && resto.length === 1) {
+        expr.oggetto = nodoNome(internoVoce(voce), visualizzato, expr);
+        expr.campo = resto[0];
+        return expr;
+      }
+      if (voce.tipo === 'variabile')
+        return catenaCampi(nodoNome(internoVoce(voce), visualizzato, expr), resto, expr);
+      errore(
+        `"${visualizzato}" è ${voce.tipo === 'funzione' ? 'una funzione' : voce.tipo === 'struttura' ? 'una struttura' : 'una enumerazione'}: non ha un campo "${resto[0]}"`,
+        expr);
+      return expr;
+    }
+    function riscriviArgomenti(expr, locali) {
+      expr.argomenti = expr.argomenti.map((a) => riscriviEspressione(a, locali));
+      (expr.argomentiNominati || []).forEach((a) => {
+        a.valore = riscriviEspressione(a.valore, locali);
+      });
+    }
+    function riscriviEspressione(expr, locali) {
+      if (!expr || typeof expr !== 'object') return expr;
+      switch (expr.tipo) {
+        case 'nome': {
+          if (locali && locali.has(expr.nome)) return expr;
+          const voce = scope.nomiPiatti.get(expr.nome);
+          if (voce) {
+            if (voce.tipo === 'variabile') {
+              registraUsoPiatto(voce, expr);
+              if (internoVoce(voce) !== expr.nome) expr.nomeVisualizzato = expr.nome;
+              expr.nome = internoVoce(voce);
+              return expr;
+            }
+            if (voce.tipo === 'funzione')
+              errore(`"${expr.nome}" è una funzione: chiamala con le parentesi, esempio ${expr.nome}(...)`, expr);
+            if (voce.tipo === 'struttura')
+              errore(`"${expr.nome}" è una struttura: creala con i campi nominati, esempio ${expr.nome}(campo: valore)`, expr);
+            errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.Variante`, expr);
+          }
+          if (scope.privati.has(expr.nome))
+            errorePrivato(expr.nome, scope.privati.get(expr.nome).origine, expr);
+          return expr;
+        }
+        case 'campo': {
+          const parti = appiattisciCampo(expr);
+          if (parti && scope.alias.has(parti[0]) && !(locali && locali.has(parti[0])))
+            return riscriviQualificatoCampo(expr, parti);
+          if (parti && !(locali && locali.has(parti[0]))) {
+            const voce = scope.nomiPiatti.get(parti[0]);
+            if (voce && voce.tipo === 'enumerazione' && parti.length === 2) {
+              registraUsoPiatto(voce, expr);
+              expr.oggetto.nome = internoVoce(voce);
+              return expr;
+            }
+            if (voce && (voce.tipo === 'funzione' || voce.tipo === 'struttura'))
+              errore(`"${parti[0]}" è ${voce.tipo === 'funzione' ? 'una funzione' : 'una struttura'}: non ha un campo "${parti[1]}"`, expr);
+            if (!voce && (scope.privati.has(parti[0]) || moduloIndovinato(parti[0])))
+              erroreQualificatore(parti, expr);
+          }
+          expr.oggetto = riscriviEspressione(expr.oggetto, locali);
+          return expr;
+        }
+        case 'chiamata': {
+          if (expr.oggetto) {
+            const partiOggetto = expr.oggetto.tipo === 'nome'
+              ? [expr.oggetto.nome]
+              : appiattisciCampo(expr.oggetto);
+            const parti = partiOggetto ? [...partiOggetto, expr.variante] : null;
+            if (parti && scope.alias.has(parti[0]) && !(locali && locali.has(parti[0]))) {
+              const { voce, visualizzato, resto } = risolviQualificato(parti, expr);
+              if (!resto.length && (voce.tipo === 'funzione' || voce.tipo === 'struttura')) {
+                expr.nome = internoVoce(voce);
+                expr.nomeVisualizzato = visualizzato;
+                expr.oggetto = null;
+                expr.variante = null;
+              } else if (resto.length === 1 && voce.tipo === 'enumerazione') {
+                expr.oggetto = nodoNome(internoVoce(voce), visualizzato, expr);
+                expr.variante = resto[0];
+              } else if (!resto.length && voce.tipo === 'enumerazione') {
+                errore(`"${visualizzato}" è una enumerazione: usa una variante, esempio ${visualizzato}.Variante(...)`, expr);
+              } else if (!resto.length && voce.tipo === 'variabile') {
+                errore(`"${visualizzato}" è una variabile${voce.costante ? ' costante' : ''}, non una funzione`, expr);
+              } else {
+                // chiamata di campo su valore qualificato: la rifiuta il
+                // controllo tipi con il suo messaggio
+                expr.oggetto = riscriviEspressione(expr.oggetto, locali);
+              }
+              riscriviArgomenti(expr, locali);
+              return expr;
+            }
+            if (expr.oggetto.tipo === 'nome' && !(locali && locali.has(expr.oggetto.nome))) {
+              const voce = scope.nomiPiatti.get(expr.oggetto.nome);
+              if (voce && voce.tipo === 'enumerazione') {
+                registraUsoPiatto(voce, expr);
+                expr.oggetto.nome = internoVoce(voce);
+                riscriviArgomenti(expr, locali);
+                return expr;
+              }
+              if (!voce && (scope.privati.has(expr.oggetto.nome) ||
+                  moduloIndovinato(expr.oggetto.nome)))
+                erroreQualificatore([expr.oggetto.nome, expr.variante], expr);
+            }
+            expr.oggetto = riscriviEspressione(expr.oggetto, locali);
+            riscriviArgomenti(expr, locali);
+            return expr;
+          }
+          // chiamata con nome piatto
+          if (expr.nome && expr.nome.startsWith('_') &&
+              !(locali && locali.has(expr.nome)) && !scope.nomiPiatti.has(expr.nome))
+            record.usiPrimitive.push({
+              nome: expr.nome, file: record.percorso,
+              riga: expr.riga, colonna: expr.colonna, span: expr.span,
+              origineStd: record.origineStd,
+            });
+          const voce = expr.nome ? scope.nomiPiatti.get(expr.nome) : null;
+          if (voce && !(locali && locali.has(expr.nome) && voce.tipo !== 'struttura')) {
+            if (voce.tipo === 'funzione' || voce.tipo === 'struttura') {
+              registraUsoPiatto(voce, expr);
+              if (internoVoce(voce) !== expr.nome) expr.nomeVisualizzato = expr.nome;
+              expr.nome = internoVoce(voce);
+            } else if (voce.tipo === 'enumerazione') {
+              errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.Variante`, expr);
+            } else if (!(locali && locali.has(expr.nome))) {
+              errore(`"${expr.nome}" è una variabile${voce.costante ? ' costante' : ''}, non una funzione`, expr);
+            }
+          } else if (!voce && expr.nome && !(locali && locali.has(expr.nome)) &&
+                     scope.privati.has(expr.nome)) {
+            errorePrivato(expr.nome, scope.privati.get(expr.nome).origine, expr);
+          }
+          riscriviArgomenti(expr, locali);
+          return expr;
+        }
+        case 'indice':
+          expr.lista = riscriviEspressione(expr.lista, locali);
+          expr.indice = riscriviEspressione(expr.indice, locali);
+          return expr;
+        case 'binaria':
+          expr.sx = riscriviEspressione(expr.sx, locali);
+          expr.dx = riscriviEspressione(expr.dx, locali);
+          return expr;
+        case 'unaria': case 'prova':
+          expr.expr = riscriviEspressione(expr.expr, locali);
+          return expr;
+        case 'lista':
+          expr.elementi = expr.elementi.map((e) => riscriviEspressione(e, locali));
+          return expr;
+        case 'dizionario':
+          expr.coppie.forEach((c) => {
+            c.chiave = riscriviEspressione(c.chiave, locali);
+            c.valore = riscriviEspressione(c.valore, locali);
+          });
+          return expr;
+        default:
+          return expr; // letterale, chiedi
+      }
+    }
+
+    function riscriviDestinazione(istr, locali) {
+      const dest = istr.destinazione;
+      const parti = dest.tipo === 'campo' ? appiattisciCampo(dest) : null;
+      if (parti && scope.alias.has(parti[0]) && !(locali && locali.has(parti[0]))) {
+        const { voce, visualizzato, resto } = risolviQualificato(parti, dest);
+        if (!resto.length) {
+          if (voce.tipo !== 'variabile')
+            errore(`"${visualizzato}" è ${voce.tipo === 'funzione' ? 'una funzione' : 'un tipo'}: non si può assegnare`, dest);
+          // assegnazione alla globale qualificata stessa (costante:
+          // la rifiuta il controllo tipi con nomeVisualizzato)
+          istr.nome = internoVoce(voce);
+          istr.nomeVisualizzato = visualizzato;
+          istr.destinazione = null;
+          return;
+        }
+        if (voce.tipo === 'variabile') {
+          istr.destinazione = catenaCampi(
+            nodoNome(internoVoce(voce), visualizzato, dest), resto, dest);
+          return;
+        }
+        errore(`"${visualizzato}" non ha un campo assegnabile "${resto[0]}"`, dest);
+      }
+      istr.destinazione = riscriviEspressione(dest, locali);
+    }
+    function riscriviBlocco(istruzioniBlocco, locali, primoLivello) {
+      for (const istr of istruzioniBlocco) riscriviIstruzione(istr, locali, primoLivello);
+    }
+    function riscriviIstruzione(istr, locali, primoLivello) {
+      switch (istr.tipo) {
+        case 'importa':
+          return; // primo livello: rimosso in assemblaggio; annidato: errore tipi
+        case 'funzione': {
+          const pubblicaDi = istr.pubblica && primoLivello ? istr.nome : null;
+          istr.parametri.forEach((p) => { p.tipo = riscriviTipo(p.tipo, istr, pubblicaDi); });
+          istr.tipoRestituito = riscriviTipo(istr.tipoRestituito, istr, pubblicaDi);
+          if (primoLivello && record.interni.has(istr.nome)) {
+            if (record.interni.get(istr.nome) !== istr.nome)
+              istr.nomeVisualizzato = istr.nome;
+            istr.nome = record.interni.get(istr.nome);
+          }
+          const dettaglio = scope.localiPerFunzione.find((l) => l.fn === istr);
+          riscriviBlocco(istr.corpo,
+            dettaglio ? dettaglio.dettaglio.nomi : localiFunzione(istr).nomi, false);
+          return;
+        }
+        case 'struttura': {
+          const pubblicaDi = istr.pubblica && primoLivello ? istr.nome : null;
+          istr.campi.forEach((c) => { c.tipo = riscriviTipo(c.tipo, c, pubblicaDi); });
+          if (primoLivello && record.interni.has(istr.nome)) istr.nome = record.interni.get(istr.nome);
+          return;
+        }
+        case 'enumerazione': {
+          const pubblicaDi = istr.pubblica && primoLivello ? istr.nome : null;
+          istr.varianti.forEach((v) => {
+            v.tipi = v.tipi.map((t) => riscriviTipo(t, v, pubblicaDi));
+          });
+          if (primoLivello && record.interni.has(istr.nome)) istr.nome = record.interni.get(istr.nome);
+          return;
+        }
+        case 'assegna': {
+          const pubblicaDi = istr.pubblica && primoLivello ? istr.nome : null;
+          istr.tipoDichiarato = riscriviTipo(istr.tipoDichiarato, istr, pubblicaDi);
+          istr.valore = riscriviEspressione(istr.valore, locali);
+          if (istr.destinazione) riscriviDestinazione(istr, locali);
+          else if (!locali && istr.nome && record.interni.has(istr.nome)) {
+            if (record.interni.get(istr.nome) !== istr.nome)
+              istr.nomeVisualizzato = istr.nome;
+            istr.nome = record.interni.get(istr.nome);
+          }
+          return;
+        }
+        case 'per': {
+          istr.lista = riscriviEspressione(istr.lista, locali);
+          if (!locali && record.interni.has(istr.variabile)) {
+            if (record.interni.get(istr.variabile) !== istr.variabile)
+              istr.nomeVisualizzato = istr.variabile;
+            istr.variabile = record.interni.get(istr.variabile);
+          }
+          riscriviBlocco(istr.corpo, locali, false);
+          return;
+        }
+        case 'scegli': {
+          istr.valore = riscriviEspressione(istr.valore, locali);
+          for (const caso of istr.casi) {
+            const modello = caso.modello;
+            if (modello.tipo === 'variante')
+              modello.nomeTipo = riscriviTipo(modello.nomeTipo, modello);
+            if (!locali) {
+              const rinominaCattura = (nome) =>
+                nome && nome !== '_' && record.interni.has(nome)
+                  ? record.interni.get(nome) : nome;
+              if (modello.nome) modello.nome = rinominaCattura(modello.nome);
+              if (modello.nomi) modello.nomi = modello.nomi.map(rinominaCattura);
+            }
+            riscriviBlocco(caso.corpo, locali, false);
+          }
+          return;
+        }
+        case 'se':
+          for (const ramo of istr.rami) {
+            ramo.condizione = riscriviEspressione(ramo.condizione, locali);
+            riscriviBlocco(ramo.corpo, locali, false);
+          }
+          if (istr.altrimenti) riscriviBlocco(istr.altrimenti, locali, false);
+          return;
+        case 'mentre':
+          istr.condizione = riscriviEspressione(istr.condizione, locali);
+          riscriviBlocco(istr.corpo, locali, false);
+          return;
+        case 'ripeti':
+          istr.volte = riscriviEspressione(istr.volte, locali);
+          riscriviBlocco(istr.corpo, locali, false);
+          return;
+        case 'scrivi':
+          istr.argomenti = istr.argomenti.map((a) => riscriviEspressione(a, locali));
+          return;
+        case 'restituisci':
+          if (istr.valore) istr.valore = riscriviEspressione(istr.valore, locali);
+          return;
+        case 'espressione':
+          istr.expr = riscriviEspressione(istr.expr, locali);
+          return;
+        default:
+          return; // salta, fermati
+      }
+    }
+    riscriviBlocco(record.istruzioni, null, true);
+  }
+  for (const record of [...ordinePost, principale]) riscriviRecord(record);
+
+  const uniti = [];
+  for (const record of [...ordinePost, principale]) {
+    for (const istr of record.istruzioni) {
+      if (istr.tipo === 'importa') continue;
+      istr.origineStd = record.origineStd;
+      istr.fileModulo = record.percorso;
+      uniti.push(istr);
+    }
+  }
+  uniti.metadatiModuli = {
+    principale: infoRecord(principale),
+    moduli: ordinePost.map(infoRecord),
+    usiTransitivi: tutti.flatMap((r) => r.usiTransitivi),
+    usiPrimitive: tutti.flatMap((r) => r.usiPrimitive),
+  };
+  return uniti;
 }
 
-module.exports = { caricaProgramma };
+module.exports = { caricaProgramma, radiciLibreria };
 
 });
 __danteDefinisci("src/tipi.js", function (module, exports, require) {
@@ -1799,7 +2528,13 @@ const INCORPORATE = [
   '_contiene_testo', '_inizia_con', '_finisce_con', '_sostituisci',
   '_radice', '_assoluto', '_pavimento', '_soffitto', '_seno', '_coseno',
   '_potenza', '_minimo', '_massimo', '_ora', '_aspetta',
+  // B (1.2): carattere/numero esito, logaritmo/tangente, ora in ms
+  '_codice_carattere', '_carattere_da_codice', '_numero_esito',
+  '_logaritmo', '_tangente', '_ora_ms',
   '_inverti', '_ordina', '_primo', '_ultimo',
+  // processo: argomenti/ambiente/stderr/uscita/cartella corrente
+  '_argomenti', '_variabile_ambiente', '_scrivi_errore', '_esci',
+  '_cartella_corrente',
 ];
 // firme fisse delle primitive 0.7/0.8 (le generiche _inverti/_ordina/
 // _primo/_ultimo sono trattate a parte in tipoChiamata)
@@ -1832,6 +2567,17 @@ const PRIMITIVE = {
   _massimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
   _ora: { argomenti: [], restituisce: 'numero' },
   _aspetta: { argomenti: ['numero'], restituisce: 'niente' },
+  _argomenti: { argomenti: [], restituisce: 'lista[testo]' },
+  _variabile_ambiente: { argomenti: ['testo'], restituisce: 'forse testo' },
+  _scrivi_errore: { argomenti: ['testo'], restituisce: 'niente' },
+  _esci: { argomenti: ['numero'], restituisce: 'niente' },
+  _cartella_corrente: { argomenti: [], restituisce: 'testo' },
+  _codice_carattere: { argomenti: ['testo'], restituisce: 'numero' },
+  _carattere_da_codice: { argomenti: ['numero'], restituisce: 'esito[testo]' },
+  _numero_esito: { argomenti: ['testo'], restituisce: 'esito[numero]' },
+  _logaritmo: { argomenti: ['numero'], restituisce: 'numero' },
+  _tangente: { argomenti: ['numero'], restituisce: 'numero' },
+  _ora_ms: { argomenti: [], restituisce: 'numero' },
 };
 // domini ristretti delle metavariabili (N1): una meta con dominio può
 // risolversi solo in uno dei tipi elencati; il vincolo si valida al
@@ -2319,7 +3065,7 @@ class ControlloreTipi {
       istr.firma = { parametri: istr.parametri.map((p) => p.tipoRisolto), restituisce };
       this.funzioni.set(istr.nome, { ...istr.firma, nodo: istr });
     }
-    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set() };
+    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
     this.risolviEVerifica(istruzioni);
     istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
@@ -2378,6 +3124,21 @@ class ControlloreTipi {
     if (NOMI_RISERVATI.has(nome) || INCORPORATE.includes(nome))
       this.errore(`"${nome}" è un nome riservato di Dante (funzione incorporata o tipo): scegli un altro nome per ${cosa}`, nodo);
   }
+  // costante = legame fisso (controllo solo statico): il nome non si
+  // riassegna né si riusa come variabile di ciclo/cattura, ma il
+  // contenuto resta modificabile (aggiungi su una lista costante,
+  // campo di una struttura costante). Un parametro con lo stesso nome
+  // di una costante globale la nasconde e resta riassegnabile.
+  erroreSeCostante(nome, nodo, contesto, azione) {
+    const locale = contesto.costanti && contesto.costanti.has(nome);
+    const globale = contesto.inFunzione && contesto.costantiGlobali &&
+      contesto.costantiGlobali.has(nome) && !contesto.locali.has(nome);
+    if (!locale && !globale) return;
+    const mostrato = (nodo && nodo.nomeVisualizzato) || nome;
+    this.errore(
+      `"${mostrato}" è una costante: ${azione}. Il legame è fisso, ma il contenuto resta modificabile (esempio aggiungi su una lista costante)`,
+      nodo);
+  }
   controllaNomeVariabile(nome, nodo, contesto) {
     this.controllaNomeDichiarabile(nome, nodo, 'la variabile');
     if (this.funzioni.has(nome))
@@ -2424,6 +3185,8 @@ class ControlloreTipi {
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
         if (istr.operatore !== '=') {
+          this.erroreSeCostante(istr.nome, istr, contesto,
+            `non si può aggiornare con ${istr.operatore}`);
           if (!esistente)
             this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr, 'dante.nome-non-definito');
           const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
@@ -2433,6 +3196,10 @@ class ControlloreTipi {
           istr.tipoVista = esistente;
           break;
         }
+        if (istr.costante && esistente)
+          this.errore(`"${istr.nomeVisualizzato || istr.nome}" esiste già: una costante si dichiara una volta sola nello stesso scope e non si può ridichiarare`, istr);
+        if (!istr.costante)
+          this.erroreSeCostante(istr.nome, istr, contesto, 'non si può riassegnare');
         this.controllaNomeVariabile(istr.nome, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.nome);
         const dichiaratoSlot = ambiente.dichiarati && ambiente.dichiarati.get(istr.nome);
@@ -2449,9 +3216,13 @@ class ControlloreTipi {
           ? (ottenuto === 'niente' ? dichiaratoSlot : ottenuto)
           : tipoFinale;
         ambiente.set(istr.nome, vista);
+        if (istr.costante) {
+          if (!contesto.costanti) contesto.costanti = new Set();
+          contesto.costanti.add(istr.nome);
+        }
         if (!contesto.inFunzione) contesto.globali.add(istr.nome);
         if (istr.pubblica && primoLivello && !esistente)
-          this.pubbliche.push({ nome: istr.nome, tipo: tipoFinale, nodo: istr });
+          this.pubbliche.push({ nome: istr.nome, tipo: tipoFinale, nodo: istr, costante: !!istr.costante });
         istr.tipoVariabile = tipoFinale;
         break;
       }
@@ -2530,6 +3301,8 @@ class ControlloreTipi {
         }
         else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${this.mostraTipo(t)}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
+        this.erroreSeCostante(istr.variabile, istr, contesto,
+          'non si può usare come variabile del ciclo "per"');
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
         // scope = funzione o programma, i blocchi non creano scope: riusare
@@ -2559,6 +3332,8 @@ class ControlloreTipi {
           tipoRestituito: istr.firma.restituisce, nomeFunzione: istr.nome,
           globali: new Set(contesto.globali),
           locali: new Set(istr.parametri.map((p) => p.nome)),
+          costanti: new Set(),
+          costantiGlobali: new Set(contesto.costanti || []),
         };
         this.blocco(istr.corpo, locale, ctx);
         if (istr.firma.restituisce !== 'niente' && !this.garantisceRestituzione(istr.corpo))
@@ -2644,6 +3419,8 @@ class ControlloreTipi {
   }
   registraCattura(nome, tipo, ambiente, contesto, nodo) {
     if (nome === '_') return;
+    this.erroreSeCostante(nome, nodo, contesto,
+      'non si può usare come nome catturato in "scegli"');
     this.controllaNomeVariabile(nome, nodo, contesto);
     if (contesto.inFunzione) contesto.locali.add(nome);
     const esistente = ambiente.get(nome);
@@ -2824,6 +3601,8 @@ class ControlloreTipi {
       this.validaTipo(dentro, nodo); return;
     }
     if (this.strutture.has(t) || this.enumerazioni.has(t)) return;
+    if (t.includes('.'))
+      this.errore(`tipo qualificato "${t}" non riconosciuto: l'accesso qualificato richiede un alias dichiarato con importa "..." come ${t.split('.')[0]} e un tipo pubblico di quel modulo (i tipi privati non sono accessibili)`, nodo, 'dante.nome-non-definito');
     this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o una struttura/enumerazione definita`, nodo, 'dante.nome-non-definito');
   }
   tipoDi(expr, ambiente, contesto) {
@@ -3116,8 +3895,12 @@ class ControlloreTipi {
   tipoChiamata(expr, ambiente, contesto) {
     // costruzione di una variante con valori: Forma.Cerchio(3)
     if (expr.oggetto) {
-      if (expr.oggetto.tipo !== 'nome' || !this.enumerazioni.has(expr.oggetto.nome))
+      if (expr.oggetto.tipo !== 'nome' || !this.enumerazioni.has(expr.oggetto.nome)) {
+        if (expr.oggetto.tipo === 'nome' && !ambiente.has(expr.oggetto.nome) &&
+            !this.strutture.has(expr.oggetto.nome))
+          this.errore(`"${expr.oggetto.nome}" non è un alias di modulo dichiarato né una enumerazione: per l'accesso qualificato scrivi importa "..." come ${expr.oggetto.nome}, per una variante usa Enumerazione.Variante(...)`, expr, 'dante.nome-non-definito');
         this.errore('qui puoi chiamare solo una variante di enumerazione, esempio Forma.Cerchio(3): i campi di una struttura non sono funzioni', expr);
+      }
       if (expr.argomentiNominati && expr.argomentiNominati.length)
         this.errore('i valori di una variante si danno in ordine, senza nome', expr);
       const def = this.enumerazioni.get(expr.oggetto.nome);
@@ -3389,6 +4172,23 @@ const { controllaTipi } = require('./tipi.js');
 class Restituisci { constructor(valore) { this.valore = valore; } }
 class Salta {}
 class Fermati {}
+// esci(codice) di std/processo.dante: non è un errore del programma, è
+// la sua uscita normale con codice. L'interprete la segnala con questa
+// eccezione tipizzata (campo codiceUscita); la CLI la traduce nel codice
+// di uscita del processo, chi usa eseguiDante la cattura e legge il campo
+// (docs/API.md). Il nativo chiama exit(codice) dopo il flush.
+class UscitaDante extends Error {
+  constructor(codiceUscita, span) {
+    super(`uscita dal programma con codice ${codiceUscita}`);
+    this.name = 'UscitaDante';
+    this.codiceUscita = codiceUscita;
+    this.codice = 'dante.uscita';
+    this.span = span || null;
+    this.riga = span ? span.riga ?? null : null;
+    this.colonna = span ? span.colonna ?? null : null;
+    this.nomeFile = span ? span.nomeFile || null : null;
+  }
+}
 
 function nomeTipo(v) {
   if (v === null) return 'niente';
@@ -3424,6 +4224,16 @@ function inTesto(v, profondita = 0) {
   return String(v); // formato numero: stessa regola del backend C (stile JS)
 }
 function caratteri(testo) { return [...testo]; } // punti di codice Unicode
+// Grammatica di numero()/numero_da_testo, identica al backend C:
+// decimale o inf/Infinity, spazi ai bordi; "nan" non è valido.
+// Restituisce null se il testo non è un numero.
+function analizzaNumeroTesto(x) {
+  const pulito = String(x).trim();
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
+      !/^[+-]?(Infinity|inf)$/i.test(pulito))
+    return null;
+  return Number(pulito.replace(/inf(inity)?$/i, 'Infinity'));
+}
 function confrontaTesti(a, b) {
   const ca = caratteri(a), cb = caratteri(b);
   for (let i = 0; i < Math.min(ca.length, cb.length); i++) {
@@ -3555,10 +4365,19 @@ function decodificaTestoInput(byte) {
   return new TextDecoder('utf-8', { ignoreBOM: true }).decode(byte)
     .replaceAll('\0', '\uFFFD');
 }
+// Stessa regola per testi già decodificati dal sistema (argomenti,
+// variabili d'ambiente, cartella corrente via Node): NUL e surrogati
+// solitari diventano U+FFFD, come i byte invalidi nel nativo (C-09).
+function sanitizzaTestoInput(testo) {
+  return [...String(testo)].map((c) => {
+    const cp = c.codePointAt(0);
+    return cp === 0 || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : c;
+  }).join('');
+}
 function fsNode() {
   try { return require('fs'); } catch { return null; }
 }
-function primitiveLibreria() {
+function primitiveLibreria(opzioniProcesso = {}) {
   const fs = fsNode();
   const successo = (valore) => ({ __dante: 'esito', riuscito: true, valore });
   const errore = (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio });
@@ -3643,6 +4462,28 @@ function primitiveLibreria() {
     _minimo: (a, b) => Math.min(a, b),
     _massimo: (a, b) => Math.max(a, b),
     _ora: () => Math.floor(Date.now() / 1000),
+    _ora_ms: () => Date.now(),
+    _logaritmo: (x) => Math.log(x),
+    _tangente: (x) => Math.tan(x),
+    _codice_carattere: (testo, nodo) => {
+      const primo = caratteri(testo)[0];
+      if (primo === undefined)
+        throw new ErroreDante('codice_carattere() vuole un testo non vuoto', nodo && nodo.span);
+      return primo.codePointAt(0);
+    },
+    _carattere_da_codice: (codice) => {
+      // NUL (0) escluso: il testo Dante non lo contiene (SPECIFICA);
+      // surrogati D800-DFFF non sono codepoint Unicode validi
+      if (!Number.isInteger(codice) || codice < 1 || codice > 0x10FFFF ||
+          (codice >= 0xD800 && codice <= 0xDFFF))
+        return errore(`codice carattere non valido: ${inTesto(codice)}`);
+      return successo(String.fromCodePoint(codice));
+    },
+    _numero_esito: (testo) => {
+      const valore = analizzaNumeroTesto(testo);
+      return valore === null
+        ? errore(`"${testo}" non è un numero valido`) : successo(valore);
+    },
     _aspetta: (secondi, nodo) => {
       // +Infinity è un errore, come nel nativo: aspettare per sempre
       // non è un'attesa. NaN e valori <= 0 non aspettano, in entrambi.
@@ -3654,10 +4495,49 @@ function primitiveLibreria() {
       while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
       return null;
     },
+    // std/processo.dante: argomenti/ambiente/stderr/uscita/cartella.
+    // Nel playground argomenti è [] e l'ambiente è vuoto (nessun
+    // process); cartella_corrente è un errore runtime posizionato.
+    _argomenti: () => (opzioniProcesso.argomenti || [])
+      .map((a) => sanitizzaTestoInput(a)),
+    _variabile_ambiente: (nome) => {
+      if (!nome || nome.includes('=') || nome.includes('\0')) return null;
+      const ambiente = opzioniProcesso.ambiente !== undefined
+        ? opzioniProcesso.ambiente
+        : (typeof process !== 'undefined' && process.env ? process.env : {});
+      if (!Object.prototype.hasOwnProperty.call(ambiente, nome)) return null;
+      const valore = ambiente[nome];
+      return valore === undefined || valore === null
+        ? null : sanitizzaTestoInput(valore);
+    },
+    _scrivi_errore: (messaggio) => {
+      opzioniProcesso.scriviErrore(messaggio);
+      return null;
+    },
+    _esci: (codice, nodo) => {
+      if (!Number.isInteger(codice) || codice < 0 || codice > 255)
+        throw new ErroreDante(
+          `esci() vuole un codice intero tra 0 e 255, non ${inTesto(codice)}`,
+          nodo && nodo.span);
+      throw new UscitaDante(codice, nodo && nodo.span);
+    },
+    _cartella_corrente: (nodo) => {
+      try {
+        if (typeof process === 'undefined' || !process.cwd) throw new Error();
+        return sanitizzaTestoInput(process.cwd());
+      } catch {
+        throw new ErroreDante('non riesco a leggere la cartella corrente',
+          nodo && nodo.span);
+      }
+    },
     _inverti: (lista) => [...lista].reverse(),
+    // Array.sort e' stabile e O(n log n) (spec ES2019): stesso ordine del
+    // merge sort nativo; NaN per ultimo, NaN contro NaN pari (B8: prima
+    // tornava 1 anche tra due NaN, comparatore incoerente)
     _ordina: (lista) => [...lista].sort((a, b) =>
       typeof a === 'string' ? confrontaTesti(a, b)
-        : (Number.isNaN(a) ? 1 : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
+        : (Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1)
+          : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
     _primo: (lista) => (lista.length ? lista[0] : null),
     _ultimo: (lista) => (lista.length ? lista[lista.length - 1] : null),
   };
@@ -3670,14 +4550,84 @@ function primitiveLibreria() {
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
+// Opzioni di eseguiDante/Interprete validate (revisione B/C): niente
+// coercizioni silenziose (argomenti "abc" iterato carattere per
+// carattere, limitePassi "10" o -1 che disattiva il limite senza
+// dirlo, ambiente con valori numero convertiti in testo...). Ogni
+// opzione presente deve avere il tipo documentato in docs/API.md,
+// altrimenti ErroreDante in italiano prima di eseguire nulla.
+// limitePassi: intero >= 0, oppure Infinity; 0 e Infinity valgono
+// entrambi "nessun limite" (0 e' la forma storica di CLI/env).
+function descriviOpzione(valore) {
+  if (valore === null) return 'null';
+  if (Array.isArray(valore)) return 'una lista';
+  return { string: 'un testo', number: 'un numero',
+    boolean: 'un booleano', function: 'una funzione',
+    object: 'un oggetto', undefined: 'undefined' }[typeof valore] ||
+    typeof valore;
+}
+function validaOpzioniInterprete(opzioni) {
+  if (!opzioni || typeof opzioni !== 'object' || Array.isArray(opzioni))
+    throw new ErroreDante(
+      `le opzioni di eseguiDante devono essere un oggetto, non ${descriviOpzione(opzioni)}`);
+  for (const nome of ['scrivi', 'scriviErrore', 'chiedi'])
+    if (opzioni[nome] !== undefined && typeof opzioni[nome] !== 'function')
+      throw new ErroreDante(
+        `opzioni.${nome} deve essere una funzione, non ${descriviOpzione(opzioni[nome])}`);
+  if (opzioni.traccia !== undefined && opzioni.traccia !== null &&
+      typeof opzioni.traccia !== 'function')
+    throw new ErroreDante(
+      `opzioni.traccia deve essere una funzione o null, non ${descriviOpzione(opzioni.traccia)}`);
+  if (opzioni.nomeFile !== undefined && typeof opzioni.nomeFile !== 'string')
+    throw new ErroreDante(
+      `opzioni.nomeFile deve essere un testo, non ${descriviOpzione(opzioni.nomeFile)}`);
+  if (opzioni.argomenti !== undefined) {
+    if (!Array.isArray(opzioni.argomenti))
+      throw new ErroreDante(
+        `opzioni.argomenti deve essere una lista di testi, non ${descriviOpzione(opzioni.argomenti)}`);
+    for (let i = 0; i < opzioni.argomenti.length; i++)
+      if (typeof opzioni.argomenti[i] !== 'string')
+        throw new ErroreDante(
+          `opzioni.argomenti[${i}] deve essere un testo, non ${descriviOpzione(opzioni.argomenti[i])}`);
+  }
+  if (opzioni.ambiente !== undefined) {
+    if (!opzioni.ambiente || typeof opzioni.ambiente !== 'object' ||
+        Array.isArray(opzioni.ambiente) || opzioni.ambiente instanceof Map)
+      throw new ErroreDante(
+        `opzioni.ambiente deve essere un oggetto nome -> testo, non ${descriviOpzione(opzioni.ambiente)}`);
+    for (const [nome, valore] of Object.entries(opzioni.ambiente))
+      if (typeof valore !== 'string')
+        throw new ErroreDante(
+          `opzioni.ambiente["${nome}"] deve essere un testo, non ${descriviOpzione(valore)}`);
+  }
+  if (opzioni.limitePassi !== undefined &&
+      opzioni.limitePassi !== Infinity &&
+      !(Number.isInteger(opzioni.limitePassi) && opzioni.limitePassi >= 0))
+    throw new ErroreDante(
+      'opzioni.limitePassi deve essere un intero >= 0 oppure Infinity ' +
+      `(0 e Infinity = nessun limite), non ${descriviOpzione(opzioni.limitePassi)}` +
+      (typeof opzioni.limitePassi === 'number' ? ` (${opzioni.limitePassi})` : ''));
+}
+
 class Interprete {
   constructor(opzioni = {}) {
-    this.scrivi = opzioni.scrivi || ((testo) => console.log(testo));
-    this.chiedi = opzioni.chiedi || (() => '');
+    validaOpzioniInterprete(opzioni);
+    this.scrivi = opzioni.scrivi !== undefined
+      ? opzioni.scrivi : ((testo) => console.log(testo));
+    this.scriviErrore = opzioni.scriviErrore !== undefined
+      ? opzioni.scriviErrore : ((testo) => {
+        if (typeof process !== 'undefined' && process.stderr)
+          process.stderr.write(testo + '\n');
+        else console.error(testo);
+      });
+    this.argomentiProgramma = opzioni.argomenti !== undefined
+      ? opzioni.argomenti : [];
+    this.ambiente = opzioni.ambiente; // undefined = ambiente del processo
+    this.chiedi = opzioni.chiedi !== undefined ? opzioni.chiedi : (() => '');
     this.passi = 0;
     this.limitePassi = opzioni.limitePassi === undefined
       ? LIMITE_PASSI
-      : opzioni.limitePassi === 0 ? Infinity : opzioni.limitePassi;
+      : opzioni.limitePassi === 0 ? Infinity : opzioni.limitePassi; // Infinity resta Infinity
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
@@ -3690,19 +4640,18 @@ class Interprete {
       lunghezza: (x) => (Array.isArray(x) || x instanceof Map ? (x.length ?? x.size) : caratteri(x).length),
       successo: (x) => ({ __dante: 'esito', riuscito: true, valore: x }),
       errore: (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio }),
+      // dizionario = Map JS: hash, ordine di inserimento, SameValueZero
+      // (NaN ritrovabile, -0/+0 stessa chiave) come l'indice nativo (B8)
       chiavi: (d) => [...d.keys()],
       contiene: (d, chiave) => d.has(chiave),
       rimuovi: (d, chiave) => d.delete(chiave),
       aggiungi: (lista, elemento) => { lista.push(elemento); return lista; },
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
-        const pulito = String(x).trim();
-        // stessa grammatica del backend C: decimale o inf/Infinity,
-        // spazi Unicode ai bordi (trim); "nan" è un errore in entrambi
-        if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
-            !/^[+-]?(Infinity|inf)$/i.test(pulito))
+        const valore = analizzaNumeroTesto(x);
+        if (valore === null)
           throw new ErroreDante(`"${inTesto(x)}" non è un numero valido`, nodo && nodo.span);
-        return Number(pulito.replace(/inf(inity)?$/i, 'Infinity'));
+        return valore;
       },
       testo: (x) => inTesto(x),
       casuale: (min, max, nodo) => {
@@ -3722,7 +4671,11 @@ class Interprete {
           throw new ErroreDante(`verifica fallita: ${messaggio}`, nodo && nodo.span, null, 'dante.verifica');
         return null;
       },
-      ...primitiveLibreria(),
+      ...primitiveLibreria({
+        argomenti: this.argomentiProgramma,
+        ambiente: this.ambiente,
+        scriviErrore: this.scriviErrore,
+      }),
     };
     this.incorporate = inc;
   }
@@ -3992,13 +4945,18 @@ class Interprete {
 }
 
 function eseguiDante(sorgente, opzioni = {}) {
+  validaOpzioniInterprete(opzioni); // prima di tutto: uso API sbagliato
   const righe = [];
   const istruzioni = controllaTipi(sorgente, opzioni.nomeFile, opzioni);
   const interprete = new Interprete({
-    scrivi: opzioni.scrivi || ((t) => righe.push(t)),
-    chiedi: opzioni.chiedi || (() => ''),
-    traccia: opzioni.traccia || null,
+    scrivi: opzioni.scrivi !== undefined
+      ? opzioni.scrivi : ((t) => righe.push(t)),
+    chiedi: opzioni.chiedi,
+    traccia: opzioni.traccia !== undefined ? opzioni.traccia : null,
     limitePassi: opzioni.limitePassi,
+    argomenti: opzioni.argomenti,
+    ambiente: opzioni.ambiente,
+    scriviErrore: opzioni.scriviErrore,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;
@@ -4006,7 +4964,7 @@ function eseguiDante(sorgente, opzioni = {}) {
 
 module.exports = {
   Interprete, eseguiDante, inTesto, nomeTipo, valorePredefinito, raccogliSlot,
-  decodificaTestoInput,
+  decodificaTestoInput, sanitizzaTestoInput, UscitaDante,
   LIMITE_PASSI, LIMITE_PROFONDITA,
 };
 
@@ -4287,6 +5245,20 @@ class GeneratoreFunzione {
       }
       case 'per': {
         let lista = this.espressione(istr.lista);
+        if (lista.tipo === 'testo') {
+          // per su testo: materializza i caratteri una volta sola in
+          // lista[testo] (fotografia, testo immutabile) e itera su
+          // quella: lunghezza+indice sul testo riscansionavano da capo
+          // a ogni giro, O(n^2) nel nativo (JSON/CSV grandi). Stessa
+          // semantica dell'interprete, che fa [...testo] all'inizio.
+          lista = {
+            temp: this.emetti('caratteri', {
+              operandi: [lista.temp], tipiOperandi: ['testo'],
+              tipo: 'lista[testo]', span,
+            }),
+            tipo: 'lista[testo]',
+          };
+        }
         if (eDizionario(lista.tipo)) {
           // per su dizionario visita le chiavi (fotografia all'inizio)
           const tipoChiavi = `lista[${partiDizionario(lista.tipo)[0]}]`;
@@ -5400,6 +6372,11 @@ function verificaIstruzione(istr, ctx) {
       if (!eDizionario(tipi[0]) || istr.tipo !== `lista[${partiDizionario(tipi[0])[0]}]`)
         errore(`chiavi incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
+    case 'caratteri':
+      arity(1); risultato('lista[testo]');
+      if (tipi[0] !== 'testo')
+        errore(`caratteri incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
     case 'contiene': case 'rimuovi': {
       arity(2); risultato('booleano');
       if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}`, istr.span);
@@ -5518,6 +6495,16 @@ const RUNTIME_C = String.raw`
 #include <dirent.h>
 #include <unistd.h>
 #else
+/* Windows: API wide (UTF-16) convertite in UTF-8, niente codepage ANSI
+   per nomi file/argomenti/ambiente/cartella corrente. NOMINMAX evita
+   le macro min/max; le forme *W esplicite evitano le macro CreateFile
+   e simili. MSVC non e' supportato: gcc/clang MinGW. */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h> /* CommandLineToArgvW (shell32, linkata da MinGW) */
+#include <direct.h>
+#include <wchar.h>
 #include <io.h> /* _setmode: stdout/stderr binari, niente CRLF */
 #include <fcntl.h> /* _O_BINARY */
 #endif
@@ -5527,6 +6514,7 @@ const RUNTIME_C = String.raw`
 #include <time.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <errno.h>
 #if defined(__GNUC__) || defined(__clang__)
 #define DANTE_RUNTIME static __attribute__((unused))
 #define DANTE_MAI_USATA __attribute__((unused))
@@ -5553,7 +6541,13 @@ struct DanteOggetto {
         char* testo; /* UTF-8, NUL-terminato, immutabile */
         struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
         struct { DanteValore* chiavi; DanteValore* valori;
-                 size_t lunghezza; size_t capacita; } dizionario;
+                 size_t lunghezza; size_t capacita;
+                 /* indice hash chiave -> posizione+1 (0 = vuoto), tabella
+                    aperta potenza di 2; NULL finche' il dizionario e'
+                    piccolo (ricerca lineare). chiavi/valori restano la
+                    fonte dell'ordine di inserimento (B8). */
+                 size_t* indici; size_t capacita_indici;
+                 uint64_t seme_indici; } dizionario;
         struct { const char* nome; const char** nomi_campi;
                  DanteValore* campi; size_t numero_campi; } struttura;
         struct { const char* nome_tipo; const char* nome_variante; int indice;
@@ -5565,6 +6559,10 @@ enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA,
        DANTE_FORSE, DANTE_DIZIONARIO, DANTE_STRUTTURA, DANTE_ENUMERAZIONE, DANTE_ESITO };
 
 DANTE_RUNTIME int dante_profondita = 0;
+/* Argomenti del processo (std/processo.dante): main li registra sempre,
+   anche se il programma non importa il modulo (ABI in docs/ABI.md). */
+DANTE_RUNTIME int dante_argc = 0;
+DANTE_RUNTIME char** dante_argv = NULL;
 DANTE_RUNTIME long dante_allocazioni_vive = 0;
 DANTE_RUNTIME long dante_limite_allocazioni = -2; /* -2 da leggere, -1 nessuno */
 
@@ -5751,6 +6749,7 @@ DANTE_RUNTIME DANTE_NOINLINE void dante_rilascia(DanteValore x) {
                 }
                 dante_libera(o->v.dizionario.chiavi);
                 dante_libera(o->v.dizionario.valori);
+                dante_libera(o->v.dizionario.indici);
                 break;
             case DANTE_STRUTTURA:
                 for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
@@ -6318,6 +7317,28 @@ DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
     return avvolgi_forse ? dante_como_forse(carattere) : carattere;
 }
 
+/* Caratteri di un testo in lista[testo], un solo passaggio: l'IR
+   abbassa "per c in testo" su questa lista, altrimenti lunghezza()
+   e indice() sul testo riscansionano da capo a ogni giro (O(n^2),
+   JSON/CSV da 100 KB in minuti). La lista e' interna al ciclo: le
+   mutazioni del corpo non la vedono, come la fotografia
+   dell'interprete ([...testo] all'inizio, testo immutabile). */
+DANTE_RUNTIME DanteValore dante_caratteri(DanteValore testo) {
+    DanteValore lista = dante_lista_vuota();
+    const char* p = testo.v.oggetto->v.testo;
+    while (*p) {
+        const char* inizio = p;
+        dante_prossimo_carattere(&p);
+        char* r = (char*)dante_alloc((size_t)(p - inizio) + 1);
+        memcpy(r, inizio, (size_t)(p - inizio));
+        r[p - inizio] = '\0';
+        DanteValore carattere = dante_testo_prendi(r);
+        dante_lista_aggiungi_interno(lista.v.oggetto, carattere);
+        dante_rilascia(carattere);
+    }
+    return lista;
+}
+
 /* --- dizionari --- */
 DANTE_RUNTIME DanteValore dante_dizionario_vuoto(void) {
     return dante_valore_heap(DANTE_DIZIONARIO, dante_nuovo_oggetto(DANTE_DIZIONARIO));
@@ -6330,9 +7351,90 @@ DANTE_RUNTIME int dante_chiavi_uguali(DanteValore a, DanteValore b) {
         isnan(a.v.numero) && isnan(b.v.numero)) return 1;
     return dante_uguali(a, b);
 }
+/* Indice hash (B8): gli array chiavi/valori restano la fonte dell'ordine
+   di inserimento (chiavi(), per, stampa non cambiano); la tabella aperta
+   mappa solo chiave -> posizione. Sotto la soglia si cerca in lineare,
+   cosi' i dizionari piccoli non allocano nulla in piu'. Il seme e' per
+   dizionario (tempo/orologio/indirizzo/contatore): collisioni calcolate
+   a tavolino sul hash non seminato non si trasferiscono a un processo.
+   Hash coerente con dante_chiavi_uguali (SameValueZero): NaN ha un hash
+   canonico e si ritrova, -0 e +0 hanno lo stesso hash, il tipo separa
+   "1" da 1 da vero. */
+#define DANTE_DIZIONARIO_SOGLIA_INDICE 16
+DANTE_RUNTIME uint64_t dante_mischia64(uint64_t x) { /* splitmix64 */
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+DANTE_RUNTIME uint64_t dante_seme_indice(DanteOggetto* o) {
+    static uint64_t contatore = 0;
+    uint64_t x = (uint64_t)time(NULL) * 0x9e3779b97f4a7c15ULL;
+    x ^= (uint64_t)clock() + 0x9e3779b97f4a7c15ULL + (x << 6) + (x >> 2);
+    x ^= (uint64_t)(uintptr_t)o + (++contatore) * 0xbf58476d1ce4e5b9ULL;
+    return dante_mischia64(x);
+}
+DANTE_RUNTIME uint64_t dante_hash_chiave(DanteOggetto* o, DanteValore chiave) {
+    uint64_t seme = o->v.dizionario.seme_indici;
+    if (chiave.tipo == DANTE_TESTO) {
+        const unsigned char* s = (const unsigned char*)chiave.v.oggetto->v.testo;
+        uint64_t h = 14695981039346656037ULL ^ seme; /* FNV-1a 64 */
+        size_t n = 0;
+        while (s[n]) { h ^= s[n]; h *= 1099511628211ULL; n++; }
+        return dante_mischia64(h ^ (uint64_t)n ^ 0x746573746fULL);
+    }
+    if (chiave.tipo == DANTE_BOOLEANO)
+        return dante_mischia64(seme ^ 0x626f6f6cULL ^
+                               (uint64_t)(chiave.v.booleano ? 1 : 0));
+    double d = chiave.v.numero;
+    uint64_t bit;
+    if (isnan(d)) bit = 0x7ff8000000000000ULL; /* NaN canonico */
+    else if (d == 0) bit = 0; /* -0 e +0: stessa chiave */
+    else memcpy(&bit, &d, sizeof(bit));
+    return dante_mischia64(seme ^ 0x6e756dULL ^ bit);
+}
+/* inserisce la posizione nella tabella data (deve esserci un vuoto) */
+DANTE_RUNTIME void dante_indice_inserisci(DanteOggetto* o, size_t* indici,
+                                          size_t capacita, size_t posizione) {
+    size_t i = (size_t)dante_hash_chiave(o, o->v.dizionario.chiavi[posizione]) &
+               (capacita - 1);
+    while (indici[i]) i = (i + 1) & (capacita - 1);
+    indici[i] = posizione + 1;
+}
+/* (ri)costruisce la tabella con la capacita' data; capacita 0 = la toglie
+   (dizionario tornato piccolo: ricerca lineare) */
+DANTE_RUNTIME void dante_dizionario_reindicizza(DanteOggetto* o, size_t capacita) {
+    if (!capacita) {
+        dante_libera(o->v.dizionario.indici);
+        o->v.dizionario.indici = NULL;
+        o->v.dizionario.capacita_indici = 0;
+        return;
+    }
+    if (!o->v.dizionario.indici)
+        o->v.dizionario.seme_indici = dante_seme_indice(o);
+    size_t* nuovi = (size_t*)dante_alloc_array(capacita, sizeof(size_t));
+    memset(nuovi, 0, capacita * sizeof(size_t));
+    for (size_t p = 0; p < o->v.dizionario.lunghezza; p++)
+        dante_indice_inserisci(o, nuovi, capacita, p);
+    dante_libera(o->v.dizionario.indici);
+    o->v.dizionario.indici = nuovi;
+    o->v.dizionario.capacita_indici = capacita;
+}
 DANTE_RUNTIME long dante_dizionario_trova(DanteOggetto* o, DanteValore chiave) {
-    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
-        if (dante_chiavi_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
+    if (!o->v.dizionario.indici) {
+        for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+            if (dante_chiavi_uguali(o->v.dizionario.chiavi[i], chiave))
+                return (long)i;
+        return -1;
+    }
+    size_t capacita = o->v.dizionario.capacita_indici;
+    size_t i = (size_t)dante_hash_chiave(o, chiave) & (capacita - 1);
+    while (o->v.dizionario.indici[i]) {
+        size_t posizione = o->v.dizionario.indici[i] - 1;
+        if (dante_chiavi_uguali(o->v.dizionario.chiavi[posizione], chiave))
+            return (long)posizione;
+        i = (i + 1) & (capacita - 1);
+    }
     return -1;
 }
 DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chiave,
@@ -6357,6 +7459,21 @@ DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chia
     size_t pos = o->v.dizionario.lunghezza++;
     o->v.dizionario.chiavi[pos] = dante_ritieni(chiave);
     o->v.dizionario.valori[pos] = dante_ritieni(valore);
+    /* indice: nasce oltre la soglia, cresce a fattore di carico 0.7
+       (rehash completo, ammortizzato O(1) per inserimento) */
+    if (!o->v.dizionario.indici) {
+        if (o->v.dizionario.lunghezza > DANTE_DIZIONARIO_SOGLIA_INDICE)
+            dante_dizionario_reindicizza(o, 64);
+    } else if (o->v.dizionario.lunghezza * 10 >=
+               o->v.dizionario.capacita_indici * 7) {
+        size_t nuova = o->v.dizionario.capacita_indici * 2;
+        if (nuova < o->v.dizionario.capacita_indici)
+            dante_memoria_esaurita();
+        dante_dizionario_reindicizza(o, nuova);
+    } else {
+        dante_indice_inserisci(o, o->v.dizionario.indici,
+                               o->v.dizionario.capacita_indici, pos);
+    }
 }
 DANTE_RUNTIME DanteValore dante_chiave(DanteValore dizionario, DanteValore chiave) {
     DanteOggetto* o = dizionario.v.oggetto;
@@ -6401,6 +7518,13 @@ DANTE_RUNTIME DanteValore dante_rimuovi(DanteValore dizionario, DanteValore chia
         o->v.dizionario.valori[j - 1] = o->v.dizionario.valori[j];
     }
     o->v.dizionario.lunghezza--;
+    /* lo scorrimento cambia le posizioni dopo i: l'indice si ricostruisce
+       (rimuovi e' gia' O(n) per lo scorrimento che preserva l'ordine);
+       tornato piccolo, il dizionario perde l'indice e torna lineare */
+    if (o->v.dizionario.indici)
+        dante_dizionario_reindicizza(o,
+            o->v.dizionario.lunghezza > DANTE_DIZIONARIO_SOGLIA_INDICE
+                ? o->v.dizionario.capacita_indici : 0);
     return dante_booleano(1);
 }
 DANTE_RUNTIME DanteValore dante_chiavi(DanteValore dizionario) {
@@ -6509,10 +7633,10 @@ DANTE_RUNTIME int dante_parola_numero(const char** p, const char* parola) {
 /* Grammatica di numero(), identica all'interprete: spazi ai bordi,
    segno facoltativo, decimale (cifre con punto/esponente facoltativi)
    oppure inf/Infinity. "nan", esadecimali e separatori sono errori. */
-DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
-                                                int riga, int colonna) {
-    if (x.tipo == DANTE_NUMERO) return x;
-    const char* s = dante_salta_spazi_numero(x.v.oggetto->v.testo);
+/* 1 se il testo è un numero valido (grammatica sopra), con il valore
+   in *valore; condivisa da numero() (fatale) e numero_da_testo (esito) */
+DANTE_RUNTIME int dante_analizza_numero(const char* testo, double* valore) {
+    const char* s = dante_salta_spazi_numero(testo);
     const char* p = s;
     if (*p == '+' || *p == '-') p++;
     const char* q = p;
@@ -6536,12 +7660,32 @@ DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
         }
     }
     if (valido) q = dante_salta_spazi_numero(q);
-    if (!valido || *q) {
+    if (!valido || *q) return 0;
+    *valore = strtod(s, NULL);
+    return 1;
+}
+DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
+                                                int riga, int colonna) {
+    if (x.tipo == DANTE_NUMERO) return x;
+    double valore;
+    if (!dante_analizza_numero(x.v.oggetto->v.testo, &valore)) {
         dante_prefisso_errore(file, riga, colonna);
         fprintf(stderr, "\"%s\" non è un numero valido\n", x.v.oggetto->v.testo);
         dante_uscita_errore();
     }
-    return dante_numero(strtod(s, NULL));
+    return dante_numero(valore);
+}
+DANTE_RUNTIME DanteValore dante_numero_esito(DanteValore testo) {
+    double valore;
+    if (dante_analizza_numero(testo.v.oggetto->v.testo, &valore))
+        return dante_esito_successo(dante_numero(valore));
+    size_t n = strlen(testo.v.oggetto->v.testo) + 32;
+    char* buffer = (char*)dante_alloc(n);
+    snprintf(buffer, n, "\"%s\" non è un numero valido", testo.v.oggetto->v.testo);
+    DanteValore messaggio = dante_testo_prendi(buffer);
+    DanteValore r = dante_esito_errore(messaggio);
+    dante_rilascia(messaggio);
+    return r;
 }
 DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
     if (x.tipo == DANTE_TESTO) return dante_ritieni(x);
@@ -6615,9 +7759,96 @@ DANTE_RUNTIME DanteValore dante_esito_errore_file(const char* prima, const char*
 DANTE_RUNTIME DanteValore dante_esito_vero(void) {
     return dante_esito_successo(dante_booleano(1));
 }
+#ifdef _WIN32
+/* Conversioni UTF-8 <-> wide per le API Win32: buffer da dante_alloc,
+   da liberare con dante_libera; NULL se la conversione fallisce. Il
+   testo Dante e' UTF-8 valido, quindi MB_ERR_INVALID_CHARS non scatta
+   per i nomi scritti nel programma. */
+DANTE_RUNTIME wchar_t* dante_win_wide_da_utf8(const char* testo) {
+    int quanti = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                     testo, -1, NULL, 0);
+    if (quanti <= 0) return NULL;
+    wchar_t* r = (wchar_t*)dante_alloc_array((size_t)quanti, sizeof(wchar_t));
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                             testo, -1, r, quanti)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+DANTE_RUNTIME char* dante_win_utf8_da_wide(const wchar_t* testo) {
+    int quanti = WideCharToMultiByte(CP_UTF8, 0, testo, -1, NULL, 0, NULL, NULL);
+    if (quanti <= 0) return NULL;
+    char* r = (char*)dante_alloc((size_t)quanti);
+    if (!WideCharToMultiByte(CP_UTF8, 0, testo, -1, r, quanti, NULL, NULL)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+/* Percorso wide per le API file: oltre ~240 caratteri un percorso
+   assoluto (disco X:\... o UNC \\server\...) riceve il prefisso
+   \\?\ (\\?\UNC\ per UNC), cosi' il limite MAX_PATH (260) non
+   blocca percorsi lunghi validi. Solo sopra soglia e solo senza
+   componenti "."/"..": con \\?\ Win32 non normalizza (niente
+   risoluzione di ./.., barre "/" non convertite), quindi sotto
+   soglia e con ./.. resta il percorso normale di sempre; le barre
+   "/" diventano "\" nel percorso prefissato. Percorsi relativi e
+   "X:" (cartella corrente del disco) restano normali: \\?\ vuole
+   un percorso assoluto. Limite residuo dichiarato in docs/LIMITI.md:
+   relativo lungo o assoluto lungo con ./.. puo' ancora fallire. */
+DANTE_RUNTIME wchar_t* dante_win_percorso_wide(const char* percorso) {
+    wchar_t* w = dante_win_wide_da_utf8(percorso);
+    if (!w) return NULL;
+    size_t lunghezza = wcslen(w);
+    if (lunghezza < 240) return w;
+    int disco = lunghezza >= 3 &&
+        ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) &&
+        w[1] == L':' && (w[2] == L'\\' || w[2] == L'/');
+    int unc = lunghezza >= 3 &&
+        (w[0] == L'\\' || w[0] == L'/') &&
+        (w[1] == L'\\' || w[1] == L'/') && w[2] != L'?' && w[2] != L'.';
+    if (!disco && !unc) return w;
+    size_t inizio_segmento = 0;
+    for (size_t i = 0; i <= lunghezza; i++) {
+        if (i == lunghezza || w[i] == L'\\' || w[i] == L'/') {
+            size_t n = i - inizio_segmento;
+            if ((n == 1 && w[inizio_segmento] == L'.') ||
+                (n == 2 && w[inizio_segmento] == L'.' &&
+                 w[inizio_segmento + 1] == L'.'))
+                return w;
+            inizio_segmento = i + 1;
+        }
+    }
+    const wchar_t* prefisso = disco ? L"\\\\?\\" : L"\\\\?\\UNC\\";
+    size_t inizio = unc ? 2 : 0;
+    wchar_t* r = (wchar_t*)dante_alloc_array(
+        wcslen(prefisso) + lunghezza - inizio + 1, sizeof(wchar_t));
+    wcscpy(r, prefisso);
+    wcscat(r, w + inizio);
+    for (wchar_t* q = r; *q; q++) if (*q == L'/') *q = L'\\';
+    dante_libera(w);
+    return r;
+}
+#endif
+/* Apertura file: su Windows percorso wide (nomi Unicode veri, non
+   codepage ANSI), altrove fopen. modo e' "rb"/"ab" in entrambi. */
+DANTE_RUNTIME FILE* dante_apri_file(const char* percorso, const char* modo) {
+#ifdef _WIN32
+    wchar_t* percorso_w = dante_win_percorso_wide(percorso);
+    wchar_t* modo_w = dante_win_wide_da_utf8(modo);
+    FILE* f = (percorso_w && modo_w) ? _wfopen(percorso_w, modo_w) : NULL;
+    dante_libera(percorso_w);
+    dante_libera(modo_w);
+    return f;
+#else
+    return fopen(percorso, modo);
+#endif
+}
+
 DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    FILE* f = fopen(p, "rb");
+    FILE* f = dante_apri_file(p, "rb");
     if (!f) return dante_esito_errore_file("non riesco a leggere il file \"", p);
     size_t capacita = 4096, lunghezza = 0;
     char* buffer = (char*)dante_alloc(capacita);
@@ -6650,7 +7881,7 @@ DANTE_RUNTIME DanteValore dante_scrivi_file_modo(DanteValore percorso,
                                                   const char* prima) {
     const char* p = percorso.v.oggetto->v.testo;
     const char* c = contenuto.v.oggetto->v.testo;
-    FILE* f = fopen(p, modo);
+    FILE* f = dante_apri_file(p, modo);
     if (!f) return dante_esito_errore_file(prima, p);
     size_t n = strlen(c);
     int ok = fwrite(c, 1, n, f) == n;
@@ -6666,20 +7897,91 @@ DANTE_RUNTIME DanteValore dante_aggiungi_a_file(DanteValore percorso, DanteValor
                                   "non riesco ad aggiungere al file \"");
 }
 DANTE_RUNTIME DanteValore dante_esiste(DanteValore percorso) {
+#ifdef _WIN32
+    wchar_t* w = dante_win_percorso_wide(percorso.v.oggetto->v.testo);
+    int esiste = w && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+    dante_libera(w);
+    return dante_booleano(esiste);
+#else
     struct stat st;
     return dante_booleano(stat(percorso.v.oggetto->v.testo, &st) == 0);
+#endif
 }
 DANTE_RUNTIME int dante_confronta_nomi(const void* a, const void* b) {
     return strcmp(*(char* const*)a, *(char* const*)b);
 }
 DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
+    char** nomi = NULL; size_t quanti = 0, capacita = 0;
 #ifdef _WIN32
-    return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    if (!p[0])
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    wchar_t* cartella = dante_win_percorso_wide(p);
+    if (!cartella)
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    size_t lunghezza = wcslen(cartella);
+    int con_barra = lunghezza &&
+        (cartella[lunghezza - 1] == L'\\' || cartella[lunghezza - 1] == L'/');
+    /* "C:" e' la cartella corrente del disco C, non la radice:
+       il modello e' "C:*" (con la barra diventerebbe "C:\*"). */
+    int solo_disco = lunghezza == 2 && cartella[1] == L':';
+    wchar_t* modello = (wchar_t*)dante_alloc_array(lunghezza + 3, sizeof(wchar_t));
+    wcscpy(modello, cartella);
+    wcscat(modello, con_barra || solo_disco ? L"*" : L"\\*");
+    WIN32_FIND_DATAW voce;
+    HANDLE ricerca = FindFirstFileW(modello, &voce);
+    dante_libera(modello);
+    if (ricerca == INVALID_HANDLE_VALUE) {
+        DWORD errore = GetLastError();
+        /* cartella esistente ma vuota (tipico: radice "C:\"):
+           FindFirstFileW fallisce con ERROR_FILE_NOT_FOUND invece
+           di restituire "."/"..": e' successo con lista vuota,
+           come readdir su POSIX. Se la cartella non esiste (o e'
+           un file) resta l'esito di errore. */
+        DWORD attributi = GetFileAttributesW(cartella);
+        int cartella_esiste = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+        dante_libera(cartella);
+        if (errore == ERROR_FILE_NOT_FOUND && cartella_esiste) {
+            DanteValore lista = dante_lista_vuota();
+            DanteValore r = dante_esito_successo(lista);
+            dante_rilascia(lista);
+            return r;
+        }
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
+    dante_libera(cartella);
+    for (;;) {
+        if (wcscmp(voce.cFileName, L".") != 0 &&
+            wcscmp(voce.cFileName, L"..") != 0) {
+            char* utf8 = dante_win_utf8_da_wide(voce.cFileName);
+            if (quanti == capacita) {
+                capacita = capacita ? capacita * 2 : 16;
+                nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
+            }
+            /* nome non convertibile: U+FFFD, mai saltato in silenzio
+               (stessa regola dei confini di input) */
+            nomi[quanti] = utf8
+                ? dante_testo_sanitizzato(
+                      (const unsigned char*)utf8, strlen(utf8))
+                : dante_testo_sanitizzato(
+                      (const unsigned char*)"\xef\xbf\xbd", 3);
+            dante_libera(utf8);
+            quanti++;
+        }
+        if (!FindNextFileW(ricerca, &voce)) break;
+    }
+    DWORD errore_fine = GetLastError();
+    FindClose(ricerca);
+    if (errore_fine != ERROR_NO_MORE_FILES) {
+        /* errore a meta' elenco: esito di errore, non lista parziale */
+        for (size_t i = 0; i < quanti; i++) dante_libera(nomi[i]);
+        dante_libera(nomi);
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
 #else
     DIR* d = opendir(p);
     if (!d) return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
-    char** nomi = NULL; size_t quanti = 0, capacita = 0;
     struct dirent* voce;
     while ((voce = readdir(d)) != NULL) {
         if (strcmp(voce->d_name, ".") == 0 || strcmp(voce->d_name, "..") == 0) continue;
@@ -6692,6 +7994,7 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
         quanti++;
     }
     closedir(d);
+#endif
     if (quanti > 1) qsort(nomi, quanti, sizeof(char*), dante_confronta_nomi);
     DanteValore lista = dante_lista_vuota();
     for (size_t i = 0; i < quanti; i++) {
@@ -6703,26 +8006,42 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     DanteValore r = dante_esito_successo(lista);
     dante_rilascia(lista);
     return r;
-#endif
 }
 DANTE_RUNTIME DanteValore dante_crea_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    struct stat st;
-    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
 #ifdef _WIN32
+    wchar_t* w = dante_win_percorso_wide(p);
+    if (!w) return dante_esito_errore_file("non riesco a creare la cartella \"", p);
+    DWORD attributi = GetFileAttributesW(w);
+    int ok = attributi != INVALID_FILE_ATTRIBUTES &&
+        (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    if (!ok && CreateDirectoryW(w, NULL)) ok = 1;
+    if (!ok && GetLastError() == ERROR_ALREADY_EXISTS) {
+        /* esistente = successo solo se e' una cartella, come POSIX */
+        attributi = GetFileAttributesW(w);
+        ok = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    dante_libera(w);
+    if (ok) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #else
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
     if (mkdir(p, 0777) == 0) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #endif
 }
 DANTE_RUNTIME DanteValore dante_rimuovi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    /* unlink, non remove: remove() su POSIX cancella anche le cartelle
-       vuote; rimuovi_file deve fallire sulle directory (come
+    /* unlink/DeleteFileW, non remove(): remove() cancella anche le
+       cartelle vuote; rimuovi_file deve fallire sulle directory (come
        l'interprete) e rimuovere solo il collegamento se p è un symlink */
 #ifdef _WIN32
-    if (remove(p) == 0) return dante_esito_vero();
+    wchar_t* w = dante_win_percorso_wide(p);
+    int ok = w && DeleteFileW(w);
+    dante_libera(w);
+    if (ok) return dante_esito_vero();
 #else
     if (unlink(p) == 0) return dante_esito_vero();
 #endif
@@ -6805,15 +8124,23 @@ DANTE_RUNTIME DanteValore dante_dividi_testo(DanteValore testo, DanteValore sepa
 DANTE_RUNTIME DanteValore dante_unisci(DanteValore lista, DanteValore separatore) {
     DanteOggetto* o = lista.v.oggetto;
     const char* sep = separatore.v.oggetto->v.testo;
+    /* copia con offset: strcat in ciclo rescansiona il risultato a ogni
+       pezzo (O(n^2) sulla lunghezza totale, visto dal benchmark B8) */
+    size_t lunghezza_sep = strlen(sep);
     size_t totale = 1;
     for (size_t i = 0; i < o->v.lista.lunghezza; i++)
-        totale += strlen(o->v.lista.elementi[i].v.oggetto->v.testo) + strlen(sep);
+        totale += strlen(o->v.lista.elementi[i].v.oggetto->v.testo) +
+                  (i ? lunghezza_sep : 0);
     char* r = (char*)dante_alloc(totale);
-    r[0] = '\0';
+    size_t pos = 0;
     for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
-        if (i) strcat(r, sep);
-        strcat(r, o->v.lista.elementi[i].v.oggetto->v.testo);
+        if (i) { memcpy(r + pos, sep, lunghezza_sep); pos += lunghezza_sep; }
+        const char* pezzo = o->v.lista.elementi[i].v.oggetto->v.testo;
+        size_t lunghezza_pezzo = strlen(pezzo);
+        memcpy(r + pos, pezzo, lunghezza_pezzo);
+        pos += lunghezza_pezzo;
     }
+    r[pos] = '\0';
     return dante_testo_prendi(r);
 }
 DANTE_RUNTIME DanteValore dante_contiene_testo(DanteValore testo, DanteValore pezzo) {
@@ -6882,6 +8209,78 @@ DANTE_RUNTIME DanteValore dante_massimo(DanteValore a, DanteValore b) {
     return dante_numero(x > y ? x : y);
 }
 DANTE_RUNTIME DanteValore dante_ora(void) { return dante_numero((double)time(NULL)); }
+DANTE_RUNTIME DanteValore dante_ora_ms(void) {
+#ifdef _WIN32
+    /* FILETIME: unita' da 100 ns dal 1601-01-01; 116444736000000000 e'
+       lo scarto dall'epoca Unix nelle stesse unita' */
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    /* con segno: con l'orologio prima del 1970 la sottrazione senza
+       segno traboccava a un numero enorme invece di un ms negativo
+       (l'interprete Date.now() e' negativo). Divisione per difetto,
+       come il ramo POSIX. */
+    long long cento_ns = (long long)(
+        ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+    long long scarto = cento_ns - 116444736000000000LL;
+    long long ms = scarto >= 0 ? scarto / 10000LL
+                               : -((-scarto + 9999LL) / 10000LL);
+    return dante_numero((double)ms);
+#else
+    struct timespec adesso;
+    clock_gettime(CLOCK_REALTIME, &adesso);
+    return dante_numero((double)adesso.tv_sec * 1000.0 +
+                        (double)(adesso.tv_nsec / 1000000));
+#endif
+}
+DANTE_RUNTIME DanteValore dante_logaritmo(DanteValore x) { return dante_numero(log(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_tangente(DanteValore x) { return dante_numero(tan(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_codice_carattere(DanteValore testo,
+                                                 const char* file, int riga,
+                                                 int colonna) {
+    const char* p = testo.v.oggetto->v.testo;
+    if (!*p)
+        dante_errore(file, riga, colonna,
+                     "codice_carattere() vuole un testo non vuoto");
+    return dante_numero((double)dante_prossimo_carattere(&p));
+}
+DANTE_RUNTIME DanteValore dante_carattere_da_codice(DanteValore codice) {
+    double c = codice.v.numero;
+    /* NUL (0) escluso: il testo Dante non lo contiene; surrogati
+       D800-DFFF non sono codepoint Unicode validi (come interprete) */
+    if (!isfinite(c) || c != floor(c) || c < 1 || c > 0x10FFFF ||
+        (c >= 0xD800 && c <= 0xDFFF)) {
+        char* sc = dante_formatta_numero(c);
+        size_t n = strlen(sc) + 32;
+        char* buffer = (char*)dante_alloc(n);
+        snprintf(buffer, n, "codice carattere non valido: %s", sc);
+        dante_libera(sc);
+        DanteValore messaggio = dante_testo_prendi(buffer);
+        DanteValore r = dante_esito_errore(messaggio);
+        dante_rilascia(messaggio);
+        return r;
+    }
+    unsigned long cp = (unsigned long)c;
+    char* r = (char*)dante_alloc(5);
+    if (cp < 0x80) {
+        r[0] = (char)cp; r[1] = '\0';
+    } else if (cp < 0x800) {
+        r[0] = (char)(0xc0 | (cp >> 6));
+        r[1] = (char)(0x80 | (cp & 0x3f)); r[2] = '\0';
+    } else if (cp < 0x10000) {
+        r[0] = (char)(0xe0 | (cp >> 12));
+        r[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        r[2] = (char)(0x80 | (cp & 0x3f)); r[3] = '\0';
+    } else {
+        r[0] = (char)(0xf0 | (cp >> 18));
+        r[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        r[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        r[3] = (char)(0x80 | (cp & 0x3f)); r[4] = '\0';
+    }
+    DanteValore carattere = dante_testo_prendi(r);
+    DanteValore esito = dante_esito_successo(carattere);
+    dante_rilascia(carattere);
+    return esito;
+}
 DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
                                         int riga, int colonna) {
     double s = secondi.v.numero;
@@ -6896,8 +8295,16 @@ DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
            effettivamente infinita, e l'interprete clampa uguale */
         if (s > 1000000000.0) s = 1000000000.0;
 #ifdef _WIN32
-        double fine = (double)clock() + s * (double)CLOCKS_PER_SEC;
-        while ((double)clock() < fine) { }
+        /* Sleep a pezzi di un giorno: il clamp a 1e9 secondi supera i
+           millisecondi di un DWORD, e niente busy-wait */
+        double millisecondi = s * 1000.0;
+        while (millisecondi > 0) {
+            DWORD pezzo = millisecondi > 86400000.0
+                ? 86400000UL : (DWORD)(millisecondi + 0.5);
+            if (pezzo == 0) pezzo = 1;
+            Sleep(pezzo);
+            millisecondi -= (double)pezzo;
+        }
 #else
         struct timespec attesa;
         attesa.tv_sec = (time_t)s;
@@ -6916,28 +8323,55 @@ DANTE_RUNTIME DanteValore dante_inverti(DanteValore lista) {
         dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i - 1]);
     return r;
 }
+/* Ordine di ordina: crescente, NaN per ultimo (NaN contro NaN e' pari,
+   come nell'interprete); -0 e +0 sono pari, l'infinito ordina ai bordi. */
 DANTE_RUNTIME int dante_confronta_elementi(DanteValore a, DanteValore b) {
     if (a.tipo == DANTE_TESTO)
         return dante_confronta_testi(a.v.oggetto->v.testo, b.v.oggetto->v.testo);
-    if (isnan(a.v.numero)) return 1;
+    if (isnan(a.v.numero)) return isnan(b.v.numero) ? 0 : 1;
     if (isnan(b.v.numero)) return -1;
     return a.v.numero < b.v.numero ? -1 : a.v.numero > b.v.numero ? 1 : 0;
 }
+/* Merge sort iterativo (bottom-up) stabile, O(n log n) (B8; prima era
+   insertion sort O(n^2), stabile anche lui): a parita' si prende dalla
+   meta' sinistra, cosi' gli elementi pari (anche -0/+0 e NaN tra loro)
+   restano nell'ordine originale, come Array.sort dell'interprete.
+   Il buffer ausiliario contiene copie degli stessi DanteValore gia'
+   ritenuti dalla lista risultato: si libera il buffer, non gli elementi. */
 DANTE_RUNTIME DanteValore dante_ordina(DanteValore lista) {
     DanteOggetto* o = lista.v.oggetto;
     DanteValore r = dante_lista_vuota();
     for (size_t i = 0; i < o->v.lista.lunghezza; i++)
         dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i]);
+    size_t n = r.v.oggetto->v.lista.lunghezza;
+    if (n < 2) return r;
     DanteValore* elementi = r.v.oggetto->v.lista.elementi;
-    for (size_t i = 1; i < r.v.oggetto->v.lista.lunghezza; i++) {
-        DanteValore chiave = elementi[i];
-        size_t j = i;
-        while (j > 0 && dante_confronta_elementi(elementi[j - 1], chiave) > 0) {
-            elementi[j] = elementi[j - 1];
-            j--;
+    DanteValore* ausiliario =
+        (DanteValore*)dante_alloc_array(n, sizeof(DanteValore));
+    DanteValore* sorgente = elementi;
+    DanteValore* destinazione = ausiliario;
+    for (size_t larghezza = 1; larghezza < n;
+         larghezza = larghezza > n / 2 ? n : larghezza * 2) {
+        for (size_t inizio = 0; inizio < n; inizio += 2 * larghezza) {
+            size_t centro = inizio + larghezza < n ? inizio + larghezza : n;
+            size_t fine = inizio + 2 * larghezza < n
+                              ? inizio + 2 * larghezza : n;
+            size_t sx = inizio, dx = centro, k = inizio;
+            while (sx < centro && dx < fine)
+                destinazione[k++] =
+                    dante_confronta_elementi(sorgente[sx], sorgente[dx]) <= 0
+                        ? sorgente[sx++] : sorgente[dx++];
+            while (sx < centro) destinazione[k++] = sorgente[sx++];
+            while (dx < fine) destinazione[k++] = sorgente[dx++];
+            if (fine == n) break; /* inizio += 2*larghezza puo' traboccare */
         }
-        elementi[j] = chiave;
+        DanteValore* scambia = sorgente;
+        sorgente = destinazione;
+        destinazione = scambia;
     }
+    if (sorgente != elementi)
+        memcpy(elementi, sorgente, n * sizeof(DanteValore));
+    dante_libera(ausiliario);
     return r;
 }
 DANTE_RUNTIME DanteValore dante_primo(DanteValore lista) {
@@ -6950,6 +8384,161 @@ DANTE_RUNTIME DanteValore dante_ultimo(DanteValore lista) {
     if (!o->v.lista.lunghezza) return dante_forse_assente();
     return dante_como_forse(dante_ritieni(o->v.lista.elementi[o->v.lista.lunghezza - 1]));
 }
+/* --- std/processo.dante: argomenti, ambiente, stderr, uscita, cwd.
+   Byte da argv/ambiente/cwd si decodificano come ai confini di input
+   (C-09): UTF-8 invalido e NUL diventano U+FFFD, mai troncamenti. --- */
+DANTE_RUNTIME DanteValore dante_argomenti(void) {
+    DanteValore lista = dante_lista_vuota();
+#ifdef _WIN32
+    /* argv wide dalla riga di comando vera: gli argv ANSI del main
+       perderebbero i caratteri fuori codepage. Se la conversione
+       fallisce, ripiego sugli argv ANSI sanitizzati come byte. */
+    int quanti = 0;
+    wchar_t** argomenti_w = CommandLineToArgvW(GetCommandLineW(), &quanti);
+    if (argomenti_w) {
+        for (int i = 1; i < quanti; i++) {
+            char* utf8 = dante_win_utf8_da_wide(argomenti_w[i]);
+            /* conversione fallita: U+FFFD come ai confini di input,
+               mai testo vuoto silenzioso */
+            DanteValore testo = dante_testo_prendi(dante_testo_sanitizzato(
+                (const unsigned char*)(utf8 ? utf8 : "\xef\xbf\xbd"),
+                utf8 ? strlen(utf8) : 3));
+            dante_libera(utf8);
+            dante_lista_aggiungi_interno(lista.v.oggetto, testo);
+            dante_rilascia(testo);
+        }
+        LocalFree(argomenti_w);
+        return lista;
+    }
+#endif
+    for (int i = 1; i < dante_argc; i++) {
+        const char* a = dante_argv[i] ? dante_argv[i] : "";
+        DanteValore testo = dante_testo_prendi(dante_testo_sanitizzato(
+            (const unsigned char*)a, strlen(a)));
+        dante_lista_aggiungi_interno(lista.v.oggetto, testo);
+        dante_rilascia(testo);
+    }
+    return lista;
+}
+DANTE_RUNTIME DanteValore dante_variabile_ambiente(DanteValore nome) {
+    const char* n = nome.v.oggetto->v.testo;
+    /* nome vuoto o con "=": niente, senza chiamare getenv (il testo
+       Dante non contiene NUL, quindi il controllo NUL e' implicito) */
+    if (!n[0] || strchr(n, '=')) return dante_forse_assente();
+#ifdef _WIN32
+    wchar_t* nome_w = dante_win_wide_da_utf8(n);
+    if (!nome_w) return dante_forse_assente();
+    DWORD quanti = GetEnvironmentVariableW(nome_w, NULL, 0);
+    if (quanti == 0) { /* assente (ERROR_ENVVAR_NOT_FOUND) */
+        dante_libera(nome_w);
+        return dante_forse_assente();
+    }
+    wchar_t* valore_w = NULL;
+    for (int tentativo = 0; tentativo < 16; tentativo++) {
+        valore_w = (wchar_t*)dante_alloc_array(quanti, sizeof(wchar_t));
+        /* scritti == 0 puo' essere il valore vuoto "" (quanti == 1,
+           solo il NUL) oppure un errore/cancellazione tra le due
+           chiamate: si distingue con GetLastError azzerato prima. */
+        SetLastError(ERROR_SUCCESS);
+        DWORD scritti = GetEnvironmentVariableW(nome_w, valore_w, quanti);
+        if (scritti < quanti &&
+            (scritti > 0 || GetLastError() == ERROR_SUCCESS))
+            break; /* valore letto, vuoto compreso */
+        dante_libera(valore_w);
+        valore_w = NULL;
+        if (scritti == 0) break; /* sparita tra le chiamate: niente */
+        quanti = scritti; /* cresciuta tra le chiamate: riprova */
+    }
+    dante_libera(nome_w);
+    if (!valore_w) return dante_forse_assente();
+    char* utf8 = dante_win_utf8_da_wide(valore_w);
+    dante_libera(valore_w);
+    if (!utf8) return dante_forse_assente();
+    DanteValore r = dante_como_forse(dante_testo_prendi(
+        dante_testo_sanitizzato((const unsigned char*)utf8, strlen(utf8))));
+    dante_libera(utf8);
+    return r;
+#else
+    const char* valore = getenv(n);
+    if (!valore) return dante_forse_assente();
+    return dante_como_forse(dante_testo_prendi(dante_testo_sanitizzato(
+        (const unsigned char*)valore, strlen(valore))));
+#endif
+}
+DANTE_RUNTIME DanteValore dante_scrivi_errore(DanteValore messaggio) {
+    fflush(stdout); /* l'output gia' prodotto precede l'errore anche su pipe */
+    fputs(messaggio.v.oggetto->v.testo, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+    return dante_niente();
+}
+DANTE_RUNTIME DanteValore dante_esci(DanteValore codice, const char* file,
+                                     int riga, int colonna) {
+    double v = codice.v.numero;
+    if (!(v >= 0 && v <= 255 && v == floor(v))) {
+        char* numero = dante_formatta_numero(v);
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr,
+                "esci() vuole un codice intero tra 0 e 255, non %s\n", numero);
+        dante_libera(numero);
+        dante_uscita_errore();
+    }
+    fflush(stdout);
+    fflush(stderr);
+    if (getenv("DANTE_STATISTICHE_MEMORIA"))
+        fprintf(stderr, "allocazioni vive: %ld\n", dante_allocazioni_vive);
+    /* i valori ancora vivi li libera il registro (o il sistema
+       operativo a fine processo): esci non svolge gli scope */
+    dante_pulisci_tutto();
+    exit((int)v);
+    return dante_niente(); /* irraggiungibile */
+}
+DANTE_RUNTIME DanteValore dante_cartella_corrente(const char* file,
+                                                  int riga, int colonna) {
+#ifdef _WIN32
+    DWORD quanti = GetCurrentDirectoryW(0, NULL);
+    for (int tentativo = 0; quanti > 0 && tentativo < 16; tentativo++) {
+        wchar_t* w = (wchar_t*)dante_alloc_array(quanti, sizeof(wchar_t));
+        DWORD scritti = GetCurrentDirectoryW(quanti, w);
+        if (scritti > 0 && scritti < quanti) {
+            char* utf8 = dante_win_utf8_da_wide(w);
+            dante_libera(w);
+            if (utf8) {
+                char* pulito = dante_testo_sanitizzato(
+                    (const unsigned char*)utf8, strlen(utf8));
+                dante_libera(utf8);
+                return dante_testo_prendi(pulito);
+            }
+            break;
+        }
+        dante_libera(w);
+        if (scritti == 0) break;
+        quanti = scritti; /* cresciuta tra le chiamate: riprova */
+    }
+    dante_errore(file, riga, colonna,
+                 "non riesco a leggere la cartella corrente");
+    return dante_niente(); /* irraggiungibile */
+#else
+    size_t capacita = 256;
+    for (;;) {
+        char* buffer = (char*)dante_alloc(capacita);
+        if (getcwd(buffer, capacita)) {
+            char* pulito = dante_testo_sanitizzato(
+                (const unsigned char*)buffer, strlen(buffer));
+            dante_libera(buffer);
+            return dante_testo_prendi(pulito);
+        }
+        int errore = errno;
+        dante_libera(buffer);
+        if (errore != ERANGE) break;
+        capacita *= 2;
+    }
+    dante_errore(file, riga, colonna,
+                 "non riesco a leggere la cartella corrente");
+    return dante_niente(); /* irraggiungibile */
+#endif
+}
+
 DANTE_RUNTIME DanteValore dante_verifica(DanteValore condizione, DanteValore messaggio,
                                          const char* file, int riga, int colonna) {
     if (!condizione.v.booleano) {
@@ -7017,7 +8606,12 @@ const OPS_STD_C = {
   assoluto: 'dante_assoluto', pavimento: 'dante_pavimento',
   soffitto: 'dante_soffitto', seno: 'dante_seno', coseno: 'dante_coseno',
   potenza: 'dante_potenza', minimo: 'dante_minimo', massimo: 'dante_massimo',
-  ora: 'dante_ora', inverti: 'dante_inverti',
+  ora: 'dante_ora', ora_ms: 'dante_ora_ms', logaritmo: 'dante_logaritmo',
+  tangente: 'dante_tangente', carattere_da_codice: 'dante_carattere_da_codice',
+  numero_esito: 'dante_numero_esito', argomenti: 'dante_argomenti',
+  variabile_ambiente: 'dante_variabile_ambiente',
+  scrivi_errore: 'dante_scrivi_errore',
+  inverti: 'dante_inverti',
   ordina: 'dante_ordina', primo: 'dante_primo', ultimo: 'dante_ultimo',
 };
 
@@ -7033,6 +8627,12 @@ function istruzioneC(istr, pad, ctx) {
     return decl(`dante_dividi_testo(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
   if (istr.op === 'aspetta')
     return decl(`dante_aspetta(${ops[0]}, ${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'esci')
+    return decl(`dante_esci(${ops[0]}, ${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'cartella_corrente')
+    return decl(`dante_cartella_corrente(${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'codice_carattere')
+    return decl(`dante_codice_carattere(${ops[0]}, ${file}, ${riga}, ${colonna})`);
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
@@ -7096,6 +8696,7 @@ function istruzioneC(istr, pad, ctx) {
     case 'imposta_chiave':
       return `${pad}dante_imposta_chiave(${ops[0]}, ${ops[1]}, ${ops[2]});`;
     case 'chiavi': return decl(`dante_chiavi(${ops[0]})`);
+    case 'caratteri': return decl(`dante_caratteri(${ops[0]})`);
     case 'contiene': return decl(`dante_contiene(${ops[0]}, ${ops[1]})`);
     case 'rimuovi': return decl(`dante_rimuovi(${ops[0]}, ${ops[1]})`);
     case 'struttura': {
@@ -7253,12 +8854,16 @@ function generaCDaIR(programma, opzioni = {}) {
 ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
 
-int main(void) {
+int main(int argc, char** argv) {
 #ifdef _WIN32
-    /* Output identico su ogni piattaforma: niente traduzione CRLF. */
+    /* Output identico su ogni piattaforma: la modalita' testo CRT
+       tradurrebbe \n in \r\n, rompendo la conformita' con
+       l'interprete. stdout/stderr binari (UTF-8 grezzo). */
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
 #endif
+    dante_argc = argc;
+    dante_argv = argv;
     srand((unsigned)time(NULL));
     dante_principale();
     if (getenv("DANTE_STATISTICHE_MEMORIA"))
@@ -7461,8 +9066,9 @@ class Formattatore {
         const destinazione = istr.destinazione
           ? espressione(istr.destinazione)
           : istr.nome + (istr.tipoDichiarato ? `: ${istr.tipoDichiarato}` : '');
+        const costante = istr.costante ? 'costante ' : '';
         this.emetti(livello,
-          `${pubblica}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
+          `${pubblica}${costante}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
           istr.riga, rigaFine(istr));
         break;
       }
@@ -7478,7 +9084,10 @@ class Formattatore {
         this.emetti(livello, istr.tipo, istr.riga, istr.riga);
         break;
       case 'importa':
-        this.emetti(livello, `importa ${testoCitato(istr.percorso)}`, istr.riga, istr.riga);
+        this.emetti(livello,
+          `${pubblica}importa ${testoCitato(istr.percorso)}` +
+            (istr.alias ? ` come ${istr.alias}` : ''),
+          istr.riga, istr.riga);
         break;
       case 'se': {
         istr.rami.forEach((ramo, i) => {
@@ -7574,19 +9183,27 @@ module.exports = { formattaDante };
 });
 __danteDefinisci("src/analizza.js", function (module, exports, require) {
 'use strict';
-// Linter Dante (0.7): avvisi in italiano su un singolo file (gli import non
-// vengono seguiti: si analizza il file scritto dall'utente, non i moduli).
+// Linter Dante (0.7): avvisi in italiano. Le regole storiche guardano il
+// singolo file; gli avvisi Milestone D (primitive interne _nome, nomi
+// solo transitivi, scope di blocco) usano i metadati del caricamento
+// moduli quando disponibili, così coprono anche i moduli utente
+// importati senza avvisare dentro la libreria standard (origineStd).
 // Regole: variabile-non-usata, funzione-non-usata, codice-irraggiungibile,
 // ombra (parametro/cattura che nasconde un nome esterno), nome-non-conforme
-// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo),
-// import-non-usato (solo std/: i nomi pubblici sono noti, D-24).
+// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo,
+// costanti anche MAIUSCOLE), import-non-usato (std/ e alias),
+// deprecato (primitiva interna _nome o nome solo transitivo),
+// scope-blocco (dichiarata in un blocco / per / cattura usata fuori).
 // I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso"),
 // come la variabile di un `per` e le catture di `scegli` non lette: sono
 // spesso obbligatorie per la forma del costrutto, non dimenticanze.
 const { analizzaSintassi } = require('./parser.js');
 const { creaDiagnostica } = require('./diagnostica.js');
+const { caricaProgramma, radiciLibreria } = require('./moduli.js');
 
 const NOME_MINUSCOLO = /^\p{Ll}[\p{L}\p{M}\p{N}_]*$/u;
+// le costanti possono anche essere MAIUSCOLE_CON_TRATTINI (LIMITE)
+const NOME_COSTANTE = /^\p{Lu}[\p{Lu}\p{M}\p{N}_]*$/u;
 const NOME_TIPO = /^\p{Lu}[\p{L}\p{M}\p{N}]*$/u;
 // nomi pubblici dei moduli std (coerenza con libreria/*.dante verificata
 // dai test in test/strumenti.js: se la stdlib cresce, aggiorna qui e in lsp.js)
@@ -7594,34 +9211,294 @@ const NOMI_STD = {
   'std/file.dante': ['leggi_file', 'scrivi_file', 'aggiungi_a_file', 'esiste',
     'elenca_cartella', 'crea_cartella', 'rimuovi_file'],
   'std/testo.dante': ['maiuscolo', 'minuscolo', 'taglia_spazi', 'dividi',
-    'unisci', 'contiene_testo', 'inizia_con', 'finisce_con', 'sostituisci'],
+    'unisci', 'contiene_testo', 'inizia_con', 'finisce_con', 'sostituisci',
+    'codice_carattere', 'carattere_da_codice', 'numero_da_testo',
+    'sottotesto', 'ripeti_testo', 'riempi_a_sinistra', 'riempi_a_destra'],
   'std/matematica.dante': ['pi_greco', 'radice', 'potenza', 'assoluto',
-    'minimo', 'massimo', 'pavimento', 'soffitto', 'seno', 'coseno'],
+    'minimo', 'massimo', 'pavimento', 'soffitto', 'seno', 'coseno',
+    'logaritmo', 'tangente'],
   'std/collezioni.dante': ['inverti_numeri', 'inverti_testi', 'ordina_numeri',
     'ordina_testi', 'primo_numero', 'primo_testo', 'ultimo_numero',
     'ultimo_testo', 'somma_numeri', 'media_numeri', 'contiene_numero',
     'contiene_elemento'],
-  'std/tempo.dante': ['ora', 'aspetta'],
+  'std/tempo.dante': ['ora', 'aspetta', 'ora_millisecondi', 'formatta_data_utc'],
+  'std/json.dante': ['Json', 'analizza_json', 'serializza_json', 'json_campo',
+    'come_numero', 'come_testo', 'come_booleano', 'come_lista', 'come_oggetto'],
+  'std/csv.dante': ['analizza_csv', 'analizza_csv_con', 'serializza_csv',
+    'csv_con_intestazioni'],
+  'std/processo.dante': ['argomenti', 'variabile_ambiente', 'scrivi_errore',
+    'esci', 'cartella_corrente'],
 };
 
-function analizzaDante(sorgente, nomeFile) {
-  const istruzioni = analizzaSintassi(sorgente, nomeFile);
-  return analizzaAST(istruzioni, nomeFile);
+// Mappa completa primitive interne -> wrapper pubblico std (Milestone D):
+// ogni _nome di INCORPORATE (src/tipi.js) ha una voce qui, verificato dai
+// test. Le collezioni sono tipizzate per elemento finché non ci sono i
+// generics utente: il suggerimento nomina entrambe le varianti.
+const MAPPA_PRIMITIVE = {
+  _leggi_file: ['std/file.dante', 'leggi_file'],
+  _scrivi_file: ['std/file.dante', 'scrivi_file'],
+  _aggiungi_a_file: ['std/file.dante', 'aggiungi_a_file'],
+  _esiste: ['std/file.dante', 'esiste'],
+  _elenca_cartella: ['std/file.dante', 'elenca_cartella'],
+  _crea_cartella: ['std/file.dante', 'crea_cartella'],
+  _rimuovi_file: ['std/file.dante', 'rimuovi_file'],
+  _maiuscolo: ['std/testo.dante', 'maiuscolo'],
+  _minuscolo: ['std/testo.dante', 'minuscolo'],
+  _taglia_spazi: ['std/testo.dante', 'taglia_spazi'],
+  _dividi: ['std/testo.dante', 'dividi'],
+  _unisci: ['std/testo.dante', 'unisci'],
+  _contiene_testo: ['std/testo.dante', 'contiene_testo'],
+  _inizia_con: ['std/testo.dante', 'inizia_con'],
+  _finisce_con: ['std/testo.dante', 'finisce_con'],
+  _sostituisci: ['std/testo.dante', 'sostituisci'],
+  _codice_carattere: ['std/testo.dante', 'codice_carattere'],
+  _carattere_da_codice: ['std/testo.dante', 'carattere_da_codice'],
+  _numero_esito: ['std/testo.dante', 'numero_da_testo'],
+  _radice: ['std/matematica.dante', 'radice'],
+  _assoluto: ['std/matematica.dante', 'assoluto'],
+  _pavimento: ['std/matematica.dante', 'pavimento'],
+  _soffitto: ['std/matematica.dante', 'soffitto'],
+  _seno: ['std/matematica.dante', 'seno'],
+  _coseno: ['std/matematica.dante', 'coseno'],
+  _potenza: ['std/matematica.dante', 'potenza'],
+  _minimo: ['std/matematica.dante', 'minimo'],
+  _massimo: ['std/matematica.dante', 'massimo'],
+  _logaritmo: ['std/matematica.dante', 'logaritmo'],
+  _tangente: ['std/matematica.dante', 'tangente'],
+  _ora: ['std/tempo.dante', 'ora'],
+  _aspetta: ['std/tempo.dante', 'aspetta'],
+  _ora_ms: ['std/tempo.dante', 'ora_millisecondi'],
+  _inverti: ['std/collezioni.dante', 'inverti_numeri/inverti_testi'],
+  _ordina: ['std/collezioni.dante', 'ordina_numeri/ordina_testi'],
+  _primo: ['std/collezioni.dante', 'primo_numero/primo_testo'],
+  _ultimo: ['std/collezioni.dante', 'ultimo_numero/ultimo_testo'],
+  _argomenti: ['std/processo.dante', 'argomenti'],
+  _variabile_ambiente: ['std/processo.dante', 'variabile_ambiente'],
+  _scrivi_errore: ['std/processo.dante', 'scrivi_errore'],
+  _esci: ['std/processo.dante', 'esci'],
+  _cartella_corrente: ['std/processo.dante', 'cartella_corrente'],
+};
+function messaggioPrimitiva(nome) {
+  const [modulo, wrapper] = MAPPA_PRIMITIVE[nome];
+  return `uso della primitiva interna "${nome}": non è API pubblica e potrebbe cambiare (deprecato); importa "${modulo}" e usa ${wrapper}(...)`;
+}
+// il file analizzato direttamente è dentro la libreria standard? Solo
+// per non avvisare sulle primitive quando si analizza libreria/*.dante
+// come file principale: per i moduli caricati vale il flag origineStd
+// del caricamento via std/, non il percorso.
+function percorsoInLibreria(nomeFile, opzioni = {}) {
+  if (!nomeFile) return false;
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const assoluto = path.resolve(nomeFile);
+    let reale = assoluto;
+    try { reale = fs.realpathSync(assoluto); } catch { /* percorso logico */ }
+    for (const radice of radiciLibreria(opzioni, null)) {
+      let radiceReale = path.resolve(radice);
+      try { radiceReale = fs.realpathSync(radiceReale); } catch { continue; }
+      if (reale.startsWith(radiceReale + path.sep)) return true;
+    }
+  } catch { return false; }
+  return false;
 }
 
-function analizzaAST(istruzioni, nomeFile) {
+// Avvisi scope-blocco: variabile dichiarata dentro un blocco (o variabile
+// di per / cattura di scegli) e letta fuori da quel blocco. Oggi è
+// lecito (scope = funzione/programma, fuori vale l'ultimo valore o il
+// predefinito); l'avviso prepara un eventuale scope di blocco futuro.
+// Un avviso per nome per scope, alla prima lettura fuori.
+function avvisiScopeBlocco(istruzioni, nomeFile) {
+  const avvisi = [];
+  let prossimoBlocco = 1;
+  const segnala = (nome, decl, nodo) => {
+    if (decl.segnalato) return;
+    decl.segnalato = true;
+    const cosa = decl.tipo === 'per'
+      ? `"${nome}" è la variabile del ciclo "per" ed è usata dopo il ciclo`
+      : decl.tipo === 'cattura'
+        ? `"${nome}" è catturata in un caso di "scegli" ed è usata fuori dal caso`
+        : `"${nome}" è dichiarata dentro un blocco ed è usata fuori dal blocco`;
+    avvisi.push(creaDiagnostica({
+      file: nomeFile || (nodo && nodo.span && nodo.span.nomeFile) || null,
+      riga: nodo ? nodo.riga : null, colonna: nodo ? nodo.colonna : null,
+      severita: 'avviso', codice: 'scope-blocco',
+      messaggio: `${cosa}: oggi resta visibile perché lo scope è funzione/programma (fuori vale l'ultimo valore o il predefinito), ma con lo scope di blocco non esisterebbe; dichiara "${nome}" prima del blocco se ti serve dopo`,
+    }));
+  };
+  // dichiara/assegna nome nel contesto blocchi (pila di id): se il nome
+  // esisteva in un blocco che non contiene questo punto, l'assegnazione
+  // fuori lo ridichiara in questo contesto
+  const dichiara = (dichiarazioni, nome, blocchi, tipo) => {
+    if (!nome || nome === '_') return;
+    const esistente = dichiarazioni.get(nome);
+    if (!esistente) {
+      dichiarazioni.set(nome, { blocchi: [...blocchi], tipo, segnalato: false });
+      return;
+    }
+    const dentroDichiarazione = esistente.blocchi.every((b) => blocchi.includes(b));
+    if (!dentroDichiarazione) {
+      esistente.blocchi = [...blocchi];
+      esistente.tipo = blocchi.length ? tipo : 'fuori';
+    }
+  };
+  function leggiEspressione(expr, dichiarazioni, blocchi, globali) {
+    if (!expr || typeof expr !== 'object') return;
+    switch (expr.tipo) {
+      case 'nome': {
+        const decl = dichiarazioni.get(expr.nome) ||
+          (globali && globali.get(expr.nome));
+        if (decl && decl.blocchi.length &&
+            !decl.blocchi.every((b) => blocchi.includes(b)))
+          segnala(expr.nome, decl, expr);
+        break;
+      }
+      case 'chiamata':
+        if (expr.oggetto) leggiEspressione(expr.oggetto, dichiarazioni, blocchi, globali);
+        expr.argomenti.forEach((a) => leggiEspressione(a, dichiarazioni, blocchi, globali));
+        (expr.argomentiNominati || []).forEach((a) =>
+          leggiEspressione(a.valore, dichiarazioni, blocchi, globali));
+        break;
+      case 'campo': leggiEspressione(expr.oggetto, dichiarazioni, blocchi, globali); break;
+      case 'indice':
+        leggiEspressione(expr.lista, dichiarazioni, blocchi, globali);
+        leggiEspressione(expr.indice, dichiarazioni, blocchi, globali);
+        break;
+      case 'binaria':
+        leggiEspressione(expr.sx, dichiarazioni, blocchi, globali);
+        leggiEspressione(expr.dx, dichiarazioni, blocchi, globali);
+        break;
+      case 'unaria': case 'prova':
+        leggiEspressione(expr.expr, dichiarazioni, blocchi, globali);
+        break;
+      case 'lista':
+        expr.elementi.forEach((e) => leggiEspressione(e, dichiarazioni, blocchi, globali));
+        break;
+      case 'dizionario':
+        expr.coppie.forEach((c) => {
+          leggiEspressione(c.chiave, dichiarazioni, blocchi, globali);
+          leggiEspressione(c.valore, dichiarazioni, blocchi, globali);
+        });
+        break;
+      default: break;
+    }
+  }
+  function visitaBlocco(corpo, dichiarazioni, blocchi, globali) {
+    for (const istr of corpo) visitaIstruzione(istr, dichiarazioni, blocchi, globali);
+  }
+  function visitaIstruzione(istr, dichiarazioni, blocchi, globali) {
+    switch (istr.tipo) {
+      case 'scrivi':
+        istr.argomenti.forEach((a) => leggiEspressione(a, dichiarazioni, blocchi, globali));
+        break;
+      case 'assegna': {
+        if (istr.destinazione) {
+          leggiEspressione(istr.destinazione, dichiarazioni, blocchi, globali);
+          leggiEspressione(istr.valore, dichiarazioni, blocchi, globali);
+        } else {
+          if (istr.operatore !== '=')
+            leggiEspressione({ tipo: 'nome', nome: istr.nome, riga: istr.riga, colonna: istr.colonna, span: istr.span },
+              dichiarazioni, blocchi, globali);
+          leggiEspressione(istr.valore, dichiarazioni, blocchi, globali);
+          dichiara(dichiarazioni, istr.nome, blocchi, 'blocco');
+        }
+        break;
+      }
+      case 'se':
+        for (const ramo of istr.rami) {
+          leggiEspressione(ramo.condizione, dichiarazioni, blocchi, globali);
+          visitaBlocco(ramo.corpo, dichiarazioni, [...blocchi, prossimoBlocco++], globali);
+        }
+        if (istr.altrimenti)
+          visitaBlocco(istr.altrimenti, dichiarazioni, [...blocchi, prossimoBlocco++], globali);
+        break;
+      case 'mentre':
+        leggiEspressione(istr.condizione, dichiarazioni, blocchi, globali);
+        visitaBlocco(istr.corpo, dichiarazioni, [...blocchi, prossimoBlocco++], globali);
+        break;
+      case 'ripeti':
+        leggiEspressione(istr.volte, dichiarazioni, blocchi, globali);
+        visitaBlocco(istr.corpo, dichiarazioni, [...blocchi, prossimoBlocco++], globali);
+        break;
+      case 'per': {
+        leggiEspressione(istr.lista, dichiarazioni, blocchi, globali);
+        const blocchiCiclo = [...blocchi, prossimoBlocco++];
+        dichiara(dichiarazioni, istr.variabile, blocchiCiclo, 'per');
+        visitaBlocco(istr.corpo, dichiarazioni, blocchiCiclo, globali);
+        break;
+      }
+      case 'scegli': {
+        leggiEspressione(istr.valore, dichiarazioni, blocchi, globali);
+        for (const caso of istr.casi) {
+          const blocchiCaso = [...blocchi, prossimoBlocco++];
+          if (caso.modello.nome) dichiara(dichiarazioni, caso.modello.nome, blocchiCaso, 'cattura');
+          (caso.modello.nomi || []).forEach((n) => dichiara(dichiarazioni, n, blocchiCaso, 'cattura'));
+          visitaBlocco(caso.corpo, dichiarazioni, blocchiCaso, globali);
+        }
+        break;
+      }
+      case 'restituisci':
+        if (istr.valore) leggiEspressione(istr.valore, dichiarazioni, blocchi, globali);
+        break;
+      case 'espressione':
+        leggiEspressione(istr.expr, dichiarazioni, blocchi, globali);
+        break;
+      default: break; // funzione (scope a parte), struttura, importa...
+    }
+  }
+  // scope globale: le funzioni vedono le globali dichiarate prima di loro
+  const dichiarazioniGlobali = new Map();
+  const funzioni = [];
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'funzione') {
+      const istantanea = new Map();
+      for (const [nome, decl] of dichiarazioniGlobali)
+        istantanea.set(nome, { ...decl, blocchi: [...decl.blocchi] });
+      funzioni.push({ fn: istr, globali: istantanea });
+    } else {
+      visitaIstruzione(istr, dichiarazioniGlobali, [], null);
+    }
+  }
+  for (const { fn, globali } of funzioni) {
+    const locali = new Map();
+    fn.parametri.forEach((p) =>
+      locali.set(p.nome, { blocchi: [], tipo: 'fuori', segnalato: false }));
+    visitaBlocco(fn.corpo, locali, [], globali);
+  }
+  return avvisi;
+}
+
+function analizzaDante(sorgente, nomeFile, opzioni = {}) {
+  const istruzioni = analizzaSintassi(sorgente, nomeFile);
+  let metadatiModuli = opzioni.metadatiModuli || null;
+  if (!metadatiModuli && istruzioni.some((i) => i.tipo === 'importa')) {
+    // metadati per avvisi transitivo/primitive nei moduli: se il
+    // caricamento fallisce (import mancante, leak...) l'analizza sul
+    // singolo file resta possibile come prima; la CLI controlla i tipi
+    // prima e riporta l'errore vero
+    try {
+      metadatiModuli = caricaProgramma(sorgente, nomeFile, opzioni).metadatiModuli;
+    } catch { metadatiModuli = null; }
+  }
+  return analizzaAST(istruzioni, nomeFile, { ...opzioni, metadatiModuli });
+}
+
+function analizzaAST(istruzioni, nomeFile, opzioni = {}) {
   const avvisi = [];
   const avviso = (codice, messaggio, nodo) => avvisi.push(creaDiagnostica({
     file: nomeFile || (nodo && nodo.span && nodo.span.nomeFile) || null,
     riga: nodo ? nodo.riga : null, colonna: nodo ? nodo.colonna : null,
     severita: 'avviso', messaggio, codice,
   }));
-  const controllaNome = (nome, nodo, cosa, tipo) => {
+  const controllaNome = (nome, nodo, cosa, tipo, costante = false) => {
     if (nome.startsWith('_') || nome.includes('.')) return;
     if (tipo && !NOME_TIPO.test(nome))
       avviso('nome-non-conforme',
         `${cosa} "${nome}": i nomi dei tipi si scrivono con la maiuscola iniziale, esempio Persona`, nodo);
-    else if (!tipo && !NOME_MINUSCOLO.test(nome))
+    else if (!tipo && costante && !NOME_MINUSCOLO.test(nome) && !NOME_COSTANTE.test(nome))
+      avviso('nome-non-conforme',
+        `${cosa} "${nome}": i nomi delle costanti si scrivono in minuscolo_con_trattini o MAIUSCOLO_CON_TRATTINI, esempio limite_massimo o LIMITE_MASSIMO`, nodo);
+    else if (!tipo && !costante && !NOME_MINUSCOLO.test(nome))
       avviso('nome-non-conforme',
         `${cosa} "${nome}": i nomi si scrivono in minuscolo con trattini bassi, esempio voto_finale`, nodo);
   };
@@ -7647,6 +9524,29 @@ function analizzaAST(istruzioni, nomeFile) {
   // Le letture si risolvono prima nello scope locale, poi nelle globali.
   const scopeGlobale = { dichiarazioni: globali, letture: new Set(), nomiControllati: new Set() };
   const chiamate = new Map(); // nome funzione -> Set di chi chiama ('<principale>' o nome)
+  const aliasModuli = new Set(istruzioni
+    .filter((i) => i.tipo === 'importa' && i.alias).map((i) => i.alias));
+  const usiQualificati = new Set(); // alias usati come alias.nome
+  const nomiTipiUsati = new Set(); // nomi in annotazioni/modelli
+  const segnaTipoUsato = (tipo) => {
+    if (!tipo) return;
+    for (const m of String(tipo).matchAll(/[\p{L}_][\p{L}\p{M}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*/gu)) {
+      const parti = m[0].split('.');
+      if (parti.length > 1 && aliasModuli.has(parti[0])) usiQualificati.add(parti[0]);
+      else nomiTipiUsati.add(parti[0]);
+    }
+  };
+  for (const istr of istruzioni) {
+    if (istr.tipo === 'importa' && istr.alias)
+      controllaNome(istr.alias, istr, "l'alias di modulo", false);
+    if (istr.tipo === 'funzione') {
+      istr.parametri.forEach((p) => segnaTipoUsato(p.tipo));
+      segnaTipoUsato(istr.tipoRestituito);
+    }
+    if (istr.tipo === 'struttura') istr.campi.forEach((c) => segnaTipoUsato(c.tipo));
+    if (istr.tipo === 'enumerazione')
+      istr.varianti.forEach((v) => v.tipi.forEach(segnaTipoUsato));
+  }
   const registraChiamata = (nome, chiamante) => {
     if (!chiamate.has(nome)) chiamate.set(nome, new Set());
     chiamate.get(nome).add(chiamante);
@@ -7658,17 +9558,18 @@ function analizzaAST(istruzioni, nomeFile) {
     else if (opzioni.pubblica)
       scope.dichiarazioni.get(nome).pubblica = true;
   }
-  function controllaNomeScope(scope, nome, nodo, cosa) {
+  function controllaNomeScope(scope, nome, nodo, cosa, costante = false) {
     if (scope.nomiControllati.has(nome)) return;
     scope.nomiControllati.add(nome);
-    controllaNome(nome, nodo, cosa, false);
+    controllaNome(nome, nodo, cosa, false, costante);
   }
   // dichiara in anticipo le locali di un corpo (slot Dante: esistono da
   // inizio funzione/programma), così le letture si risolvono bene
   function raccogliDichiarazioni(corpo, scope) {
     for (const istr of corpo) {
       if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione)
-        dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
+        dichiara(scope, istr.nome, istr,
+          { pubblica: !!istr.pubblica, costante: !!istr.costante });
       if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, { ciclo: true });
       if (istr.tipo === 'scegli')
         for (const caso of istr.casi) {
@@ -7696,14 +9597,19 @@ function analizzaAST(istruzioni, nomeFile) {
       case 'nome': leggi(scope, expr.nome); break;
       case 'chiamata':
         if (expr.nome) registraChiamata(expr.nome, chiamante);
-        if (expr.oggetto) visitaEspressione(expr.oggetto, scope, chiamante);
+        if (expr.oggetto && expr.oggetto.tipo === 'nome' &&
+            aliasModuli.has(expr.oggetto.nome))
+          usiQualificati.add(expr.oggetto.nome);
+        else if (expr.oggetto) visitaEspressione(expr.oggetto, scope, chiamante);
         expr.argomenti.forEach((a) => visitaEspressione(a, scope, chiamante));
         (expr.argomentiNominati || []).forEach((a) =>
           visitaEspressione(a.valore, scope, chiamante));
         break;
       case 'campo':
+        if (expr.oggetto.tipo === 'nome' && aliasModuli.has(expr.oggetto.nome))
+          usiQualificati.add(expr.oggetto.nome);
         // Nome.Variante: Nome è un tipo, non una variabile letta
-        if (!(expr.oggetto.tipo === 'nome' &&
+        else if (!(expr.oggetto.tipo === 'nome' &&
               istruzioni.some((i) => i.tipo === 'enumerazione' && i.nome === expr.oggetto.nome)))
           visitaEspressione(expr.oggetto, scope, chiamante);
         break;
@@ -7780,12 +9686,15 @@ function analizzaAST(istruzioni, nomeFile) {
         istr.argomenti.forEach((a) => visitaEspressione(a, scope, chiamante));
         break;
       case 'assegna': {
+        segnaTipoUsato(istr.tipoDichiarato);
         visitaEspressione(istr.valore, scope, chiamante);
         if (istr.destinazione) visitaEspressione(istr.destinazione, scope, chiamante);
         else {
           if (istr.operatore !== '=') leggi(scope, istr.nome);
-          dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
-          controllaNomeScope(scope, istr.nome, istr, 'la variabile');
+          dichiara(scope, istr.nome, istr,
+            { pubblica: !!istr.pubblica, costante: !!istr.costante });
+          controllaNomeScope(scope, istr.nome, istr,
+            istr.costante ? 'la costante' : 'la variabile', !!istr.costante);
         }
         break;
       }
@@ -7817,6 +9726,8 @@ function analizzaAST(istruzioni, nomeFile) {
       }
       case 'scegli': {
         visitaEspressione(istr.valore, scope, chiamante);
+        for (const caso of istr.casi)
+          if (caso.modello.tipo === 'variante') segnaTipoUsato(caso.modello.nomeTipo);
         for (const caso of istr.casi) {
           const nomi = [];
           if (caso.modello.nome && caso.modello.nome !== '_') nomi.push(caso.modello.nome);
@@ -7873,7 +9784,9 @@ function analizzaAST(istruzioni, nomeFile) {
     if (!decl.pubblica && !decl.ciclo && !decl.cattura &&
         !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
       avviso('variabile-non-usata',
-        `la variabile "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`,
+        decl.costante
+          ? `la costante "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`
+          : `la variabile "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`,
         decl.nodo);
   for (const { nome: nomeFn, scope } of scopeFunzioni)
     for (const [nome, decl] of scope.dichiarazioni)
@@ -7882,7 +9795,9 @@ function analizzaAST(istruzioni, nomeFile) {
         avviso('variabile-non-usata',
           decl.parametro
             ? `il parametro "${nome}" della funzione "${nomeFn}" non viene mai letto`
-            : `la variabile "${nome}" nella funzione "${nomeFn}" è creata ma non viene mai letta`,
+            : decl.costante
+              ? `la costante "${nome}" nella funzione "${nomeFn}" è creata ma non viene mai letta`
+              : `la variabile "${nome}" nella funzione "${nomeFn}" è creata ma non viene mai letta`,
           decl.nodo);
   for (const [nome, nodo] of funzioni) {
     if (nodo.pubblica || nome.startsWith('_')) continue;
@@ -7894,13 +9809,23 @@ function analizzaAST(istruzioni, nomeFile) {
         nodo);
   }
 
-  // D-24: import std di cui nessun nome pubblico viene usato
+  // D-24: import std di cui nessun nome pubblico viene usato; un alias
+  // mai usato qualificato è segnalato per qualunque modulo, una
+  // ri-esportazione (pubblica importa) è un uso per definizione
   for (const istr of istruzioni) {
-    if (istr.tipo !== 'importa') continue;
+    if (istr.tipo !== 'importa' || istr.pubblica) continue;
     const percorso = istr.percorso.replace(/\\/g, '/');
+    if (istr.alias) {
+      if (!usiQualificati.has(istr.alias))
+        avviso('import-non-usato',
+          `importi "${percorso}" come ${istr.alias} ma non usi mai ${istr.alias}.<nome>: rimuovi l'import`,
+          istr);
+      continue;
+    }
     const nomi = NOMI_STD[percorso];
     if (!nomi) continue;
     const usato = nomi.some((n) => chiamate.has(n) ||
+      nomiTipiUsati.has(n) ||
       scopeGlobale.letture.has(n) ||
       scopeFunzioni.some(({ scope }) => scope.letture.has(n)));
     if (!usato)
@@ -7909,14 +9834,85 @@ function analizzaAST(istruzioni, nomeFile) {
         istr);
   }
 
-  avvisi.sort((a, b) => (a.riga - b.riga) || (a.colonna - b.colonna) ||
+  // --- avvisi Milestone D ---
+  const metadati = opzioni.metadatiModuli || null;
+  const origineStd = !!opzioni.origineStd || percorsoInLibreria(nomeFile, opzioni);
+  const stessoFile = (file) => {
+    if (!opzioni.soloFile) return true;
+    if (!file) return false;
+    try {
+      const path = require('path');
+      return path.resolve(file) === path.resolve(opzioni.soloFile);
+    } catch { return file === opzioni.soloFile; }
+  };
+  const baseNome = (percorso) => percorso
+    ? String(percorso).split(/[\\/]/).pop() : 'modulo';
+  if (metadati) {
+    const vistiPrimitive = new Set();
+    for (const uso of metadati.usiPrimitive || []) {
+      if (uso.origineStd || !MAPPA_PRIMITIVE[uso.nome] || !stessoFile(uso.file)) continue;
+      const chiave = `${uso.file}:${uso.riga}:${uso.colonna}:${uso.nome}`;
+      if (vistiPrimitive.has(chiave)) continue;
+      vistiPrimitive.add(chiave);
+      avvisi.push(creaDiagnostica({
+        file: uso.file, riga: uso.riga, colonna: uso.colonna,
+        severita: 'avviso', codice: 'deprecato',
+        messaggio: messaggioPrimitiva(uso.nome),
+      }));
+    }
+    const vistiTransitivi = new Set();
+    for (const uso of metadati.usiTransitivi || []) {
+      if (uso.origineStd || !stessoFile(uso.file)) continue;
+      const chiave = `${uso.file}:${uso.nome}:${uso.alias ? 'alias' : 'piatto'}`;
+      if (vistiTransitivi.has(chiave)) continue;
+      vistiTransitivi.add(chiave);
+      avvisi.push(creaDiagnostica({
+        file: uso.file, riga: uso.riga, colonna: uso.colonna,
+        severita: 'avviso', codice: 'deprecato',
+        messaggio: uso.alias
+          ? `"${uso.nome}" è un namespace ri-esportato solo transitivamente da ${baseNome(uso.via)} (deprecato): importa direttamente "${uso.suggerimento}" come ${uso.nome} oppure chiedi a ${baseNome(uso.via)} di ri-esportarlo con pubblica importa`
+          : `"${uso.nome}" arriva da ${baseNome(uso.origine)} importato da ${baseNome(uso.via)}: è un nome solo transitivo (deprecato); importa direttamente "${uso.suggerimento}" oppure chiedi a ${baseNome(uso.via)} di ri-esportarlo con pubblica importa`,
+      }));
+    }
+  } else if (!origineStd) {
+    // singolo file senza metadati (LSP, playground): primitive nel file
+    const visita = (nodo) => {
+      if (!nodo || typeof nodo !== 'object') return;
+      if (Array.isArray(nodo)) { nodo.forEach(visita); return; }
+      if (nodo.tipo === 'chiamata' && nodo.nome && MAPPA_PRIMITIVE[nodo.nome])
+        avviso('deprecato', messaggioPrimitiva(nodo.nome), nodo);
+      for (const [chiave, valore] of Object.entries(nodo)) {
+        if (chiave === 'span') continue;
+        visita(valore);
+      }
+    };
+    visita(istruzioni);
+  }
+  // scope-blocco: file principale + moduli utente importati (non std)
+  avvisi.push(...avvisiScopeBlocco(istruzioni, nomeFile));
+  if (metadati && !opzioni.soloFile) {
+    for (const modulo of metadati.moduli || []) {
+      if (modulo.origineStd || !modulo.percorso) continue;
+      try {
+        const testo = opzioni.leggiFile
+          ? opzioni.leggiFile(modulo.percorso)
+          : require('fs').readFileSync(modulo.percorso, 'utf8');
+        if (testo === null || testo === undefined) continue;
+        avvisi.push(...avvisiScopeBlocco(
+          analizzaSintassi(testo, modulo.percorso), modulo.percorso));
+      } catch { /* modulo già caricato dal loader: qui è solo linter */ }
+    }
+  }
+
+  avvisi.sort((a, b) => String(a.file || '').localeCompare(String(b.file || '')) ||
+    (a.riga - b.riga) || (a.colonna - b.colonna) ||
     a.codice.localeCompare(b.codice));
   // niente doppioni (stessa regola, stesso posto: es. nome controllato 2 volte)
   return avvisi.filter((a, i) => i === 0 ||
     JSON.stringify(a) !== JSON.stringify(avvisi[i - 1]));
 }
 
-module.exports = { analizzaDante, analizzaAST, NOMI_STD };
+module.exports = { analizzaDante, analizzaAST, NOMI_STD, MAPPA_PRIMITIVE, avvisiScopeBlocco };
 
 });
 __danteDefinisci("src/lsp.js", function (module, exports, require) {
@@ -7947,6 +9943,8 @@ const DESCRIZIONI = {
   scegli: 'scegli valore { caso ... { } altrimenti { } } — pattern matching esaustivo',
   importa: 'importa "modulo.dante" — anche "std/testo.dante" e dipendenze di progetto',
   pubblica: 'pubblica — rende visibile fuori dal modulo',
+  costante: 'costante nome = valore — legame fisso: il nome non si riassegna, il contenuto resta modificabile',
+  come: 'importa "modulo.dante" come nome — i nomi pubblici si usano qualificati: nome.funzione()',
   prova: 'prova esito — propaga l\'errore alla funzione chiamante',
   forse: 'forse T — un valore che può essere niente (niente null in Dante)',
   niente: 'niente — il valore assente di un forse',
@@ -7981,6 +9979,13 @@ const DESCRIZIONI = {
   inizia_con: 'inizia_con(testo, prefisso) -> booleano — da std/testo.dante',
   finisce_con: 'finisce_con(testo, suffisso) -> booleano — da std/testo.dante',
   sostituisci: 'sostituisci(testo, vecchio, nuovo) -> testo — da std/testo.dante',
+  codice_carattere: 'codice_carattere(testo) -> numero — codepoint del primo carattere, da std/testo.dante',
+  carattere_da_codice: 'carattere_da_codice(codice) -> esito[testo] — da std/testo.dante',
+  numero_da_testo: 'numero_da_testo(testo) -> esito[numero] — come numero() ma esito, da std/testo.dante',
+  sottotesto: 'sottotesto(testo, inizio, lunghezza) -> esito[testo] — per codepoint, da std/testo.dante',
+  ripeti_testo: 'ripeti_testo(testo, volte) -> testo — da std/testo.dante',
+  riempi_a_sinistra: 'riempi_a_sinistra(testo, larghezza, riempimento) -> testo — da std/testo.dante',
+  riempi_a_destra: 'riempi_a_destra(testo, larghezza, riempimento) -> testo — da std/testo.dante',
   pi_greco: 'pi_greco -> numero — costante, da std/matematica.dante',
   radice: 'radice(x) -> numero — da std/matematica.dante',
   potenza: 'potenza(base, esponente) -> numero — da std/matematica.dante',
@@ -7991,6 +9996,8 @@ const DESCRIZIONI = {
   soffitto: 'soffitto(x) -> numero — intero sopra, da std/matematica.dante',
   seno: 'seno(angolo) -> numero — radianti, da std/matematica.dante',
   coseno: 'coseno(angolo) -> numero — radianti, da std/matematica.dante',
+  logaritmo: 'logaritmo(x) -> numero — naturale, da std/matematica.dante',
+  tangente: 'tangente(angolo) -> numero — radianti, da std/matematica.dante',
   inverti_numeri: 'inverti_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
   inverti_testi: 'inverti_testi(lista[testo]) -> lista[testo] — da std/collezioni.dante',
   ordina_numeri: 'ordina_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
@@ -8004,13 +10011,33 @@ const DESCRIZIONI = {
   contiene_numero: 'contiene_numero(lista[numero], cercato) -> booleano — da std/collezioni.dante',
   contiene_elemento: 'contiene_elemento(lista[testo], cercato) -> booleano — da std/collezioni.dante',
   ora: 'ora() -> numero — secondi Unix, da std/tempo.dante',
+  ora_millisecondi: 'ora_millisecondi() -> numero — millisecondi Unix, da std/tempo.dante',
+  formatta_data_utc: 'formatta_data_utc(secondi) -> esito[testo] — ISO 8601 UTC 1970..9999, da std/tempo.dante',
   aspetta: 'aspetta(secondi) — pausa, da std/tempo.dante',
+  argomenti: 'argomenti() -> lista[testo] — argomenti del programma, da std/processo.dante',
+  variabile_ambiente: 'variabile_ambiente(nome) -> forse testo — da std/processo.dante',
+  scrivi_errore: 'scrivi_errore(messaggio) — scrive su stderr, da std/processo.dante',
+  esci: 'esci(codice) — termina con codice intero 0..255, da std/processo.dante',
+  cartella_corrente: 'cartella_corrente() -> testo — cartella di lavoro, da std/processo.dante',
+  Json: 'Json — enumerazione dei valori JSON (Nullo, Vero, Falso, Numero, Testo, Lista, Oggetto), da std/json.dante',
+  analizza_json: 'analizza_json(testo) -> esito[Json] — RFC 8259 stretto, da std/json.dante',
+  serializza_json: 'serializza_json(Json) -> esito[testo] — compatto, da std/json.dante',
+  json_campo: 'json_campo(Json, nome) -> forse Json — da std/json.dante',
+  come_numero: 'come_numero(Json) -> forse numero — da std/json.dante',
+  come_testo: 'come_testo(Json) -> forse testo — da std/json.dante',
+  come_booleano: 'come_booleano(Json) -> forse booleano — da std/json.dante',
+  come_lista: 'come_lista(Json) -> forse lista[Json] — da std/json.dante',
+  come_oggetto: 'come_oggetto(Json) -> forse dizionario[testo, Json] — da std/json.dante',
+  analizza_csv: 'analizza_csv(testo) -> esito[lista[lista[testo]]] — RFC 4180, da std/csv.dante',
+  analizza_csv_con: 'analizza_csv_con(testo, separatore) -> esito[lista[lista[testo]]] — da std/csv.dante',
+  serializza_csv: 'serializza_csv(righe) -> testo — quoting minimo, LF, da std/csv.dante',
+  csv_con_intestazioni: 'csv_con_intestazioni(testo) -> esito[lista[dizionario[testo, testo]]] — da std/csv.dante',
 };
 const PAROLE_COMPLETAMENTO = [
   'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in', 'funzione',
   'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
   'e', 'o', 'non', 'salta', 'fermati', 'importa', 'pubblica', 'struttura',
-  'enumerazione', 'scegli', 'caso', 'prova',
+  'enumerazione', 'scegli', 'caso', 'prova', 'costante', 'come',
 ];
 
 function percorsoDaUri(uri) {
@@ -8041,7 +10068,15 @@ function simboliDocumento(istruzioni) {
   const intervalloNome = (istr) =>
     intervallo(istr, istr.nome.length, istr.tipo.length + 1);
   for (const istr of istruzioni) {
-    if (istr.tipo === 'funzione') {
+    if (istr.tipo === 'importa' && istr.alias) {
+      const scarto = 'importa '.length + istr.percorso.length + 2 + ' come '.length;
+      simboli.push({
+        name: istr.alias, kind: 2, // Module
+        detail: `importa "${istr.percorso}" come ${istr.alias}`,
+        range: intervallo(istr, scarto + istr.alias.length),
+        selectionRange: intervallo(istr, istr.alias.length, scarto),
+      });
+    } else if (istr.tipo === 'funzione') {
       const parametri = istr.parametri.map((p) =>
         p.nome + (p.tipo ? `: ${p.tipo}` : '')).join(', ');
       simboli.push({
@@ -8067,11 +10102,14 @@ function simboliDocumento(istruzioni) {
       });
     } else if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione &&
                !simboli.some((s) => s.name === istr.nome)) {
+      // "costante nome": la colonna del nodo punta a "costante"
+      const scarto = istr.costante ? 'costante '.length : 0;
       simboli.push({
-        name: istr.nome, kind: 13, // Variable
-        detail: istr.tipoDichiarato || 'variabile',
-        range: intervallo(istr, istr.nome.length),
-        selectionRange: intervallo(istr, istr.nome.length),
+        name: istr.nome, kind: istr.costante ? 14 : 13, // Constant/Variable
+        detail: (istr.costante ? 'costante ' : '') +
+          (istr.tipoDichiarato || (istr.costante ? '' : 'variabile')).trim(),
+        range: intervallo(istr, scarto + istr.nome.length),
+        selectionRange: intervallo(istr, istr.nome.length, scarto),
       });
     }
   }
@@ -8097,12 +10135,14 @@ function creaServerLSP(opzioni = {}) {
       risultato.push(diagnosticaDaErrore(e, percorso));
     }
     if (istruzioni) {
+      let metadatiModuli = null;
       try {
-        controllaTipi(testo, percorso || undefined);
+        metadatiModuli = controllaTipi(testo, percorso || undefined).metadatiModuli;
       } catch (e) {
         if (e instanceof ErroreDante) risultato.push(diagnosticaDaErrore(e, percorso));
       }
-      for (const avviso of analizzaAST(istruzioni, percorso || undefined))
+      for (const avviso of analizzaAST(istruzioni, percorso || undefined,
+        { metadatiModuli, soloFile: percorso || undefined }))
         risultato.push(avviso);
     }
     return risultato.map((d) => ({
@@ -8190,7 +10230,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.1.1' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.2.0' },
         });
         break;
       case 'initialized': break;
@@ -8322,7 +10362,7 @@ __danteDefinisci("src/cli.js", function (module, exports, require) {
 // 2 uso sbagliato o file sorgente non trovato.
 const { ErroreDante } = require('./errori.js');
 const { controllaTipi } = require('./tipi.js');
-const { eseguiDante, decodificaTestoInput } = require('./interprete.js');
+const { eseguiDante, decodificaTestoInput, UscitaDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 const { formattaDante } = require('./formatta.js');
@@ -8333,16 +10373,19 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.1.1';
-const VERSIONE_NUMERICA = '1.1.1'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.2.0';
+const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  dante esegui [programma.dante] [--traccia] [--json]
-                                               esegui con l'interprete
+  dante esegui [programma.dante] [--traccia] [--json] [-- argomenti...]
+                                               esegui con l'interprete; dopo --
+                                               tutto è del programma (anche le
+                                               flag Dante: argomenti() di
+                                               std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
   dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
-                                               compila in nativo via C (cc);
+                                               compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
                                                o file esistenti (ricostruire lo stesso
@@ -8365,11 +10408,15 @@ Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 Il compilatore C si sceglie con la variabile DANTE_CC (o CC), poi
 provando "cc", "gcc" e "clang": un DANTE_CC non funzionante viene
 segnalato e ignorato se un compilatore vero esiste.
+Gli argomenti del programma si passano solo a "esegui", dopo "--"
+(dante esegui programma.dante -- a b; nel progetto: dante esegui -- a b);
+"testa" non riceve argomenti del programma. Senza "--" argomenti() è [].
 DANTE_LIMITE_PASSI=<n> alza il limite di passi dell'interprete (esegui/testa;
 default 2000000, 0 = nessun limite; spazi ai bordi tollerati, valori
 oltre 2^53 clampati); il nativo non ha limite di passi.
 Codici di uscita: 0 ok, 1 errore del programma/linter/test/compilazione C,
-2 uso sbagliato o file non trovato.`;
+2 uso sbagliato o file non trovato; con esci(codice) di std/processo.dante
+il codice è quello scelto dal programma (intero 0..255).`;
 
 const SOTTOCOMANDI = ['controlla', 'esegui', 'costruisci', 'testa', 'versione',
   'formatta', 'analizza', 'nuovo', 'installa', 'lsp', 'ir', 'aiuto'];
@@ -8420,6 +10467,19 @@ function scriviStdout(fs, testo) {
       if (e.code === 'EPIPE') process.exit(141); // 128 + SIGPIPE
       return;
     }
+  }
+}
+
+// scrivi_errore (std/processo.dante): scrittura sincrona su stderr,
+// come scriviStdout per stdout; gli errori di scrittura si ignorano
+// (se stderr è chiuso non c'è dove dirlo)
+function scriviStderr(fs, testo) {
+  const buffer = Buffer.from(testo, 'utf8');
+  let scritti = 0;
+  while (scritti < buffer.length) {
+    try {
+      scritti += fs.writeSync(2, buffer, scritti, buffer.length - scritti);
+    } catch { return; }
   }
 }
 
@@ -8569,7 +10629,7 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const risultato = spawnSync(compilatore, argomenti, { encoding: 'utf8' });
   if (risultato.error) {
     if (risultato.error.code === 'ENOENT')
-      console.error(`Errore: compilatore C non trovato ("${compilatore}"): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+      console.error(`Errore: compilatore C non trovato ("${compilatore}"; provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
     else
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
@@ -8590,9 +10650,16 @@ function erroreUso(messaggio) {
   process.exit(2);
 }
 
-// D-09: analizza argv in { posizionali, flag, flagPresenti }; opzioni
-// sconosciute sono un errore d'uso, non vengono ingoiate in silenzio
+// D-09: analizza argv in { posizionali, flag, flagPresenti,
+// argomentiProgramma }; opzioni sconosciute sono un errore d'uso, non
+// vengono ingoiate in silenzio. Il primo "--" separa gli argomenti
+// della CLI da quelli del programma (solo "esegui": argomenti() di
+// std/processo.dante); dopo "--" anche le flag Dante sono del programma.
+// argomentiProgramma è null senza separatore, [] con "--" e basta.
 function leggiArgomenti(argv) {
+  const separatore = argv.indexOf('--');
+  const argomentiProgramma = separatore === -1 ? null : argv.slice(separatore + 1);
+  if (separatore !== -1) argv = argv.slice(0, separatore);
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
@@ -8615,7 +10682,7 @@ function leggiArgomenti(argv) {
       erroreUso(`opzione non riconosciuta: ${arg}`);
     } else posizionali.push(arg);
   }
-  return { posizionali, flag, flagPresenti };
+  return { posizionali, flag, flagPresenti, argomentiProgramma };
 }
 
 // D-09: per ogni comando, posizionali in eccesso e flag di altri comandi
@@ -8624,7 +10691,7 @@ function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
   if (extra.length > maxExtra)
     erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
       (etichetta === 'esegui' || /\.dante$/i.test(etichetta)
-        ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
+        ? ' (per passare argomenti al programma usa --: dante esegui programma.dante -- a b)'
         : ''));
   for (const f of flagPresenti)
     if (!flagConsentite.includes(f))
@@ -8638,6 +10705,10 @@ function avviaCLI(argv) {
   try {
     avviaCLIInterna(argv);
   } catch (e) {
+    // esci(codice) di std/processo.dante: codice del programma, niente
+    // messaggio d'errore (il percorso esegui lo gestisce già; questa è
+    // la rete di sicurezza per ogni altro percorso)
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     // D-10: errori Dante (manifesto, dipendenze, blocco) sempre in
     // italiano, mai stack trace grezzi, anche fuori dal percorso file
     if (e instanceof ErroreDante) {
@@ -8651,10 +10722,15 @@ function avviaCLI(argv) {
 function avviaCLIInterna(argv) {
   const fs = require('fs');
   const path = require('path');
-  const { posizionali, flag, flagPresenti } = leggiArgomenti(argv);
+  const { posizionali, flag, flagPresenti, argomentiProgramma } = leggiArgomenti(argv);
   const [primo, secondo, terzo] = posizionali;
   const extra = posizionali.slice(1);
 
+  // "--" e gli argomenti del programma esistono solo per "esegui"
+  // (anche file .dante diretto); "testa" e gli altri comandi no
+  if (argomentiProgramma !== null && primo !== 'esegui' &&
+      !(primo && primo.endsWith('.dante')))
+    erroreUso('"--" è valido solo per "esegui": gli argomenti dopo -- sono del programma (dante esegui programma.dante -- a b)');
   if (!primo) {
     if (flagPresenti.length)
       erroreUso(`opzione ${flagPresenti[0]} senza comando`);
@@ -8749,8 +10825,9 @@ function avviaCLIInterna(argv) {
         console.log(JSON.stringify({ ok: true, diagnostiche: [] }, null, 2));
       else console.log(`OK: ${file} supera sintassi e controllo dei tipi.`);
     } else if (comando === 'analizza') {
-      controllaTipi(sorgente, file); // errori prima degli avvisi
-      const avvisi = analizzaDante(sorgente, file);
+      const controllate = controllaTipi(sorgente, file); // errori prima degli avvisi
+      const avvisi = analizzaDante(sorgente, file,
+        { metadatiModuli: controllate.metadatiModuli });
       if (flag.json) {
         console.log(JSON.stringify(
           { ok: avvisi.length === 0, diagnostiche: avvisi }, null, 2));
@@ -8793,6 +10870,8 @@ function avviaCLIInterna(argv) {
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => scriviStdout(fs, t + '\n'),
+        scriviErrore: (t) => scriviStderr(fs, t + '\n'),
+        argomenti: argomentiProgramma || [],
         chiedi: chiediDaTerminale(fs),
         limitePassi: limitePassiDaAmbiente(),
         traccia: flag.traccia ? (evento) => {
@@ -8804,6 +10883,7 @@ function avviaCLIInterna(argv) {
       });
     }
   } catch (e) {
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     if (e instanceof ErroreDante) {
       if (flag.json) {
         const diagnostiche = [diagnosticaDaErrore(e, file)];
@@ -8899,14 +10979,22 @@ function comandoTesta(fs, path, argomento) {
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => output.push(t),
+        scriviErrore: (t) => output.push(t),
         chiedi: () => '',
         limitePassi: limitePassiDaAmbiente(),
       });
       passati++;
       console.log(`PASS ${path.basename(file)}`);
     } catch (e) {
+      // esci(0) in un test è una fine pulita; esci(n>0) è un fallimento
+      if (e instanceof UscitaDante && e.codiceUscita === 0) {
+        passati++;
+        console.log(`PASS ${path.basename(file)}`);
+        continue;
+      }
       falliti.push(file);
-      console.log(`FAIL ${path.basename(file)}: ${e.message}`);
+      console.log(`FAIL ${path.basename(file)}: ${e instanceof UscitaDante
+        ? `uscita con codice ${e.codiceUscita}` : e.message}`);
       for (const riga of output) console.log(`    ${riga}`);
     }
   }
@@ -8925,11 +11013,11 @@ const { tokenizza } = require('./lexer.js');
 const { Parser, analizzaSintassi } = require('./parser.js');
 const { caricaProgramma } = require('./moduli.js');
 const { ControlloreTipi, controllaTipi } = require('./tipi.js');
-const { Interprete, eseguiDante } = require('./interprete.js');
+const { Interprete, eseguiDante, UscitaDante } = require('./interprete.js');
 const { generaIR, abbassaProgramma, verificaIR, stampaIR } = require('./ir.js');
 const { generaC, generaCDaIR } = require('./backend-c.js');
 const { formattaDante } = require('./formatta.js');
-const { analizzaDante, analizzaAST } = require('./analizza.js');
+const { analizzaDante, analizzaAST, MAPPA_PRIMITIVE } = require('./analizza.js');
 const {
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
 } = require('./diagnostica.js');
@@ -8941,10 +11029,10 @@ const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('.
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
-  ControlloreTipi, controllaTipi, Interprete, eseguiDante,
+  ControlloreTipi, controllaTipi, Interprete, eseguiDante, UscitaDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
   generaC, generaCDaIR, avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC,
-  formattaDante, analizzaDante, analizzaAST,
+  formattaDante, analizzaDante, analizzaAST, MAPPA_PRIMITIVE,
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
   creaServerLSP, avviaLSP, percorsoDaUri,
@@ -9001,13 +11089,18 @@ function esegui() {
   try {
     Dante.eseguiDante(codice.value, {
       scrivi: (t) => stampa(t),
+      scriviErrore: (t) => stampa(t, 'err'),
       chiedi: (domanda) => {
         const risposta = prompt(domanda) ?? '';
         stampa(domanda + ' ' + risposta, 'domanda');
         return risposta;
       },
     });
-  } catch (e) { stampa('Errore: ' + e.message, 'err'); }
+  } catch (e) {
+    if (e instanceof Dante.UscitaDante)
+      stampa('[uscita con codice ' + e.codiceUscita + ']', 'domanda');
+    else stampa('Errore: ' + e.message, 'err');
+  }
 }
 document.getElementById('esegui').onclick = esegui;
 codice.value = ESEMPI['ciao-mondo']; selettore.value = 'ciao-mondo'; aggiorna();
