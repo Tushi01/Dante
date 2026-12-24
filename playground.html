@@ -5517,6 +5517,9 @@ const RUNTIME_C = String.raw`
 #ifndef _WIN32
 #include <dirent.h>
 #include <unistd.h>
+#else
+#include <io.h> /* _setmode: stdout/stderr binari, niente CRLF */
+#include <fcntl.h> /* _O_BINARY */
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -7251,6 +7254,11 @@ ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
 
 int main(void) {
+#ifdef _WIN32
+    /* Output identico su ogni piattaforma: niente traduzione CRLF. */
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     srand((unsigned)time(NULL));
     dante_principale();
     if (getenv("DANTE_STATISTICHE_MEMORIA"))
@@ -8354,7 +8362,9 @@ Senza file, esegui/controlla/costruisci/testa usano il progetto dante.toml
 trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
 Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 --versione funzionano ancora.
-Il compilatore C si sceglie con la variabile DANTE_CC (o CC), default "cc".
+Il compilatore C si sceglie con la variabile DANTE_CC (o CC), poi
+provando "cc", "gcc" e "clang": un DANTE_CC non funzionante viene
+segnalato e ignorato se un compilatore vero esiste.
 DANTE_LIMITE_PASSI=<n> alza il limite di passi dell'interprete (esegui/testa;
 default 2000000, 0 = nessun limite; spazi ai bordi tollerati, valori
 oltre 2^53 clampati); il nativo non ha limite di passi.
@@ -8497,6 +8507,41 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
   }
 }
 
+// Scelta del compilatore C: DANTE_CC, poi CC, poi "cc" -> "gcc" ->
+// "clang". Ogni candidato è sondato con --version (stato 0, timeout):
+// un DANTE_CC/CC che punta a un eseguibile inesistente o non
+// funzionante NON blocca la compilazione se un compilatore vero
+// esiste (avviso in compilaNativo, campo "scartati"): una variabile
+// d'ambiente stantia non deve rendere Dante inutilizzabile.
+// opzioni.prova e opzioni.timeoutSonda sono iniettabili per i test.
+// Restituisce { compilatore, tentati, scartati }: compilatore null
+// se nessun candidato risponde.
+function scegliCompilatoreC(opzioni = {}) {
+  const ambiente = opzioni.ambiente || process.env;
+  const prova = opzioni.prova || ((nome) => {
+    const { spawnSync } = require('child_process');
+    const r = spawnSync(nome, ['--version'], {
+      encoding: 'utf8',
+      timeout: opzioni.timeoutSonda || 10000,
+    });
+    return !r.error && r.status === 0;
+  });
+  const candidati = [];
+  if (ambiente.DANTE_CC) candidati.push(ambiente.DANTE_CC);
+  if (ambiente.CC && ambiente.CC !== ambiente.DANTE_CC)
+    candidati.push(ambiente.CC);
+  for (const nome of ['cc', 'gcc', 'clang'])
+    if (!candidati.includes(nome)) candidati.push(nome);
+  const tentati = [];
+  const scartati = [];
+  for (const nome of candidati) {
+    tentati.push(nome);
+    if (prova(nome)) return { compilatore: nome, tentati, scartati };
+    scartati.push(nome);
+  }
+  return { compilatore: null, tentati, scartati };
+}
+
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
   let eseguibile = eseguibileArg || file.replace(/\.dante$/i, '');
@@ -8510,7 +8555,14 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
     console.error(`Errore: non riesco a scrivere il sorgente C ${fileC} (codice ${e.code || 'sconosciuto'})`);
     process.exit(1);
   }
-  const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
+  const scelta = scegliCompilatoreC();
+  const compilatore = scelta.compilatore;
+  if (compilatore && scelta.scartati.length)
+    console.error(`Avviso: compilatore configurato non utilizzabile (${scelta.scartati.join(', ')}): uso "${compilatore}". Correggi DANTE_CC/CC per togliere questo avviso.`);
+  if (!compilatore) {
+    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+    process.exit(1);
+  }
   const argomenti = opzioni.debug
     ? ['-std=c11', '-g', '-O0', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm']
     : ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm'];
@@ -8862,7 +8914,7 @@ function comandoTesta(fs, path, argomento) {
   if (falliti.length) process.exit(1);
 }
 
-module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO };
+module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO, scegliCompilatoreC };
 
 });
 __danteDefinisci("src/index.js", function (module, exports, require) {
@@ -8885,13 +8937,13 @@ const {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
-const { avviaCLI, VERSIONE, VERSIONE_NUMERICA } = require('./cli.js');
+const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('./cli.js');
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
-  generaC, generaCDaIR, avviaCLI, VERSIONE, VERSIONE_NUMERICA,
+  generaC, generaCDaIR, avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC,
   formattaDante, analizzaDante, analizzaAST,
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
