@@ -7,6 +7,55 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.1.0] - 2026-12-24
+
+Minor con **eccezione di compatibilità dichiarata** (policy in
+`docs/COMPATIBILITA.md`): chiude l'audit **A1**, il buco di soundness
+`sconosciuto` + aliasing lasciato aperto in 1.0.3. Specifica v1.1.
+Windows nativo resta **NOT TESTED** (SKIP dichiarato).
+
+### Corretto
+- A1: ogni contenitore vuoto (`[]`, `{}`, `errore(...)`,
+  `successo(niente)`) nasce con una metavariabile di tipo condivisa da
+  tutti gli alias; annotazioni, inserimenti, assegnazioni, parametri,
+  ritorni, campi, varianti e letture aggiungono vincoli sullo stesso
+  tipo. Usi incompatibili sono errori statici italiani che citano
+  entrambe le posizioni determinanti, mai divergenze silenziose
+  interprete/nativo. Il caso critico dell'audit
+  (`x = []; y = x; aggiungi(x, 1); aggiungi(y, "due")`) è rifiutato.
+- `sconosciuto` sparisce da AST tipizzata e IR; il verificatore IR
+  rifiuta tipi non concreti e richiede uguaglianza di rappresentazione
+  (unica conversione residua: `esito[T]` → `esito[forse T]`).
+- A8 come conseguenza diretta: casi coerenti prima rifiutati ora
+  accettati (annidati annotati `[[]]`, `[successo(niente),
+  successo(1)]`, `dizionario[testo, forse numero] = {"a": niente}`,
+  lettura/iterazione prima del riempimento coerente).
+
+### Incompatibilità dichiarate
+- Programmi che mescolavano tipi incompatibili attraverso alias di
+  contenitori vuoti (prima accettati per errore) ora sono rifiutati:
+  rendere coerenti gli usi o annotare il tipo.
+- Contenitori mutabili invarianti anche per `forse`:
+  `dizionario[K, V]` non è più assegnabile a `dizionario[K, forse V]`.
+- Una `pubblica` il cui tipo non è determinato dentro il modulo
+  richiede annotazione (l'API pubblica non dipende da chi importa).
+- La cattura di un `errore(...)` mai determinato vale `0` dopo
+  `scegli` (default `numero` coerente coi parametri, prima `niente`).
+- Contenere se stesso (`x = []; aggiungi(x, x)`) è rifiutato con
+  suggerimento di struttura ricorsiva.
+
+### Compatibilità misurata
+- Corpus riverificato eseguendo: esempi, libreria standard,
+  conformità interprete ↔ nativo e i sei progetti realistici
+  dell'audit girano identici; **zero rotture** misurate.
+- Tipo mai determinato: default `numero`, come i parametri senza
+  annotazione; l'idioma libero `x = []; aggiungi(x, 1)` è invariato.
+
+### Limiti residui
+- Windows nativo NOT TESTED; cicli di riferimenti non raccolti;
+  dizionari a ricerca lineare; niente argv/stderr/exit code per i
+  programmi Dante; generics definiti dall'utente rimandati.
+
 ## [1.0.3] - 2026-12-24
 
 Patch di correttezza dopo l'audit tecnico completo del 2026-12-24

@@ -167,6 +167,15 @@ prima run rossa il 2026-12-24, fix 1.0.2 e run verde completa
 (6/6 job) lo stesso giorno; macOS nativo testato, Windows nativo
 NOT TESTED dichiarato.
 
+### 1.1 — Soundness dei contenitori vuoti ✅ completata (v1.1.0)
+
+Chiusura audit A1 con metavariabili + vincoli: un solo tipo di
+contenuto per contenitore vuoto, condiviso da tutti gli alias;
+`sconosciuto` eliminato da AST/IR, verificatore IR a uguaglianza di
+rappresentazione. Minor con eccezione di compatibilità dichiarata
+(`docs/COMPATIBILITA.md`), specifica v1.1, corpus riverificato con
+zero rotture misurate. Windows nativo resta NOT TESTED.
+
 ## Regole di progetto
 
 - Non dichiarare una funzionalità supportata finché non esistono implementazione, documentazione e test.

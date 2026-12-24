@@ -8,9 +8,9 @@ policy in questo file nella stessa modifica, o non si fa.
 ## Versioni
 
 - La versione del linguaggio/strumenti è quella di `dante versione`
-  (`Dante 1.0.3`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
+  (`Dante 1.1.0`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
   allineata a `package.json` e alla versione specifica in
-  `SPECIFICA.md` (v1.0); `test/stabilita.js` verifica l'allineamento.
+  `SPECIFICA.md` (v1.1); `test/stabilita.js` verifica l'allineamento.
 - **Pre-1.0 (storia)**: le minori `0.X` potevano contenere cambiamenti
   incompatibili documentati qui sotto. Le patch erano solo correzioni.
 - **Da 1.0 (ora)**: `MAJOR` per cambiamenti incompatibili, `MINOR` per
@@ -25,7 +25,7 @@ policy in questo file nella stessa modifica, o non si fa.
 
 L'elenco congelato e completo è in `docs/API.md`. In sintesi:
 
-- Sintassi e semantica descritte in `SPECIFICA.md` v1.0.
+- Sintassi e semantica descritte in `SPECIFICA.md` v1.1.
 - Sottocomandi e flag della CLI (`controlla|esegui|costruisci|testa|
   versione|formatta|analizza|nuovo|installa|lsp|ir`, `--json`, `--traccia`,
   `--debug`) e i loro codici di uscita (0/1/2).
@@ -54,6 +54,24 @@ L'elenco congelato e completo è in `docs/API.md`. In sintesi:
    vanno dichiarate come tali qui sotto, non fatte in silenzio.
 
 ## Cambiamenti incompatibili già avvenuti
+
+- **1.1.0 (eccezione dichiarata, audit A1)**: un contenitore vuoto
+  (`[]`, `{}`, `errore(...)`, `successo(niente)`) ha ora un solo tipo
+  di contenuto condiviso da tutti gli alias, determinato da tutti gli
+  usi insieme (metavariabili + vincoli). Programmi che mescolavano
+  tipi incompatibili attraverso alias — prima accettati per errore,
+  con divergenza silenziosa interprete/nativo — sono ora rifiutati
+  dal controllo statico con entrambe le posizioni citate; la correzione
+  è rendere coerenti gli usi o annotare il tipo. Conseguenze dichiarate:
+  contenitori mutabili invarianti anche per `forse`
+  (`dizionario[K, V]` non assegnabile a `dizionario[K, forse V]`);
+  una `pubblica` il cui tipo non è determinato dentro il modulo richiede
+  annotazione; la cattura di un `errore(...)` mai determinato vale `0`
+  dopo `scegli` (default `numero`, prima `niente`). In compenso casi
+  coerenti prima rifiutati sono ora accettati (annidati annotati,
+  `[successo(niente), successo(1)]`, dizionario `forse` da letterale).
+  Corpus misurato (esempi, libreria, conformità, sei progetti
+  realistici dell'audit): zero rotture.
 
 - **0.8**: nuovi nomi riservati `verifica` (funzione incorporata per i
   test) e le primitive interne `_...` della libreria standard: un programma

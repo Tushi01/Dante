@@ -231,7 +231,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.3' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.1.0' },
         });
         break;
       case 'initialized': break;

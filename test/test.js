@@ -486,6 +486,124 @@ prova('C-01: _primo/_ultimo su lista di forse', () => {
   assert.ok(generaC(codice).includes('dante_primo'));
 });
 
+// ---------- A1 (1.1.0): metavariabili e vincoli, niente sconosciuto ----------
+// Un contenitore vuoto ha un solo tipo di contenuto, condiviso da tutti
+// gli alias: usi incompatibili sono errori statici con due posizioni,
+// mai divergenze silenziose interprete/nativo (audit A1/A8).
+const a1Rifiutati = [
+  ['critico alias', 'x = []\ny = x\naggiungi(x, 1)\naggiungi(y, "due")\nscrivi x[1] + 1'],
+  ['annidato', 'x = [[]]\naggiungi(x[0], 1)\naggiungi(x[0], "due")'],
+  ['dizionario alias', 'd = {}\naltro = d\nd["a"] = 1\naltro["b"] = "due"'],
+  ['esiti in lista', 'x = [errore("e")]\naggiungi(x, successo(1))\naggiungi(x, successo("due"))'],
+  ['globale in funzione', 'x = []\nfunzione sporca() { aggiungi(x, "due") }\naggiungi(x, 1)\nsporca()'],
+  ['annotazione alias', 'x = []\ny: lista[testo] = x\naggiungi(x, 1)'],
+  ['parametro', 'funzione sporca(p: lista[testo]) { aggiungi(p, "due") }\nx = []\nsporca(x)\naggiungi(x, 1)'],
+  ['ritorno', 'x = []\nfunzione dammi() -> lista[testo] { restituisci x }\naggiungi(x, 1)'],
+  ['campo struttura', 'struttura Scatola { numeri: lista[numero] }\nx = []\ns = Scatola(numeri: x)\naggiungi(x, "due")'],
+  ['variante enum', 'enumerazione C { Numeri(lista[numero]), Vuoto }\nx = []\nc = C.Numeri(x)\naggiungi(x, "due")'],
+  ['valore dizionario', 'x = []\nd: dizionario[testo, lista[numero]] = {"a": x}\naggiungi(x, "due")'],
+  ['annidato oppure', 'd = {"a": []}\naggiungi(oppure(d["a"], []), 1)\naggiungi(oppure(d["a"], []), "due")'],
+  ['oppure dizionario di dizionari come lista', 'd = {"a": {}}\ninterno = oppure(d["a"], {})\naggiungi(interno, 1)\nscrivi d, interno'],
+  ['oppure _primo come lista', 'x = []\nw = oppure(_primo(x), {})\naggiungi(w, 1)\nscrivi w'],
+  ['oppure dizionario di dizionari tipi misti', 'd = {"a": {}}\ninterno = oppure(d["a"], {})\ninterno["x"] = 1\nd["b"] = {"y": "due"}\nscrivi interno'],
+  ['esito di lista vuota', 'x = []\nesito1 = successo(x)\naggiungi(x, "due")\nscegli esito1 { caso successo(v) { aggiungi(v, 1) } caso errore(m) { scrivi m } }'],
+  ['chiavi dizionario', 'd = {}\naltro = d\nd[1] = "uno"\naltro["due"] = 2'],
+  ['alias in ramo', 'se vero { x = []\ny = x }\naggiungi(x, 1)\naggiungi(y, "due")'],
+  ['alias in ciclo', 'x = []\ny = x\nripeti 2 volte { aggiungi(y, "due") }\naggiungi(x, 1)'],
+  ['dizionario di esiti', 'd = {"a": errore("x")}\nd["b"] = successo(1)\nd["c"] = successo("due")'],
+  ['covarianza dizionario forse', 'd: dizionario[testo, numero] = {"a": 1}\ne: dizionario[testo, forse numero] = d'],
+  ['covarianza esito in dizionario', 'd: dizionario[testo, esito[numero]] = {}\ne: dizionario[testo, esito[forse numero]] = d'],
+  ['contiene se stesso', 'x = []\naggiungi(x, x)'],
+  ['pubblica irrisolta', 'pubblica x = []\nscrivi x'],
+  ['uguaglianza vincola', 'x = []\nscrivi x == [1]\naggiungi(x, "due")'],
+  ['contiene vincola chiave', 'd = {}\nscrivi contiene(d, "a")\nd[1] = "uno"'],
+  ['rami tipi diversi', 'se vero { x = []\naggiungi(x, 1) } altrimenti { x = []\naggiungi(x, "due") }'],
+];
+for (const [nome, codice] of a1Rifiutati)
+  prova(`A1 rifiutato: ${nome}`, () => assert.throws(() => esegui(codice),
+    (e) => !/sconosciuto|\?\d+/.test(e.message) && /Riga \d+/.test(e.message)));
+prova('A1: diagnostica con due posizioni', () => assert.throws(
+  () => esegui('x = []\ny = x\naggiungi(x, 1)\naggiungi(y, "due")'),
+  /Riga 4.*già determinato a riga 3.*tutti gli alias/s));
+prova('A1: idioma libero e alias coerente restano validi', () => {
+  assert.deepStrictEqual(esegui('x = []\naggiungi(x, 1)\nscrivi x[0] + 1'), ['2']);
+  assert.deepStrictEqual(esegui('x = []\ny = x\naggiungi(x, 1)\naggiungi(y, 2)\nscrivi x'), ['[1, 2]']);
+  assert.deepStrictEqual(esegui('d = {}\nd["a"] = 1\nscrivi oppure(d["a"], 0) + 1'), ['2']);
+});
+prova('A1/A8: casi coerenti prima rifiutati ora validi', () => {
+  assert.deepStrictEqual(esegui('x: lista[lista[numero]] = [[]]\naggiungi(x[0], 1)\nscrivi x'), ['[[1]]']);
+  assert.deepStrictEqual(esegui('x = [successo(niente), successo(1)]\nscrivi x'), ['[niente, 1]']);
+  assert.deepStrictEqual(
+    esegui('d: dizionario[testo, forse numero] = {"a": niente}\nscrivi oppure(d["a"], 0)'), ['0']);
+  assert.deepStrictEqual(
+    esegui('d = {}\nse vero { d["a"] = 1 }\nd["b"] = 2\nscrivi oppure(d["a"], 0) + oppure(d["b"], 0)'), ['3']);
+  assert.deepStrictEqual(
+    esegui('x = []\nper elemento in x { scrivi elemento + 1 }\naggiungi(x, 1)\nscrivi x[0] + 1'), ['2']);
+  // oppure su dizionario di dizionari vuoti: gli usi vincolano il
+  // contenitore originale, coerente valido e identico in nativo (A1)
+  assert.deepStrictEqual(
+    esegui('d = {"a": {}}\ninterno = oppure(d["a"], {})\ninterno["x"] = 1\nscrivi interno, d'),
+    ['{x: 1} {a: {x: 1}}']);
+  assert.deepStrictEqual(
+    esegui('d = {"a": {}}\ninterno = oppure(d["a"], {})\ninterno[1] = "uno"\nscrivi oppure(interno[1], "") + "!"'),
+    ['uno!']);
+});
+prova('A1: niente e valore coesistono come forse, in ogni ordine', () => {
+  assert.deepStrictEqual(
+    esegui('x = []\naggiungi(x, niente)\naggiungi(x, 1)\nscrivi x, oppure(x[0], 0) + 1'), ['[niente, 1] 1']);
+  assert.deepStrictEqual(
+    esegui('x = []\naggiungi(x, 1)\naggiungi(x, niente)\nscrivi x'), ['[1, niente]']);
+  assert.deepStrictEqual(
+    esegui('d = {}\nd["a"] = 1\nd["b"] = niente\nscrivi oppure(d["a"], 0) + 1, oppure(d["b"], 0)'), ['2 0']);
+});
+prova('A1: vuoto mai determinato usa il default numero, IR concreta', () => {
+  assert.deepStrictEqual(esegui('x = []\nd = {}\nscrivi x, lunghezza(x), d, chiavi(d)'),
+    ['[] 0 {} []']);
+  const ir = stampaIR(generaIR('x = []\nd = {}\nesito1 = errore("e")\nscrivi x, d, esito1'));
+  assert.ok(!/sconosciuto|\?\d+/.test(ir), ir);
+  assert.ok(ir.includes('lista[numero]') && ir.includes('dizionario[numero, numero]'), ir);
+});
+prova('A1: cattura di errore mai determinato vale 0 dopo scegli', () =>
+  assert.deepStrictEqual(
+    esegui('esito1 = errore("x")\nscegli esito1 { caso successo(v) { scrivi v } caso errore(m) { scrivi m } }\nscrivi v'),
+    ['x', '0']));
+prova('A1: verificatore IR rifiuta tipi non concreti e copie incoerenti', () => {
+  const muta = (codice, fn) => { const ir = generaIR(codice); fn(ir); return ir; };
+  assert.throws(() => verificaIR(muta('x = []\nscrivi x', (ir) => {
+    ir.globali[0].tipo = 'lista[sconosciuto]';
+  })), /tipo globale non valido/);
+  assert.throws(() => verificaIR(muta('x = []\nscrivi x', (ir) => {
+    ir.funzioni[0].blocchi[0].istruzioni[0].tipo = 'lista[?1]';
+  })), /tipo risultato non valido/);
+  assert.throws(() => verificaIR(muta('x = 1\nscrivi x', (ir) => {
+    const istr = ir.funzioni[0].blocchi[0].istruzioni;
+    istr.splice(1, 0, { op: 'copia', operandi: [istr[0].risultato],
+      tipiOperandi: ['numero'], tipo: 'forse numero', risultato: '%t99', span: null });
+  })), /copia incoerente/);
+  assert.throws(() => verificaIR(muta('x = [1]\nscrivi x', (ir) => {
+    const istr = ir.funzioni[0].blocchi[0].istruzioni;
+    const lista = istr.find((i) => i.op === 'lista' && i.operandi.length);
+    lista.tipiOperandi = ['testo'];
+    const elemento = istr.find((i) => i.risultato === lista.operandi[0]);
+    elemento.tipo = 'testo'; elemento.valore = 'uno';
+  })), /elemento testo in lista\[numero\]/);
+});
+prova('A1: pubblica determinata nel modulo resta valida', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-a1-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'modulo.dante'),
+      'pubblica x = []\npubblica funzione riempi() { aggiungi(x, 1) }\n');
+    const main = path.join(dir, 'main.dante');
+    fs.writeFileSync(main, 'importa "modulo.dante"\nriempi()\naggiungi(x, 2)\nscrivi x\n');
+    assert.deepStrictEqual(eseguiDante(fs.readFileSync(main, 'utf8'), { nomeFile: main }), ['[1, 2]']);
+    fs.writeFileSync(path.join(dir, 'modulo.dante'), 'pubblica x = []\n');
+    fs.writeFileSync(main, 'importa "modulo.dante"\naggiungi(x, 1)\nscrivi x\n');
+    assert.throws(
+      () => eseguiDante(fs.readFileSync(main, 'utf8'), { nomeFile: main }),
+      /è pubblica ma il suo tipo non è determinato nel modulo/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---------- conformità interprete <-> nativo ----------
 const conformita = require('./conformita.js').eseguiConformita();
 for (const fallito of conformita.falliti) console.error('FAIL conformità', fallito);

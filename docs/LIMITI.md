@@ -7,7 +7,7 @@ supportata senza implementazione, documentazione e test
 
 ## Supportato e testato
 
-- Linguaggio completo di `SPECIFICA.md` v1.0 in interprete e nativo
+- Linguaggio completo di `SPECIFICA.md` v1.1 in interprete e nativo
   (backend C11): tipi statici, `forse` senza null, `esito`/`prova`,
   strutture, enumerazioni, `scegli`/`caso`, dizionari, moduli con
   `pubblica`, libreria standard `std/` (file, testo, matematica,
@@ -26,8 +26,8 @@ supportata senza implementazione, documentazione e test
   tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
   completa verde sulle tre piattaforme, installazione verificata su
   Linux, macOS e Windows, release deterministica verificata in CI.
-  1.0.3 è la versione corrente (patch di correttezza dopo audit
-  tecnico del 2026-12-24, vedi CHANGELOG); resta NOT TESTED solo il
+  1.1.0 è la versione corrente (minor con eccezione dichiarata che
+  chiude l'audit A1, vedi CHANGELOG); resta NOT TESTED solo il
   nativo Windows (sotto).
 
 ## Limiti del linguaggio
@@ -66,12 +66,14 @@ supportata senza implementazione, documentazione e test
   profonde, corretto in 1.0.3); dizionari a ricerca lineare
   (niente hash map). Il frontend rifiuta programmi annidati oltre
   300 livelli con errore italiano (1.0.3).
-- **Soundness di `sconosciuto` (audit A1, aperto)**: un contenitore
-  vuoto raggiunto tramite alias può ricevere valori di tipi misti
-  accettati dal controllo statico, con divergenza interprete/nativo.
-  È il limite di correttezza più importante rimasto: la proposta
-  tecnica (metavariabili + vincoli) attende approvazione e non è
-  inclusa in 1.0.3, che non cambia la semantica del linguaggio.
+- **Soundness dei contenitori vuoti (audit A1, chiuso in 1.1.0)**:
+  metavariabili + vincoli danno a ogni contenitore vuoto un solo tipo
+  di contenuto condiviso da tutti gli alias; `sconosciuto` non esiste
+  più in AST/IR e il verificatore IR rifiuta tipi non concreti.
+  Limiti residui del modello, dichiarati: un contenitore creato in un
+  ciclo e riempito con tipi diversi in giri/rami diversi è rifiutato;
+  una `pubblica` irrisolta nel modulo richiede annotazione; un tipo
+  mai determinato vale `numero` per default.
 - Backend solo C: **niente LLVM** (futuro, non promesso). MSVC non
   supportato: serve un compilatore C11 gcc/clang (MinGW su Windows:
   NOT TESTED, vedi sotto).
