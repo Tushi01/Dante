@@ -132,7 +132,10 @@ function eseguiStrumenti() {
       // simboli di debug nel binario (readelf o nm, se disponibili)
       const readelf = spawnSync('readelf', ['-S', exe], { encoding: 'utf8' });
       if (!readelf.error)
-        assert.ok(readelf.stdout.includes('.debug_info'), 'manca .debug_info');
+        // ELF: .debug_info; PE/COFF (Windows): sezioni .debug$* o
+        // nomi troncati a 8 byte: basta evidenza di debug nel binario
+        assert.ok(/\.debug(_info|\$|_line|_abbrev|_aranges|_ranges)/.test(readelf.stdout),
+          'mancano sezioni di debug: ' + readelf.stdout.slice(0, 400));
       else {
         const nm = spawnSync('nm', [exe], { encoding: 'utf8' });
         if (!nm.error) assert.ok(nm.stdout.includes('dante_principale'));
