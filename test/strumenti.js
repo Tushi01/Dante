@@ -10,11 +10,12 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const {
   eseguiDante, formattaDante, analizzaDante, creaServerLSP, generaC, percorsoDaUri,
+  scegliCompilatoreC,
 } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
 const DANTE = path.join(RADICE, 'dante.js');
-const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']).error;
+const haCC = !!scegliCompilatoreC().compilatore;
 const EST_EXE = process.platform === 'win32' ? '.exe' : '';
 let passati = 0;
 let saltati = 0;
@@ -37,8 +38,8 @@ function eseguiStrumenti() {
 
   // ---------- CLI: sottocomandi e compatibilità 0.6 ----------
   prova('cli: versione e --versione', () => {
-    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.1.0');
-    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.1.0');
+    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.1.1');
+    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.1.1');
     assert.strictEqual(cli(['-v']).status, 0);
   });
   prova('cli: aiuto elenca i sottocomandi', () => {
@@ -130,11 +131,19 @@ function eseguiStrumenti() {
       assert.ok(c.includes('debug.dante'));
       // simboli di debug nel binario (readelf o nm, se disponibili)
       const readelf = spawnSync('readelf', ['-S', exe], { encoding: 'utf8' });
-      if (!readelf.error)
-        assert.ok(readelf.stdout.includes('.debug_info'), 'manca .debug_info');
+      if (!readelf.error && readelf.status === 0 && readelf.stdout)
+        // ELF: .debug_info; PE/COFF (Windows): sezioni .debug$*
+        assert.ok(/\.debug(_info|\$|_line|_abbrev|_aranges|_ranges)/.test(readelf.stdout),
+          'mancano sezioni di debug: ' + readelf.stdout.slice(0, 400));
       else {
+        // readelf assente o incapace sul formato (PE): simboli via nm
         const nm = spawnSync('nm', [exe], { encoding: 'utf8' });
-        if (!nm.error) assert.ok(nm.stdout.includes('dante_principale'));
+        if (!nm.error && nm.status === 0)
+          assert.ok(nm.stdout.includes('dante_principale'),
+            'manca simbolo dante_principale');
+        else
+          assert.ok(fs.readFileSync(exe).includes('dante_principale'),
+            'manca simbolo dante_principale nel binario');
       }
       // senza --debug niente #line (C deterministico come prima)
       assert.ok(!generaC('scrivi 1', 'x.dante').includes('#line'));
@@ -235,6 +244,170 @@ function eseguiStrumenti() {
       assert.strictEqual(nativo.status, 1);
       assert.strictEqual(nativo.stderr.replace(/\r\n/g, '\n'), interprete.stderr);
       assert.ok(nativo.stderr.includes('aspetta() vuole un numero di secondi finito'));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  // C-09: NUL e UTF-8 invalido ai confini di input (leggi_file, chiedi,
+  // nomi di elenca_cartella) diventano U+FFFD in entrambi i motori,
+  // mai troncamenti silenziosi; nel sorgente il NUL è un errore
+  prova('cli C-09: NUL e UTF-8 invalido da file e stdin identici nei due motori', () => {
+    if (!haCC) { console.log('   SKIP nativo: cc non disponibile'); return 'SKIP'; }
+    const dir = dirTemp();
+    try {
+      const FFFD = '\uFFFD';
+      // valido (caffè, emoji), NUL, 0xFF/0xFE, overlong C0 AF e
+      // E0 80 80, surrogato ED A0 80, oltre U+10FFFF F4 90 80 80,
+      // sequenza interrotta F0 9F 92 '(' e troncata a fine file E2 82
+      const dati = Buffer.concat([
+        Buffer.from('caffè😀|a', 'utf8'), Buffer.from([0]),
+        Buffer.from('b', 'utf8'), Buffer.from([0xff, 0xfe]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xc0, 0xaf]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xe0, 0x80, 0x80]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xed, 0xa0, 0x80]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xf4, 0x90, 0x80, 0x80]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xf0, 0x9f, 0x92, 0x28]),
+        Buffer.from('|', 'utf8'), Buffer.from([0xe2, 0x82]),
+      ]);
+      const atteso = 'caffè😀|a' + FFFD + 'b' + FFFD + FFFD + '|' +
+        FFFD + FFFD + '|' + FFFD.repeat(3) + '|' + FFFD.repeat(3) +
+        '|' + FFFD.repeat(4) + '|' + FFFD + '(|' + FFFD;
+      fs.writeFileSync(path.join(dir, 'dati.bin'), dati);
+      fs.mkdirSync(path.join(dir, 'cartella'));
+      fs.writeFileSync(path.join(dir, 'cartella', 'normale.txt'), 'x');
+      if (process.platform === 'linux') {
+        // nome file non UTF-8: a<0xFF>b -> a<U+FFFD>b in entrambi.
+        // Solo Linux: APFS (macOS) rifiuta nomi non UTF-8 con EILSEQ
+        // e Windows li vieta, quindi li' il caso non puo' esistere
+        // (CI macOS run 51623080862); il resto del test gira ovunque
+        const percorso = Buffer.concat([
+          Buffer.from(path.join(dir, 'cartella') + path.sep + 'a'),
+          Buffer.from([0xff]), Buffer.from('b')]);
+        fs.writeFileSync(percorso, 'x');
+      }
+      const file = path.join(dir, 'utf8.dante');
+      fs.writeFileSync(file, [
+        'importa "std/file.dante"',
+        'letto = leggi_file("dati.bin")',
+        'scegli letto {',
+        '    caso successo(t) {',
+        '        scrivi lunghezza(t), t',
+        '        scrivi scrivi_file("uscita.bin", t)',
+        '    }',
+        '    caso errore(m) { scrivi m }',
+        '}',
+        'nome = chiedi',
+        'scrivi lunghezza(nome), nome',
+        'scrivi elenca_cartella("cartella")',
+      ].join('\n') + '\n');
+      const stdin = Buffer.concat([
+        Buffer.from('ab'), Buffer.from([0]), Buffer.from('cd'),
+        Buffer.from([0xff, 0x0a])]);
+      const exe = path.join(dir, 'utf8' + EST_EXE);
+      assert.strictEqual(cli(['costruisci', file, exe]).status, 0);
+      const interprete = cli(['esegui', file], { cwd: dir, input: stdin });
+      const uscitaInterprete = fs.readFileSync(path.join(dir, 'uscita.bin'));
+      const nativo = spawnSync(exe, [],
+        { encoding: 'utf8', cwd: dir, input: stdin });
+      const uscitaNativo = fs.readFileSync(path.join(dir, 'uscita.bin'));
+      assert.strictEqual(interprete.status, 0, interprete.stderr);
+      assert.strictEqual(nativo.status, 0, nativo.stderr);
+      assert.strictEqual(nativo.stdout, interprete.stdout);
+      assert.strictEqual(nativo.stderr, interprete.stderr);
+      assert.ok(interprete.stdout.includes(
+        [...atteso].length + ' ' + atteso + '\n'), interprete.stdout);
+      assert.ok(interprete.stdout.includes('6 ab' + FFFD + 'cd' + FFFD));
+      assert.deepStrictEqual(uscitaInterprete, Buffer.from(atteso, 'utf8'));
+      assert.deepStrictEqual(uscitaNativo, uscitaInterprete);
+      // numero(chiedi) con NUL: errore identico, niente 42 silenzioso
+      fs.writeFileSync(file, 'scrivi numero(chiedi)\n');
+      const exeNumero = path.join(dir, 'utf8-numero' + EST_EXE);
+      assert.strictEqual(cli(['costruisci', file, exeNumero]).status, 0);
+      const stdinNumero = Buffer.concat([
+        Buffer.from('42'), Buffer.from([0]), Buffer.from('junk\n')]);
+      const interpNumero = cli(['esegui', file], { cwd: dir, input: stdinNumero });
+      const nativoNumero = spawnSync(exeNumero, [],
+        { encoding: 'utf8', cwd: dir, input: stdinNumero });
+      assert.strictEqual(interpNumero.status, 1);
+      assert.strictEqual(nativoNumero.status, 1);
+      assert.strictEqual(nativoNumero.stderr.replace(/\r\n/g, '\n'),
+        interpNumero.stderr);
+      assert.ok(interpNumero.stderr.includes('"42' + FFFD + 'junk"'));
+      // NUL nel sorgente (anche in un letterale): errore lessicale
+      fs.writeFileSync(file,
+        Buffer.concat([Buffer.from('scrivi "a'), Buffer.from([0]),
+          Buffer.from('b"\n')]));
+      const sorgenteNul = cli(['controlla', file]);
+      assert.strictEqual(sorgenteNul.status, 1);
+      assert.ok(sorgenteNul.stderr.includes('carattere NUL'),
+        sorgenteNul.stderr);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  // C-14: limite di passi dell'interprete configurabile via
+  // DANTE_LIMITE_PASSI (0 = nessun limite), messaggio onesto
+  prova('cli C-14: DANTE_LIMITE_PASSI alza o toglie il limite di passi', () => {
+    const dir = dirTemp();
+    try {
+      const file = path.join(dir, 'pesante.dante');
+      fs.writeFileSync(file,
+        'i = 0\nmentre i < 2000000 {\n    i += 1\n}\nscrivi i\n');
+      const conEnv = (valore) => cli(['esegui', file], {
+        env: { ...process.env, DANTE_LIMITE_PASSI: valore } });
+      const envSenza = { ...process.env };
+      delete envSenza.DANTE_LIMITE_PASSI;
+      const def = cli(['esegui', file], { env: envSenza });
+      assert.strictEqual(def.status, 1);
+      assert.ok(def.stderr.includes(
+        "limite di passi dell'interprete superato (2000000 passi)"),
+        def.stderr);
+      assert.ok(def.stderr.includes('DANTE_LIMITE_PASSI=<n>'));
+      assert.ok(def.stderr.includes('dante costruisci'));
+      const alzato = conEnv('10000000');
+      assert.strictEqual(alzato.status, 0, alzato.stderr);
+      assert.strictEqual(alzato.stdout, '2000000\n');
+      // spazi ai bordi tollerati (trim documentato) e valori oltre
+      // 2^53 clampati, non errore ne' overflow
+      assert.strictEqual(conEnv(' 10000000 ').status, 0);
+      assert.strictEqual(conEnv('9'.repeat(30)).status, 0);
+      const nessuno = conEnv('0');
+      assert.strictEqual(nessuno.status, 0, nessuno.stderr);
+      assert.strictEqual(nessuno.stdout, '2000000\n');
+      const basso = conEnv('10');
+      assert.strictEqual(basso.status, 1);
+      assert.ok(basso.stderr.includes('superato (10 passi)'), basso.stderr);
+      for (const invalido of ['abc', '-1', '1.5', '']) {
+        const r = conEnv(invalido);
+        assert.strictEqual(r.status, 2, invalido);
+        assert.ok(r.stderr.includes('DANTE_LIMITE_PASSI deve essere'),
+          r.stderr);
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  // B13: pipe chiusa (stdout chiuso da head): interprete e nativo
+  // escono 141 (128+SIGPIPE) con stderr vuoto, nessuno dei due exit 0
+  prova('cli B13: pipe chiusa exit 141 in interprete e nativo', () => {
+    if (!haCC || process.platform === 'win32') {
+      console.log('   SKIP pipe POSIX non verificabile qui');
+      return 'SKIP';
+    }
+    const dir = dirTemp();
+    try {
+      const file = path.join(dir, 'stampa.dante');
+      fs.writeFileSync(file,
+        'i = 0\nmentre i < 100000 {\n    scrivi i\n    i += 1\n}\n');
+      const exe = path.join(dir, 'stampa' + EST_EXE);
+      assert.strictEqual(cli(['costruisci', file, exe]).status, 0);
+      const inPipe = (comando, nomeErr) => {
+        const err = path.join(dir, nomeErr);
+        const r = spawnSync('bash', ['-c',
+          `${comando} 2>"${err}" | head -n 2; echo \${PIPESTATUS[0]}`],
+          { encoding: 'utf8', timeout: 30000 });
+        return { stdout: r.stdout, stderr: fs.readFileSync(err, 'utf8') };
+      };
+      const interprete = inPipe(`node "${DANTE}" esegui "${file}"`, 'err-i.txt');
+      const nativo = inPipe(`"${exe}"`, 'err-n.txt');
+      assert.strictEqual(interprete.stdout, '0\n1\n141\n');
+      assert.strictEqual(nativo.stdout, interprete.stdout);
+      assert.strictEqual(interprete.stderr, '');
+      assert.strictEqual(nativo.stderr, '');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   prova('cli: nuovo crea progetto eseguibile e testabile', () => {
@@ -467,7 +640,7 @@ function eseguiStrumenti() {
     }
   });
   prova('formatta: esempi formattati passano il nativo (conformità)', () => {
-    const cc = spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']);
+    const cc = spawnSync(scegliCompilatoreC().compilatore || 'cc', ['--version']);
     if (cc.error) { console.log('   SKIP nativo: cc non disponibile'); return 'SKIP'; }
     const dir = dirTemp();
     try {
@@ -481,7 +654,7 @@ function eseguiStrumenti() {
           { chiedi: () => (risposte[f] || [])[i++] ?? '' });
         const base = path.join(dir, f.replace('.dante', ''));
         fs.writeFileSync(base + '.c', generaC(formattato, f));
-        const compilazione = spawnSync(process.env.DANTE_CC || process.env.CC || 'cc',
+        const compilazione = spawnSync(scegliCompilatoreC().compilatore || 'cc',
           ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-o', base, base + '.c', '-lm'],
           { encoding: 'utf8' });
         assert.strictEqual(compilazione.status, 0, `${f}: ${compilazione.stderr}`);
@@ -529,6 +702,34 @@ function eseguiStrumenti() {
       assert.strictEqual(cli(['formatta', '--scrivi', file]).status, 0);
       assert.strictEqual(fs.readFileSync(file, 'utf8'), 'x = 1\nscrivi x\n');
       assert.strictEqual(cli(['formatta', '--verifica', file]).status, 0);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('formatta D-23: commento in coda resta sulla stessa riga', () => {
+    const casi = [
+      'x = 1 # commento in coda\nscrivi x\n',
+      'funzione f() -> numero { # testa\n    restituisci 1 # uno\n} # fine\nscrivi f()\n',
+      'se vero {\n    scrivi 1\n} # ramo\nscrivi 2\n',
+      'per i in [1, 2] { # ciclo\n    scrivi i\n}\n',
+    ];
+    for (const codice of casi) {
+      assert.strictEqual(formattaDante(codice), codice, codice);
+      assert.strictEqual(formattaDante(formattaDante(codice)), codice);
+    }
+    // commento proprio resta su riga propria
+    assert.strictEqual(formattaDante('# testa\nx=1\n'), '# testa\nx = 1\n');
+  });
+  prova('cli D-14: formatta --verifica accetta CRLF, --scrivi scrive LF', () => {
+    const dir = dirTemp();
+    try {
+      const file = path.join(dir, 'crlf.dante');
+      fs.writeFileSync(file, 'x = 1\r\nscrivi x\r\n');
+      assert.strictEqual(cli(['formatta', '--verifica', file]).status, 0);
+      fs.writeFileSync(file, 'x=1\r\nscrivi x\r\n');
+      assert.strictEqual(cli(['formatta', '--verifica', file]).status, 1,
+        'CRLF non deve mascherare codice non formattato');
+      assert.strictEqual(cli(['formatta', '--scrivi', file]).status, 0);
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), 'x = 1\nscrivi x\n');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -729,6 +930,152 @@ function eseguiStrumenti() {
     assert.strictEqual(diag.params.diagnostics[0].severity, 1);
     assert.ok(diag.params.diagnostics[0].message.includes('numero'));
     assert.ok(risposte.some((m) => m.id === 3 && m.result === null));
+  });
+
+  prova('analizza D-24: per/catture non lette esenti, mentre vero, import std', () => {
+    const puliti = [
+      'per i in [1, 2] { scrivi 1 }\n',
+      'x: forse numero = 5\nscegli x { caso c { scrivi 1 } caso niente { scrivi 0 } }\n',
+      'funzione f() -> numero { mentre vero { fermati } restituisci 1 }\nscrivi f()\n',
+      'importa "std/testo.dante"\nscrivi maiuscolo("a")\n',
+      'importa "std/matematica.dante"\nscrivi pi_greco\n',
+    ];
+    for (const codice of puliti)
+      assert.deepStrictEqual(analizzaDante(codice), [], codice);
+    const irraggiungibile = analizzaDante(
+      'funzione f() -> numero {\n    mentre vero { restituisci 1 }\n    scrivi 2\n}\nscrivi f()\n');
+    assert.ok(irraggiungibile.some((a) =>
+      a.codice === 'codice-irraggiungibile' && a.riga === 3),
+      JSON.stringify(irraggiungibile));
+    const importInutile = analizzaDante(
+      'importa "std/testo.dante"\nscrivi 1\n');
+    assert.ok(importInutile.some((a) => a.codice === 'import-non-usato'));
+    // una variabile normale non letta resta segnalata
+    assert.ok(analizzaDante('mai_letta = 1\nscrivi 2\n')
+      .some((a) => a.codice === 'variabile-non-usata'));
+  });
+
+  prova('lsp D-25: hover/completion per tutti i nomi std, selectionRange sul nome', () => {
+    const { DESCRIZIONI } = require('../src/lsp.js');
+    const { NOMI_STD } = require('../src/analizza.js');
+    // coerenza: i pubblici reali di libreria/*.dante sono coperti
+    const pubblici = [];
+    for (const file of fs.readdirSync(path.join(RADICE, 'libreria'))) {
+      const testo = fs.readFileSync(path.join(RADICE, 'libreria', file), 'utf8');
+      for (const m of testo.matchAll(/^pubblica (?:funzione )?([a-z_][a-z0-9_]*)/gm))
+        pubblici.push([`std/${file}`, m[1]]);
+    }
+    assert.ok(pubblici.length >= 40, `pubblici std: ${pubblici.length}`);
+    for (const [modulo, nome] of pubblici) {
+      assert.ok(DESCRIZIONI[nome], `hover mancante per ${nome} (${modulo})`);
+      assert.ok((NOMI_STD[modulo] || []).includes(nome),
+        `linter: ${nome} mancante in NOMI_STD[${modulo}]`);
+    }
+    const inviati = [];
+    const server = creaServerLSP({ invia: (m) => inviati.push(m) });
+    const uri = 'file:///tmp/d25.dante';
+    const righe = pubblici.map(([, nome]) => `scrivi ${nome}`);
+    server.ricevi({ jsonrpc: '2.0', method: 'textDocument/didOpen',
+      params: { textDocument: { uri, text: righe.join('\n') + '\n' } } });
+    pubblici.forEach(([, nome], i) => {
+      server.ricevi({ jsonrpc: '2.0', id: 100 + i,
+        method: 'textDocument/hover',
+        params: { textDocument: { uri },
+          position: { line: i, character: 8 } } });
+      const risposta = inviati.find((m) => m.id === 100 + i);
+      assert.ok(risposta.result, `hover nullo per ${nome}`);
+    });
+    server.ricevi({ jsonrpc: '2.0', id: 999,
+      method: 'textDocument/completion',
+      params: { textDocument: { uri } } });
+    const etichette = inviati.find((m) => m.id === 999)
+      .result.map((e) => e.label);
+    for (const [, nome] of pubblici)
+      assert.ok(etichette.includes(nome), `completion mancante: ${nome}`);
+    // selectionRange sul nome dichiarato, non sulla parola chiave
+    const uri2 = 'file:///tmp/d25b.dante';
+    server.ricevi({ jsonrpc: '2.0', method: 'textDocument/didOpen',
+      params: { textDocument: { uri: uri2,
+        text: 'pubblica funzione saluta() {}\nstruttura Persona { nome: testo }\n' } } });
+    server.ricevi({ jsonrpc: '2.0', id: 1000,
+      method: 'textDocument/documentSymbol',
+      params: { textDocument: { uri: uri2 } } });
+    const simboli = inviati.find((m) => m.id === 1000).result;
+    const saluta = simboli.find((x) => x.name === 'saluta');
+    assert.deepStrictEqual(
+      [saluta.selectionRange.start.character, saluta.selectionRange.end.character],
+      [18, 24]);
+    const persona = simboli.find((x) => x.name === 'Persona');
+    assert.deepStrictEqual(
+      [persona.selectionRange.start.character, persona.selectionRange.end.character],
+      [10, 17]);
+  });
+
+  prova('lsp: hover su nome NFD trova il simbolo NFC', () => {
+    const inviati = [];
+    const server = creaServerLSP({ invia: (m) => inviati.push(m) });
+    const uri = 'file:///tmp/nfd.dante';
+    // dichiarazione e uso in forma NFD (citta + accento combinante)
+    const nfd = 'citta\u0300';
+    server.ricevi({
+      jsonrpc: '2.0', method: 'textDocument/didOpen',
+      params: { textDocument: { uri,
+        text: `funzione ${nfd}() -> testo { restituisci "Roma" }\nscrivi ${nfd}()\n` } },
+    });
+    server.ricevi({
+      jsonrpc: '2.0', id: 7, method: 'textDocument/hover',
+      params: { textDocument: { uri }, position: { line: 1, character: 9 } },
+    });
+    const hover = inviati.find((m) => m.id === 7);
+    assert.ok(hover.result, 'hover nullo su nome NFD');
+    assert.ok(hover.result.contents.value.includes('città'),
+      hover.result.contents.value);
+  });
+
+  prova('moduli D-26/D-28: DANTE_LIBRERIA invalida e importa non-.dante', () => {
+    const dir = dirTemp();
+    try {
+      const programma = path.join(dir, 'programma.dante');
+      fs.writeFileSync(programma,
+        'importa "std/testo.dante"\nscrivi maiuscolo("a")\n');
+      let r = cli(['esegui', programma], {
+        env: { ...process.env, DANTE_LIBRERIA: path.join(dir, 'inesistente') } });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('DANTE_LIBRERIA non valida'), r.stderr);
+      assert.ok(!r.stdout.includes('A'), 'niente fallback silenzioso');
+      // cartella valida ma vuota: autorevole, niente fallback al bundle
+      fs.mkdirSync(path.join(dir, 'vuota'));
+      r = cli(['esegui', programma], {
+        env: { ...process.env, DANTE_LIBRERIA: path.join(dir, 'vuota') } });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('non trovato'), r.stderr);
+      // DANTE_LIBRERIA impostata vuota: autorevole, errore italiano
+      fs.writeFileSync(programma,
+        'importa "std/testo.dante"\nscrivi maiuscolo("a")\n');
+      r = cli(['esegui', programma], {
+        env: { ...process.env, DANTE_LIBRERIA: '' } });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('DANTE_LIBRERIA non valida'), r.stderr);
+      assert.ok(!r.stdout.includes('A'), 'niente fallback silenzioso');
+      // D-28: solo .dante, estensione case-insensitive
+      fs.writeFileSync(path.join(dir, 'b.txt'),
+        'pubblica funzione sette() -> numero { restituisci 7 }\n');
+      fs.writeFileSync(programma, 'importa "b.txt"\nscrivi sette()\n');
+      r = cli(['esegui', programma]);
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('solo file .dante'), r.stderr);
+      fs.writeFileSync(programma, 'importa "b"\nscrivi sette()\n');
+      assert.strictEqual(cli(['esegui', programma]).status, 1);
+      fs.writeFileSync(path.join(dir, 'sette.DANTE'),
+        'pubblica funzione sette() -> numero { restituisci 7 }\n');
+      fs.writeFileSync(programma, 'importa "sette.DANTE"\nscrivi sette()\n');
+      r = cli(['esegui', programma]);
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.strictEqual(r.stdout.trim(), '7');
+      // anche il file diretto da riga di comando accetta .DANTE
+      r = cli([path.join(dir, 'sette.DANTE')]);
+      assert.strictEqual(r.status, 0, r.stderr);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   return { passati, saltati };

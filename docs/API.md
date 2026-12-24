@@ -18,7 +18,7 @@ sbagliato o file sorgente non trovato.
 |---|---|
 | `dante esegui [file] [--traccia] [--json]` | Interprete; senza file usa l'ingresso di `dante.toml`. `--traccia` su stderr, `--json` diagnostica JSON su stderr in caso di errore |
 | `dante controlla [file] [--json]` | Sintassi + tipi; `--json` stampa `{"ok": bool, "diagnostiche": [...]}` |
-| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile]` | Nativo via C (`DANTE_CC`, poi `CC`, default `cc`); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante |
+| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante |
 | `dante testa [file\|cartella]` | Esegue `test/*.dante` del progetto (o un file) con `verifica(condizione, messaggio)`; 1 se un test fallisce, 2 se nessun test |
 | `dante formatta [file] [--scrivi\|--verifica]` | Formatter canonico idempotente; `--verifica` esce 1 se il file è da riformattare |
 | `dante analizza [file] [--json]` | Linter italiano; 0 pulito, 1 con avvisi o errori |
@@ -33,7 +33,9 @@ Compatibilità congelata: `dante programma.dante` (esegui) e le flag
 `--compila`, `--ir`, `--controlla`, `--versione`, `-v`, `-h`, `--help`.
 
 Variabili d'ambiente: `DANTE_CC`/`CC` (compilatore C), `DANTE_LIBRERIA`
-(radice alternativa della libreria standard). Le variabili di debug del
+(radice alternativa della libreria standard), `DANTE_LIMITE_PASSI`
+(limite di passi dell'interprete per `esegui`/`testa`: intero `>= 0`,
+`0` = nessun limite, default 2000000; valore invalido = exit 2). Le variabili di debug del
 runtime nativo (`DANTE_STATISTICHE_MEMORIA`, `DANTE_LIMITE_ALLOCAZIONI`,
 `DANTE_VERIFICA_MEMORIA`) sono strumenti di test, **non** API congelate.
 
@@ -90,11 +92,17 @@ Forma congelata di ogni errore/avviso (CLI `--json` e LSP):
 `{file, riga, colonna, severita, messaggio, codice}` con riga/colonna
 1-based (o `null`), `severita` in `errore|avviso`. Codici stabili 1.0:
 
-- Errori: `dante.errore` (generico sintassi/tipi/runtime),
+- Errori: `dante.sintassi` (lexer/parser), `dante.tipo` (controllo
+  dei tipi), `dante.nome-non-definito` (variabile, funzione, tipo,
+  campo o variante che non esiste), `dante.ir-non-valida`
+  (verificatore IR), `dante.errore` (runtime e altri errori generici),
   `dante.manifesto` (errori `dante.toml`), `dante.dipendenze`
   (risoluzione/blocco dipendenze), `dante.verifica` (`verifica` fallita).
+  La diagnostica è singola: il controllo si ferma al primo errore
+  (niente recupero multi-errore, vedi `docs/LIMITI.md`).
 - Avvisi del linter: `variabile-non-usata`, `funzione-non-usata`,
-  `codice-irraggiungibile`, `ombra`, `nome-non-conforme`.
+  `codice-irraggiungibile`, `ombra`, `nome-non-conforme`,
+  `import-non-usato` (solo moduli `std/`).
 - `deprecato` è riservato per future deprecazioni (nessuna in 1.0,
   non viene emesso).
 
@@ -108,7 +116,8 @@ Forma congelata di ogni errore/avviso (CLI `--json` e LSP):
 - **`dante.blocco`** (JSON, `versione: 1`): `{versione, progetto,
   dipendenze: [{nome, tipo: "percorso", percorso, impronta} |
   {nome, tipo: "git", git, revisione}]}` dove `impronta` è lo SHA-256
-  dei sorgenti `.dante` della dipendenza e `revisione` il commit esatto.
+  di tutti i file regolari della dipendenza (ricorsiva, asset
+  non-`.dante` inclusi) e `revisione` il commit esatto.
   Un lettore 1.x deve accettare blocchi `versione: 1`.
 
 ## LSP (sottoinsieme congelato)

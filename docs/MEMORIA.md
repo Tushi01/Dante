@@ -96,7 +96,8 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
 - confronta stdout, stderr e codice di uscita con l'interprete e rifiuta
   qualsiasi report ASan/UBSan/LSan;
 - fa fallire l'allocazione a ogni limite da 0 a 60 su un programma che
-  usa strutture, enumerazioni, dizionari ed esiti: esito atteso è sempre
+  usa strutture, enumerazioni, dizionari ed esiti e su uno che usa la
+  libreria standard con file e `chiedi`: esito atteso è sempre
   successo oppure `Errore: memoria esaurita` con codice 1, mai un crash;
 - verifica `allocazioni vive: 0` a fine programma nella build normale;
 - se compilatore o sanitizer non sono disponibili, salta con un messaggio
@@ -107,14 +108,17 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
 - **Cicli di riferimenti**: il conteggio non li raccoglie. Una struttura
   che contiene se stessa via `lista`/`dizionario` (es.
   `aggiungi(n.figli, n)`) resta allocata fino a fine processo
-  (`allocazioni vive > 0`, verificato da un test dedicato). Stampa e
-  uguaglianza hanno un limite di profondità (100) e non girano per
-  sempre, ma la memoria del ciclo non viene recuperata. Un raccoglitore
+  (`allocazioni vive > 0`, verificato da un test dedicato). La stampa ha
+  un limite di profondità (100) e l'uguaglianza di enumerazioni/esiti è
+  iterativa con coppie visitate (a qualunque profondità, cicli compresi):
+  nessuna delle due gira per sempre, ma la memoria del ciclo non viene
+  recuperata. Un raccoglitore
   di cicli è lavoro futuro, non promesso.
 - **Strutture molto profonde**: il rilascio è iterativo (worklist
   esplicita), quindi catene di centinaia di migliaia di nodi si liberano
-  senza usare lo stack C; stampa e uguaglianza sono ricorsive ma con
-  limite di profondità 100. Le chiamate di funzione sono limitate a 1000.
+  senza usare lo stack C; la stampa è ricorsiva con limite di profondità
+  100, l'uguaglianza di enumerazioni/esiti è iterativa con coppie visitate
+  e senza limite di profondità. Le chiamate di funzione sono limitate a 1000.
   Resta il limite di memoria fisica: costruire la struttura profonda
   richiede comunque la sua memoria, e la worklist di rilascio cresce su
   heap quando molti oggetti sono pendenti insieme (contenitori larghi).

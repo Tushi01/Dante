@@ -18,8 +18,12 @@ function nomeTipo(v) {
   if (v && v.__dante) return v.__dante;
   return { number: 'numero', string: 'testo', boolean: 'booleano' }[typeof v] || typeof v;
 }
-// profondità massima di stampa: i valori ciclici (struttura che contiene
-// se stessa via lista) si stampano con ... invece di girare per sempre
+// profondità massima di stampa (SPECIFICA): lista/dizionario/struttura/
+// enumerazione/esito consumano un livello per i valori contenuti, il
+// forse è trasparente (qui è il valore stesso o niente); oltre 100 il
+// valore composto diventa ..., niente/booleano sempre per intero. Così
+// i valori ciclici si stampano con ... invece di girare per sempre,
+// byte a byte come nel nativo (dante_stampa_prof)
 const PROFONDITA_STAMPA = 100;
 function inTesto(v, profondita = 0) {
   if (v === null) return 'niente';
@@ -49,19 +53,42 @@ function confrontaTesti(a, b) {
   }
   return ca.length - cb.length;
 }
-function uguali(sx, dx, profondita = 0) {
-  // liste, dizionari e strutture: identità (stesso oggetto), come le liste
-  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx;
-  if (sx instanceof Map || dx instanceof Map) return sx === dx;
-  if (sx && sx.__dante === 'struttura' || dx && dx.__dante === 'struttura') return sx === dx;
-  if (profondita > PROFONDITA_STAMPA) return false;
-  if (sx && sx.__dante === 'enumerazione' && dx && dx.__dante === 'enumerazione')
-    return sx.tipo === dx.tipo && sx.variante === dx.variante &&
-      sx.valori.length === dx.valori.length &&
-      sx.valori.every((v, i) => uguali(v, dx.valori[i], profondita + 1));
-  if (sx && sx.__dante === 'esito' && dx && dx.__dante === 'esito')
-    return sx.riuscito === dx.riuscito && uguali(sx.valore, dx.valore, profondita + 1);
-  return sx === dx;
+function uguali(sx, dx) {
+  // liste, dizionari e strutture: identità (stesso oggetto); enumerazioni
+  // ed esiti: contenuto, a qualunque profondità (niente limite 100: B12).
+  // Visita iterativa con coppie già viste (coinduttiva): valori profondi
+  // non usano lo stack JS, sottovalori condivisi non si riesaminano in
+  // modo esponenziale e un ciclo — possibile solo attraverso liste/
+  // dizionari/strutture, confrontati per identità — termina sempre.
+  const contenitore = (v) =>
+    !!v && (v.__dante === 'enumerazione' || v.__dante === 'esito');
+  if (!contenitore(sx) && !contenitore(dx)) return sx === dx;
+  const pila = [[sx, dx]];
+  const visitate = new Map(); // oggetto sx -> Set di oggetti dx
+  while (pila.length) {
+    const [a, b] = pila.pop();
+    if (a === b) continue;
+    const aEnum = !!a && a.__dante === 'enumerazione';
+    const bEnum = !!b && b.__dante === 'enumerazione';
+    const aEsito = !!a && a.__dante === 'esito';
+    const bEsito = !!b && b.__dante === 'esito';
+    if (!aEnum && !aEsito && !bEnum && !bEsito) {
+      if (a !== b) return false;
+      continue;
+    }
+    if (aEnum !== bEnum || aEsito !== bEsito) return false;
+    if (aEnum && (a.tipo !== b.tipo || a.variante !== b.variante ||
+        a.valori.length !== b.valori.length)) return false;
+    if (aEsito && a.riuscito !== b.riuscito) return false;
+    let visti = visitate.get(a);
+    if (!visti) { visti = new Set(); visitate.set(a, visti); }
+    if (visti.has(b)) continue;
+    visti.add(b);
+    if (aEnum)
+      for (let i = 0; i < a.valori.length; i++) pila.push([a.valori[i], b.valori[i]]);
+    else pila.push([a.valore, b.valore]);
+  }
+  return true;
 }
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
@@ -139,6 +166,16 @@ class Ambiente {
 // (src/backend-c.js); gli errori di file sono valori esito, mai eccezioni.
 // Nel browser (playground) il file system non c'è: le funzioni su file
 // restituiscono esito di errore, le altre funzionano.
+// Confine di input (C-09): il testo Dante è UTF-8 valido senza NUL.
+// Byte che arrivano da file/stdin (e, in futuro, argomenti) si decodificano
+// come TextDecoder non fatale: ogni sequenza UTF-8 invalida o troncata
+// diventa U+FFFD secondo le regole WHATWG, e anche il byte NUL diventa
+// U+FFFD invece di troncare. Il runtime C fa lo stesso
+// (dante_testo_sanitizzato). ignoreBOM: un BOM resta U+FEFF, come prima.
+function decodificaTestoInput(byte) {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(byte)
+    .replaceAll('\0', '\uFFFD');
+}
 function fsNode() {
   try { return require('fs'); } catch { return null; }
 }
@@ -165,7 +202,7 @@ function primitiveLibreria() {
   return {
     _leggi_file: (percorso) => {
       if (!fs) return errore(`non riesco a leggere il file "${percorso}"`);
-      try { return successo(fs.readFileSync(percorso, 'utf8')); }
+      try { return successo(decodificaTestoInput(fs.readFileSync(percorso))); }
       catch { return errore(`non riesco a leggere il file "${percorso}"`); }
     },
     _scrivi_file: (percorso, contenuto) => {
@@ -182,7 +219,11 @@ function primitiveLibreria() {
     _elenca_cartella: (percorso) => {
       if (!fs) return errore(`non riesco a elencare la cartella "${percorso}"`);
       try {
-        return successo(fs.readdirSync(percorso).sort(confrontaTesti));
+        // nomi non UTF-8: Node li decodifica già con U+FFFD, come il
+        // sanitizzatore C su d_name; il NUL nei nomi è impossibile
+        return successo(fs.readdirSync(percorso)
+          .map((nome) => nome.replaceAll('\0', '\uFFFD'))
+          .sort(confrontaTesti));
       } catch { return errore(`non riesco a elencare la cartella "${percorso}"`); }
     },
     _crea_cartella: (percorso) => {
@@ -243,6 +284,10 @@ function primitiveLibreria() {
   };
 }
 
+// Limite di passi dell'interprete (C-14): default invariato, configurabile
+// con opzioni.limitePassi (la CLI lo legge da DANTE_LIMITE_PASSI; 0 =
+// nessun limite). Il playground non passa l'opzione: default. Il nativo
+// non ha nessun limite di passi.
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
@@ -251,6 +296,9 @@ class Interprete {
     this.scrivi = opzioni.scrivi || ((testo) => console.log(testo));
     this.chiedi = opzioni.chiedi || (() => '');
     this.passi = 0;
+    this.limitePassi = opzioni.limitePassi === undefined
+      ? LIMITE_PASSI
+      : opzioni.limitePassi === 0 ? Infinity : opzioni.limitePassi;
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
@@ -300,8 +348,13 @@ class Interprete {
     this.incorporate = inc;
   }
   passo(nodo) {
-    if (++this.passi > LIMITE_PASSI)
-      throw new ErroreDante('il programma gira da troppo tempo: forse un ciclo non finisce mai?', nodo && nodo.span);
+    if (++this.passi > this.limitePassi)
+      throw new ErroreDante(
+        `limite di passi dell'interprete superato (${this.limitePassi} passi): ` +
+        'è un limite dell\'interprete, non necessariamente un ciclo infinito; ' +
+        'alzalo con DANTE_LIMITE_PASSI=<n> (0 = nessun limite) oppure ' +
+        'compila in nativo con "dante costruisci"',
+        nodo && nodo.span);
   }
   eseguiIstruzioni(istruzioni) {
     if (istruzioni.definizioni) this.definizioni = istruzioni.definizioni;
@@ -566,6 +619,7 @@ function eseguiDante(sorgente, opzioni = {}) {
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),
     traccia: opzioni.traccia || null,
+    limitePassi: opzioni.limitePassi,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;
@@ -573,5 +627,6 @@ function eseguiDante(sorgente, opzioni = {}) {
 
 module.exports = {
   Interprete, eseguiDante, inTesto, nomeTipo, valorePredefinito, raccogliSlot,
+  decodificaTestoInput,
   LIMITE_PASSI, LIMITE_PROFONDITA,
 };

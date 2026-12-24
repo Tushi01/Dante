@@ -85,6 +85,32 @@ La prima versione (implementata) è piccola e verificabile:
 
 La IR non deve replicare meccanicamente la sintassi Dante. Deve rendere espliciti tipi e flusso di controllo. Ogni funzione di generazione IR deve produrre una IR validabile da un verificatore.
 
+Il verificatore (`verificaIR`, audit A5/A12) rifiuta con `ErroreDante`
+italiano anche IR costruita o mutata a mano: struttura malformata
+(campi mancanti/di tipo sbagliato, mai `TypeError` JS), più di una
+funzione principale o principale con parametri/ritorno non `niente`,
+definizioni di tipo duplicate, campi/varianti duplicati, enumerazione
+senza varianti, tipi ricorsivi diretti, salto dal blocco `ingresso` a
+se stesso, operazione `struttura` con nomi di campo diversi dalla
+definizione o in ordine sbagliato, `variante_valore` senza
+`indiceVariante` coerente, costanti incoerenti col tipo dichiarato e
+conversioni `forse` implicite in scrittura/ritorno/chiamata (serve
+`crea_forse` esplicita). Valida anche la forma di tutto cio' che il
+backend C interpola: temporanei `%tN`, nomi di blocco (formato
+generato o identificatore semplice), span con riga/colonna interi
+>= 0 e `nomeFile` testuale, `domanda` di `chiedi` testuale o assente,
+costanti testo e nomi senza NUL ne' surrogati solitari, indici
+interi >= 0; un getter ostile che lancia un errore generico diventa
+comunque `ErroreDante` italiano.
+
+Limite dichiarato del verificatore: **non** prova che
+`forse_valore`, `esito_valore`/`esito_messaggio` e `variante_valore`
+siano dominati dalla guardia corrispondente (controllo di presenza,
+`esito_riuscito`, `variante_uguale`): la guardia è garantita dal
+frontend (restringimento `forse` e `scegli` esaustivo) e il
+verificatore controlla coerenza di tipi e variante. IR scritta a mano
+senza guardia viola il contratto anche se `verificaIR` la accetta.
+
 ### Backend C
 Il backend C traduce la IR in C, quindi delega compilazione nativa e linking a un compilatore C installato. Il C generato è un dettaglio implementativo, non una specifica del linguaggio.
 

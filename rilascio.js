@@ -15,48 +15,101 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 
 const RADICE = __dirname;
-const FILE = [
-  'README.md', 'SPECIFICA.md', 'CHANGELOG.md', 'LICENSE', 'CONTRIBUTING.md',
-  'package.json', 'dante.js', 'costruisci.js', 'costruisci-playground.py',
-  'rilascio.js', 'installa.sh', 'installa.ps1', 'playground.html',
-  '.gitattributes',
+// F-04: elenco ESPLICITO dei file di release (manifest). Un file
+// estraneo nelle cartelle (anche .txt/.md privati), un file elencato
+// mancante o un symlink fanno fallire la generazione: niente entra
+// nell'artefatto per accidente e niente sparisce in silenzio. Per
+// aggiungere un file alla release, aggiungilo qui di proposito.
+// .github esclusa: la CI non fa parte della release e su GitHub il
+// workflow puo' non esserci (permesso Workflows): includerla rompeva
+// la generazione in clone pulito (ENOENT). Regressione: stabilita.
+const ELENCO_RELEASE = [
+  ".gitattributes", "CHANGELOG.md", "CONTRIBUTING.md",
+  "LICENSE", "README.md", "SPECIFICA.md",
+  "bin/dante.js", "costruisci-playground.py", "costruisci.js",
+  "dante.js", "docs/ABI.md", "docs/API.md",
+  "docs/ARCHITETTURA_COMPILATORE.md", "docs/COMPATIBILITA.md", "docs/LIMITI.md",
+  "docs/MEMORIA.md", "docs/RILASCIO.md", "docs/ROADMAP_TECNICA.md",
+  "docs/TUTORIAL.md", "esempi/ciao-mondo.dante", "esempi/dizionario.dante",
+  "esempi/esito.dante", "esempi/fibonacci.dante", "esempi/forse.dante",
+  "esempi/indovina.dante", "esempi/libreria/principale.dante", "esempi/moduli/matematica.dante",
+  "esempi/moduli/principale.dante", "esempi/persona.dante", "esempi/semaforo.dante",
+  "esempi/spesa.dante", "esempi/tabellina.dante", "esempi/voto.dante",
+  "installa.ps1", "installa.sh", "libreria/collezioni.dante",
+  "libreria/file.dante", "libreria/matematica.dante", "libreria/tempo.dante",
+  "libreria/testo.dante", "package.json", "playground.html",
+  "rilascio.js", "src/analizza.js", "src/backend-c.js",
+  "src/cli.js", "src/diagnostica.js", "src/errori.js",
+  "src/formatta.js", "src/index.js", "src/interprete.js",
+  "src/ir.js", "src/lexer.js", "src/lsp.js",
+  "src/moduli.js", "src/parser.js", "src/progetto.js",
+  "src/tipi.js", "test/conformita.js", "test/conformita/01-aritmetica.atteso.txt",
+  "test/conformita/01-aritmetica.dante", "test/conformita/02-testi-liste-dizionari.atteso.txt", "test/conformita/02-testi-liste-dizionari.dante",
+  "test/conformita/03-strutture-enumerazioni.atteso.txt", "test/conformita/03-strutture-enumerazioni.dante", "test/conformita/04-forse-esito.atteso.txt",
+  "test/conformita/04-forse-esito.dante", "test/conformita/05-funzioni-controllo.atteso.txt", "test/conformita/05-funzioni-controllo.dante",
+  "test/conformita/06-libreria-standard.atteso.txt", "test/conformita/06-libreria-standard.dante", "test/conformita/07-errore-runtime.atteso.txt",
+  "test/conformita/07-errore-runtime.dante", "test/conformita/07-errore-runtime.stderr.txt", "test/conformita/08-conversioni.atteso.txt",
+  "test/conformita/08-conversioni.dante", "test/conformita/09-letterali-grandi-nomi-accentati.atteso.txt", "test/conformita/09-letterali-grandi-nomi-accentati.dante",
+  "test/conformita/10-nan-dizionario-confronti.atteso.txt", "test/conformita/10-nan-dizionario-confronti.dante", "test/conformita/11-numero-grammatica.atteso.txt",
+  "test/conformita/11-numero-grammatica.dante", "test/conformita/12-errore-numero-nan.atteso.txt", "test/conformita/12-errore-numero-nan.dante",
+  "test/conformita/12-errore-numero-nan.stderr.txt", "test/conformita/13-errore-casuale-infinito.atteso.txt", "test/conformita/13-errore-casuale-infinito.dante",
+  "test/conformita/13-errore-casuale-infinito.stderr.txt", "test/conformita/LEGGIMI.md", "test/ecosistema.js",
+  "test/formattazione.js", "test/memoria.js", "test/stabilita.js",
+  "test/strumenti.js", "test/test.js",
 ];
-// .github esclusa di proposito: la CI non fa parte della release e su
-// GitHub il workflow puo' non esserci (permesso Workflows): includerla
-// rompeva la generazione in clone pulito (ENOENT) e rendeva gli
-// artefatti dipendenti dalla sua presenza. Regressione: test/stabilita.js.
 const CARTELLE = ['bin', 'src', 'libreria', 'esempi', 'docs', 'test'];
 const ESEGUIBILI = new Set(['installa.sh', 'bin/dante.js', 'rilascio.js', 'costruisci.js']);
 
-// F-04: nelle cartelle di release entrano solo file attesi; un file
-// estraneo (privato, .DS_Store, backup) o un symlink fa fallire la
-// generazione invece di finire nell'artefatto o sparire in silenzio.
-const ESTENSIONI_RELEASE = new Set([
-  '.js', '.md', '.dante', '.txt', '.json', '.html', '.py', '.sh', '.ps1',
-]);
 function elencoFile() {
-  const trovati = [...FILE];
+  const attesi = new Set(ELENCO_RELEASE);
+  const cartelleAttese = new Set();
+  for (const rel of ELENCO_RELEASE) {
+    const parti = rel.split('/');
+    for (let i = 1; i < parti.length; i++)
+      cartelleAttese.add(parti.slice(0, i).join('/'));
+  }
+  const trovati = new Set();
   const visita = (rel) => {
-    for (const voce of fs.readdirSync(path.join(RADICE, rel), { withFileTypes: true })) {
+    let voci;
+    try {
+      voci = fs.readdirSync(path.join(RADICE, rel), { withFileTypes: true });
+    } catch {
+      throw new Error(`release: cartella elencata mancante: ${rel}`);
+    }
+    for (const voce of voci) {
       const percorso = `${rel}/${voce.name}`;
       if (voce.isSymbolicLink())
         throw new Error(`release: symlink non ammesso in ${percorso} (rimuovilo o sostituiscilo con un file vero)`);
       if (voce.isDirectory()) {
-        if (voce.name.startsWith('.'))
-          throw new Error(`release: cartella nascosta non ammessa: ${percorso}`);
+        if (!cartelleAttese.has(percorso))
+          throw new Error(`release: cartella estranea ${percorso} (se deve stare nella release, elenca i suoi file in ELENCO_RELEASE in rilascio.js)`);
         visita(percorso);
       } else if (voce.isFile()) {
-        if (voce.name.startsWith('.') ||
-            !ESTENSIONI_RELEASE.has(path.extname(voce.name)))
-          throw new Error(`release: file inatteso ${percorso} (se deve stare nella release, aggiungi l'estensione a ESTENSIONI_RELEASE in rilascio.js)`);
-        trovati.push(percorso);
+        if (!attesi.has(percorso))
+          throw new Error(`release: file estraneo ${percorso} (se deve stare nella release, aggiungilo a ELENCO_RELEASE in rilascio.js; altrimenti spostalo fuori)`);
+        trovati.add(percorso);
       } else {
         throw new Error(`release: voce non regolare non ammessa: ${percorso}`);
       }
     }
   };
   for (const cartella of CARTELLE) visita(cartella);
-  return trovati.sort();
+  for (const rel of ELENCO_RELEASE) {
+    if (trovati.has(rel)) continue;
+    // file alla radice (fuori dalle cartelle): esistenza e niente symlink
+    let stato;
+    try { stato = fs.lstatSync(path.join(RADICE, rel)); }
+    catch { throw new Error(`release: file elencato mancante: ${rel} (ripristinalo o toglilo da ELENCO_RELEASE in rilascio.js)`); }
+    if (stato.isSymbolicLink())
+      throw new Error(`release: symlink non ammesso in ${rel} (rimuovilo o sostituiscilo con un file vero)`);
+    if (!stato.isFile())
+      throw new Error(`release: ${rel} non è un file regolare`);
+    trovati.add(rel);
+  }
+  const mancanti = ELENCO_RELEASE.filter((rel) => !trovati.has(rel));
+  if (mancanti.length)
+    throw new Error(`release: file elencati mancanti: ${mancanti.join(', ')} (ripristinali o toglili da ELENCO_RELEASE in rilascio.js)`);
+  return [...ELENCO_RELEASE].sort();
 }
 
 function versione() {
@@ -171,10 +224,48 @@ function creaZip(voci) {
   return Buffer.concat([...locali, ...centrali, fine]);
 }
 
+// F-10: SOURCE_DATE_EPOCH deve essere un intero >= 0 (secondi Unix);
+// altro (testo, negativo, decimale) e' un errore, non un tar corrotto
+function leggiSourceDateEpoch() {
+  const valore = process.env.SOURCE_DATE_EPOCH;
+  if (valore === undefined || valore === '') return 0;
+  if (!/^\d+$/.test(valore) || Number(valore) > 0o77777777777)
+    throw new Error(`SOURCE_DATE_EPOCH non valido: "${valore}" (serve un intero >= 0, secondi Unix)`);
+  return Number(valore);
+}
+
+// --uscita dentro una cartella del manifest (src/, docs/, ...) e'
+// rifiutata: gli artefatti diventerebbero file estranei per la
+// release successiva e sporcherebbero l'albero sorgente
+function verificaUscita(uscita) {
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    const resto = [];
+    for (;;) {
+      try { return path.join(fs.realpathSync(assoluto), ...resto); }
+      catch {
+        const genitore = path.dirname(assoluto);
+        if (genitore === assoluto) return assoluto;
+        resto.unshift(path.basename(assoluto));
+        assoluto = genitore;
+      }
+    }
+  };
+  const destinazione = canonico(uscita);
+  for (const cartella of CARTELLE) {
+    const base = canonico(path.join(RADICE, cartella));
+    if (destinazione === base ||
+        destinazione.startsWith(base + path.sep))
+      throw new Error(
+        `--uscita ${uscita} è dentro ${cartella}/, una cartella del manifest di release: scegli una cartella fuori dall'albero sorgente (es. dist/)`);
+  }
+}
+
 function costruisciRilascio(uscita) {
+  verificaUscita(uscita);
   const ver = versione();
   const prefisso = `dante-${ver}`;
-  const mtime = Number(process.env.SOURCE_DATE_EPOCH || 0);
+  const mtime = leggiSourceDateEpoch();
   const voci = elencoFile().map((rel) => ({
     nome: `${prefisso}/${rel}`,
     contenuto: fs.readFileSync(path.join(RADICE, rel)),
@@ -197,11 +288,24 @@ function costruisciRilascio(uscita) {
   return { versione: ver, artefatti: artefatti.map(([nome]) => nome) };
 }
 
+const USO = 'Uso: node rilascio.js [--uscita CARTELLA]';
 if (require.main === module) {
-  const indice = process.argv.indexOf('--uscita');
-  const uscita = indice >= 0
-    ? path.resolve(process.argv[indice + 1])
-    : path.join(RADICE, 'dist');
+  const argv = process.argv.slice(2);
+  let uscita = path.join(RADICE, 'dist');
+  let erroreUso = null;
+  for (let i = 0; i < argv.length && !erroreUso; i++) {
+    if (argv[i] === '--uscita') {
+      if (!argv[i + 1]) erroreUso = '--uscita vuole una cartella';
+      else uscita = path.resolve(argv[++i]);
+    } else if (argv[i] === '--aiuto' || argv[i] === '-h') {
+      console.log(USO);
+      process.exit(0);
+    } else erroreUso = `argomento non riconosciuto: ${argv[i]}`;
+  }
+  if (erroreUso) {
+    console.error(`Errore: ${erroreUso}\n${USO}`);
+    process.exit(2);
+  }
   try {
     costruisciRilascio(uscita);
   } catch (e) {
@@ -209,4 +313,4 @@ if (require.main === module) {
     process.exit(1);
   }
 }
-module.exports = { costruisciRilascio, elencoFile };
+module.exports = { costruisciRilascio, elencoFile, ELENCO_RELEASE };
