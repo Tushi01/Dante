@@ -13,9 +13,12 @@ Consolidamento Milestone A dopo la matrice di stato dell'audit 1.0.2
 riprodotta su 1.1.0: correttezza, conformità interprete/nativo,
 strumenti e distribuzione. Nessuna nuova funzionalità di linguaggio
 oltre virgola finale e `%=`; incompatibilità dichiarate sotto.
-Windows nativo resta **NOT TESTED**.
+Windows nativo in certificazione CI (supporto dichiarato solo a CI verde con PASS nativi).
 
 ### Corretto
+- Runtime Win32: `elenca_cartella`/`crea_cartella` implementate con
+  API wide UTF-8 (prima stub con errore), stdout/stderr binari
+  (niente CRLF: output identico interprete/nativo).
 - Scelta del compilatore C robusta: candidati `DANTE_CC`, `CC`, `cc`,
   `gcc`, `clang` sondati con `--version`; un `DANTE_CC`/`CC` non
   funzionante viene segnalato (avviso) e ignorato se un compilatore

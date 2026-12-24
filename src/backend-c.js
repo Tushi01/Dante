@@ -16,6 +16,10 @@ const RUNTIME_C = String.raw`
 #include <dirent.h>
 #include <unistd.h>
 #else
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <wchar.h>
 #include <io.h> /* _setmode: stdout/stderr binari, niente CRLF */
 #include <fcntl.h> /* _O_BINARY */
 #endif
@@ -1113,6 +1117,78 @@ DANTE_RUNTIME DanteValore dante_esito_errore_file(const char* prima, const char*
 DANTE_RUNTIME DanteValore dante_esito_vero(void) {
     return dante_esito_successo(dante_booleano(1));
 }
+#ifdef _WIN32
+/* Conversioni UTF-8 <-> wide per le API Win32: buffer da dante_alloc,
+   da liberare con dante_libera; NULL se la conversione fallisce. Il
+   testo Dante e' UTF-8 valido, quindi MB_ERR_INVALID_CHARS non scatta
+   per i nomi scritti nel programma. */
+DANTE_RUNTIME wchar_t* dante_win_wide_da_utf8(const char* testo) {
+    int quanti = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                     testo, -1, NULL, 0);
+    if (quanti <= 0) return NULL;
+    wchar_t* r = (wchar_t*)dante_alloc_array((size_t)quanti, sizeof(wchar_t));
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                             testo, -1, r, quanti)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+DANTE_RUNTIME char* dante_win_utf8_da_wide(const wchar_t* testo) {
+    int quanti = WideCharToMultiByte(CP_UTF8, 0, testo, -1, NULL, 0, NULL, NULL);
+    if (quanti <= 0) return NULL;
+    char* r = (char*)dante_alloc((size_t)quanti);
+    if (!WideCharToMultiByte(CP_UTF8, 0, testo, -1, r, quanti, NULL, NULL)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+/* Percorso wide per le API file: oltre ~240 caratteri un percorso
+   assoluto (disco X:\... o UNC \\server\...) riceve il prefisso
+   \\?\ (\\?\UNC\ per UNC), cosi' il limite MAX_PATH (260) non
+   blocca percorsi lunghi validi. Solo sopra soglia e solo senza
+   componenti "."/"..": con \\?\ Win32 non normalizza (niente
+   risoluzione di ./.., barre "/" non convertite), quindi sotto
+   soglia e con ./.. resta il percorso normale di sempre; le barre
+   "/" diventano "\" nel percorso prefissato. Percorsi relativi e
+   "X:" (cartella corrente del disco) restano normali: \\?\ vuole
+   un percorso assoluto. Limite residuo dichiarato in docs/LIMITI.md:
+   relativo lungo o assoluto lungo con ./.. puo' ancora fallire. */
+DANTE_RUNTIME wchar_t* dante_win_percorso_wide(const char* percorso) {
+    wchar_t* w = dante_win_wide_da_utf8(percorso);
+    if (!w) return NULL;
+    size_t lunghezza = wcslen(w);
+    if (lunghezza < 240) return w;
+    int disco = lunghezza >= 3 &&
+        ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) &&
+        w[1] == L':' && (w[2] == L'\\' || w[2] == L'/');
+    int unc = lunghezza >= 3 &&
+        (w[0] == L'\\' || w[0] == L'/') &&
+        (w[1] == L'\\' || w[1] == L'/') && w[2] != L'?' && w[2] != L'.';
+    if (!disco && !unc) return w;
+    size_t inizio_segmento = 0;
+    for (size_t i = 0; i <= lunghezza; i++) {
+        if (i == lunghezza || w[i] == L'\\' || w[i] == L'/') {
+            size_t n = i - inizio_segmento;
+            if ((n == 1 && w[inizio_segmento] == L'.') ||
+                (n == 2 && w[inizio_segmento] == L'.' &&
+                 w[inizio_segmento + 1] == L'.'))
+                return w;
+            inizio_segmento = i + 1;
+        }
+    }
+    const wchar_t* prefisso = disco ? L"\\\\?\\" : L"\\\\?\\UNC\\";
+    size_t inizio = unc ? 2 : 0;
+    wchar_t* r = (wchar_t*)dante_alloc_array(
+        wcslen(prefisso) + lunghezza - inizio + 1, sizeof(wchar_t));
+    wcscpy(r, prefisso);
+    wcscat(r, w + inizio);
+    for (wchar_t* q = r; *q; q++) if (*q == L'/') *q = L'\\';
+    dante_libera(w);
+    return r;
+}
+#endif
 DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
     FILE* f = fopen(p, "rb");
@@ -1172,12 +1248,76 @@ DANTE_RUNTIME int dante_confronta_nomi(const void* a, const void* b) {
 }
 DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
+    char** nomi = NULL; size_t quanti = 0, capacita = 0;
 #ifdef _WIN32
-    return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    if (!p[0])
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    wchar_t* cartella = dante_win_percorso_wide(p);
+    if (!cartella)
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    size_t lunghezza = wcslen(cartella);
+    int con_barra = lunghezza &&
+        (cartella[lunghezza - 1] == L'\\' || cartella[lunghezza - 1] == L'/');
+    /* "C:" e' la cartella corrente del disco C, non la radice:
+       il modello e' "C:*" (con la barra diventerebbe "C:\*"). */
+    int solo_disco = lunghezza == 2 && cartella[1] == L':';
+    wchar_t* modello = (wchar_t*)dante_alloc_array(lunghezza + 3, sizeof(wchar_t));
+    wcscpy(modello, cartella);
+    wcscat(modello, con_barra || solo_disco ? L"*" : L"\\*");
+    WIN32_FIND_DATAW voce;
+    HANDLE ricerca = FindFirstFileW(modello, &voce);
+    dante_libera(modello);
+    if (ricerca == INVALID_HANDLE_VALUE) {
+        DWORD errore = GetLastError();
+        /* cartella esistente ma vuota (tipico: radice "C:\"):
+           FindFirstFileW fallisce con ERROR_FILE_NOT_FOUND invece
+           di restituire "."/"..": e' successo con lista vuota,
+           come readdir su POSIX. Se la cartella non esiste (o e'
+           un file) resta l'esito di errore. */
+        DWORD attributi = GetFileAttributesW(cartella);
+        int cartella_esiste = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+        dante_libera(cartella);
+        if (errore == ERROR_FILE_NOT_FOUND && cartella_esiste) {
+            DanteValore lista = dante_lista_vuota();
+            DanteValore r = dante_esito_successo(lista);
+            dante_rilascia(lista);
+            return r;
+        }
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
+    dante_libera(cartella);
+    for (;;) {
+        if (wcscmp(voce.cFileName, L".") != 0 &&
+            wcscmp(voce.cFileName, L"..") != 0) {
+            char* utf8 = dante_win_utf8_da_wide(voce.cFileName);
+            if (quanti == capacita) {
+                capacita = capacita ? capacita * 2 : 16;
+                nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
+            }
+            /* nome non convertibile: U+FFFD, mai saltato in silenzio
+               (stessa regola dei confini di input) */
+            nomi[quanti] = utf8
+                ? dante_testo_sanitizzato(
+                      (const unsigned char*)utf8, strlen(utf8))
+                : dante_testo_sanitizzato(
+                      (const unsigned char*)"\xef\xbf\xbd", 3);
+            dante_libera(utf8);
+            quanti++;
+        }
+        if (!FindNextFileW(ricerca, &voce)) break;
+    }
+    DWORD errore_fine = GetLastError();
+    FindClose(ricerca);
+    if (errore_fine != ERROR_NO_MORE_FILES) {
+        /* errore a meta' elenco: esito di errore, non lista parziale */
+        for (size_t i = 0; i < quanti; i++) dante_libera(nomi[i]);
+        dante_libera(nomi);
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
 #else
     DIR* d = opendir(p);
     if (!d) return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
-    char** nomi = NULL; size_t quanti = 0, capacita = 0;
     struct dirent* voce;
     while ((voce = readdir(d)) != NULL) {
         if (strcmp(voce->d_name, ".") == 0 || strcmp(voce->d_name, "..") == 0) continue;
@@ -1190,6 +1330,7 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
         quanti++;
     }
     closedir(d);
+#endif
     if (quanti > 1) qsort(nomi, quanti, sizeof(char*), dante_confronta_nomi);
     DanteValore lista = dante_lista_vuota();
     for (size_t i = 0; i < quanti; i++) {
@@ -1201,15 +1342,28 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     DanteValore r = dante_esito_successo(lista);
     dante_rilascia(lista);
     return r;
-#endif
 }
 DANTE_RUNTIME DanteValore dante_crea_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    struct stat st;
-    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
 #ifdef _WIN32
+    wchar_t* w = dante_win_percorso_wide(p);
+    if (!w) return dante_esito_errore_file("non riesco a creare la cartella \"", p);
+    DWORD attributi = GetFileAttributesW(w);
+    int ok = attributi != INVALID_FILE_ATTRIBUTES &&
+        (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    if (!ok && CreateDirectoryW(w, NULL)) ok = 1;
+    if (!ok && GetLastError() == ERROR_ALREADY_EXISTS) {
+        /* esistente = successo solo se e' una cartella, come POSIX */
+        attributi = GetFileAttributesW(w);
+        ok = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    dante_libera(w);
+    if (ok) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #else
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
     if (mkdir(p, 0777) == 0) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #endif

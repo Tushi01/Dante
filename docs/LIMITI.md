@@ -121,14 +121,12 @@ supportata senza implementazione, documentazione e test
   [51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690) verde su tutti e 6 i job lo stesso giorno.
 - **macOS nativo**: testato. Suite completa con nativo clang e step
   di installazione Unix verdi in CI il 2026-12-24 (Node 20 e 22).
-- **Windows nativo**: interprete e strumenti girano con Node; la
-  compilazione nativa è NOT TESTED e `elenca_cartella` /
-  `crea_cartella` nel runtime C sono stub che restituiscono errore
-  su Windows (`#ifdef _WIN32` in `src/backend-c.js`). La CI Windows
-  testa interprete/strumenti/installatore saltando il nativo con SKIP
-  dichiarato finché il runtime Win32 non è implementato. La suite
-  Windows (interprete/strumenti) e l'installatore sono verdi in CI
-  dal 2026-12-24, dopo i fix 1.0.2.
+- **Windows nativo**: interprete e strumenti girano con Node; il
+  runtime C compila ed esegue su Windows (MinGW gcc in CI, stdout/
+  stderr binari senza CRLF, `elenca_cartella`/`crea_cartella` Win32
+  wide UTF-8). Supporto dichiarato solo a CI Windows verde con PASS
+  nativi nei log; sanitizer assenti su MinGW = SKIP dichiarati e
+  contati, mai PASS. MSVC non supportato.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).
 - **Node 18**: `package.json` dichiara `node >= 18`, ma la CI gira
