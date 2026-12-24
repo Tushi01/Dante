@@ -144,6 +144,12 @@ const PROGRAMMI = [
     'scrivi vuoto, lunghezza(vuoto)',
   ].join('\n')],
   ['dizionario vuoto raffinato da assegnazione', 'd = {}\nd["a"] = 1\nd["b"] = 2\nscrivi d, oppure(d["a"], 0)'],
+  // A1 (1.1.0): metavariabili condivise dagli alias, casi A8 accettati
+  ['A1 alias coerente contenitore vuoto', 'x = []\ny = x\naggiungi(x, 1)\naggiungi(y, 2)\nscrivi x, y'],
+  ['A1 annidato annotato e niente+valore', 'x: lista[lista[numero]] = [[]]\naggiungi(x[0], 1)\ny = []\naggiungi(y, niente)\naggiungi(y, 2)\nscrivi x, y, oppure(y[0], 0) + 1'],
+  ['A1 esiti e dizionario forse da letterale', 'x = [successo(niente), successo(1)]\nd: dizionario[testo, forse numero] = {"a": niente}\nscrivi x, oppure(d["a"], 0)'],
+  ['A1 lettura prima del riempimento', 'x = []\nper elemento in x { scrivi elemento + 1 }\naggiungi(x, 1)\nscrivi x[0] + 1'],
+  ['A1 vuoto mai riempito default numero', 'x = []\nd = {}\nscrivi x, lunghezza(x), d, chiavi(d), _primo(x)'],
   // audit C-01: chiave assente e valore niente coincidono (forse V, non forse forse V)
   ['dizionario di forse: lettura, chiave assente, scegli', [
     'd: dizionario[testo, forse numero] = {}',

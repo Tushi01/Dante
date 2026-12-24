@@ -5,8 +5,8 @@ major 1**: possono crescere in modo compatibile (nuovi comandi, nuove
 funzioni di libreria, nuovi codici), ma non cambiare significato né
 essere rimosse senza una nuova major. La policy completa è in
 `docs/COMPATIBILITA.md`; la semantica del linguaggio in `SPECIFICA.md`
-(**versione specifica 1.0**, versione linguaggio/strumenti **1.0.3**,
-`dante versione` stampa `Dante 1.0.3`).
+(**versione specifica 1.1**, versione linguaggio/strumenti **1.1.0**,
+`dante versione` stampa `Dante 1.1.0`).
 
 ## CLI
 
@@ -26,7 +26,7 @@ sbagliato o file sorgente non trovato.
 | `dante nuovo <nome>` | Crea progetto: `dante.toml`, `principale.dante`, `test/prova.dante` |
 | `dante installa [cartella]` | Risolve le dipendenze e scrive `dante.blocco` |
 | `dante lsp` | Server LSP su stdio (sottoinsieme sotto) |
-| `dante versione` | Stampa `Dante 1.0.3` |
+| `dante versione` | Stampa `Dante 1.1.0` |
 | `dante aiuto` / `dante --aiuto` | Aiuto CLI |
 
 Compatibilità congelata: `dante programma.dante` (esegui) e le flag
@@ -39,7 +39,7 @@ runtime nativo (`DANTE_STATISTICHE_MEMORIA`, `DANTE_LIMITE_ALLOCAZIONI`,
 
 ## Superficie del linguaggio
 
-Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.0.
+Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.1 (la 1.1 dichiara l'eccezione A1 in `docs/COMPATIBILITA.md`).
 
 - Parole chiave: `se altrimenti mentre ripeti volte per in funzione
   restituisci scrivi chiedi vero falso niente forse e o non salta

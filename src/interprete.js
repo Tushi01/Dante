@@ -90,9 +90,7 @@ function valorePredefinito(tipo, definizioni) {
 function raccogliSlot(istruzioni, slot = new Map()) {
   for (const istr of istruzioni) {
     if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !slot.has(istr.nome))
-      slot.set(istr.nome, istr.tipoVariabile || 'sconosciuto');
-    else if (istr.tipo === 'assegna' && slot.get(istr.nome) === 'lista[sconosciuto]' && istr.tipoVariabile)
-      slot.set(istr.nome, istr.tipoVariabile);
+      slot.set(istr.nome, istr.tipoVariabile || 'numero');
     if (istr.tipo === 'per') {
       if (!slot.has(istr.variabile)) slot.set(istr.variabile, istr.tipoElemento);
       raccogliSlot(istr.corpo, slot);
@@ -105,10 +103,10 @@ function raccogliSlot(istruzioni, slot = new Map()) {
       for (const caso of istr.casi) {
         const modello = caso.modello;
         if (modello.nome && modello.nome !== '_' && !slot.has(modello.nome))
-          slot.set(modello.nome, modello.tipoCattura || 'sconosciuto');
+          slot.set(modello.nome, modello.tipoCattura || 'numero');
         if (modello.nomi) modello.nomi.forEach((nome, i) => {
           if (nome !== '_' && !slot.has(nome))
-            slot.set(nome, (modello.tipiValori || [])[i] || 'sconosciuto');
+            slot.set(nome, (modello.tipiValori || [])[i] || 'numero');
         });
         raccogliSlot(caso.corpo, slot);
       }

@@ -2,8 +2,11 @@
 // Controllo dei tipi statico (0.2): definisce la semantica supportata in modo
 // identico per interprete, IR e backend C. Annota l'AST con tipoInferito su
 // ogni espressione, tipoVariabile sulle assegnazioni e firma sulle funzioni.
-// Tipi: numero, testo, booleano, lista[T], forse T, niente, sconosciuto
-// (solo interno: lista vuota non ancora raffinata). Niente null.
+// Tipi: numero, testo, booleano, lista[T], forse T, niente. Niente null.
+// A1 (1.1.0): un contenitore vuoto nasce con una metavariabile di tipo
+// (?n, solo interna) condivisa da tutti gli alias; vincoli da annotazioni
+// e usi la determinano una volta sola, poi l'AST viene zonkato a tipi
+// concreti: nessun ?n/sconosciuto raggiunge interprete, IR o messaggi.
 const { ErroreDante } = require('./errori.js');
 const { caricaProgramma } = require('./moduli.js');
 
@@ -79,82 +82,366 @@ function partiDizionario(t) {
     else if (dentro[i] === ',' && profondita === 0)
       return [dentro.slice(0, i).trim(), dentro.slice(i + 1).trim()];
   }
-  return [dentro, 'sconosciuto'];
+  return [dentro, 'numero']; // tipo malformato: validaTipo lo rifiuta prima
 }
 
-function compatibile(atteso, ottenuto) {
-  if (!atteso || !ottenuto || atteso === 'sconosciuto' || ottenuto === 'sconosciuto') return true;
-  if (atteso === ottenuto) return true;
-  if (eForse(atteso) && eForse(ottenuto)) return compatibile(dentroForse(atteso), dentroForse(ottenuto));
-  if (eForse(atteso) && (ottenuto === 'niente' || compatibile(dentroForse(atteso), ottenuto))) return true;
-  // lista vuota non raffinata: compatibile con qualunque lista (il tipo si raffina)
-  if (eLista(atteso) && eLista(ottenuto) &&
-      (dentroLista(atteso) === 'sconosciuto' || dentroLista(ottenuto) === 'sconosciuto')) return true;
-  if (eDizionario(atteso) && eDizionario(ottenuto)) {
-    const [ca, va] = partiDizionario(atteso);
-    const [co, vo] = partiDizionario(ottenuto);
-    return (ca === co || ca === 'sconosciuto' || co === 'sconosciuto') &&
-      compatibile(va, vo);
+// --- AST dei tipi (interno): i tipi restano stringhe ai confini, ma le
+// relazioni lavorano su alberi: {k:'nome'|'meta', nome} |
+// {k:'lista'|'forse'|'esito', dentro} | {k:'dizionario', chiave, valore}
+function analizzaTipo(t) {
+  t = String(t).trim();
+  if (t.startsWith('forse ')) return { k: 'forse', dentro: analizzaTipo(t.slice(6)) };
+  if (eLista(t)) return { k: 'lista', dentro: analizzaTipo(dentroLista(t)) };
+  if (eEsito(t)) return { k: 'esito', dentro: analizzaTipo(dentroEsito(t)) };
+  if (eDizionario(t)) {
+    const [chiave, valore] = partiDizionario(t);
+    return { k: 'dizionario', chiave: analizzaTipo(chiave), valore: analizzaTipo(valore) };
   }
-  // errore("...") è esito[sconosciuto]: compatibile con ogni esito[T]
-  if (eEsito(atteso) && eEsito(ottenuto))
-    return dentroEsito(ottenuto) === 'sconosciuto' ||
-      compatibile(dentroEsito(atteso), dentroEsito(ottenuto));
+  if (t.startsWith('?')) return { k: 'meta', nome: t };
+  return { k: 'nome', nome: t };
+}
+function stampaTipo(n) {
+  if (n.k === 'forse') {
+    // mai "forse forse T": assenza e valore niente coincidono (C-01)
+    const dentro = n.dentro.k === 'forse' ? n.dentro.dentro : n.dentro;
+    return `forse ${stampaTipo(dentro)}`;
+  }
+  if (n.k === 'lista') return `lista[${stampaTipo(n.dentro)}]`;
+  if (n.k === 'esito') return `esito[${stampaTipo(n.dentro)}]`;
+  if (n.k === 'dizionario') return `dizionario[${stampaTipo(n.chiave)}, ${stampaTipo(n.valore)}]`;
+  return n.nome;
+}
+const eMeta = (t) => typeof t === 'string' && /^\?\d+$/.test(t.trim());
+const contieneMeta = (t) => typeof t === 'string' && /\?\d+/.test(t);
+function metaIn(t, fuori = []) {
+  const visita = (n) => {
+    if (n.k === 'meta') fuori.push(n.nome);
+    else if (n.dentro) visita(n.dentro);
+    else if (n.k === 'dizionario') { visita(n.chiave); visita(n.valore); }
+  };
+  if (typeof t === 'string') visita(analizzaTipo(t));
+  return fuori;
+}
+// assegnabilità tra tipi CONCRETI (confini IR/compatibilità): conversioni
+// immutabili forse/esito, contenitori mutabili invarianti. Niente jolly.
+function compatibile(atteso, ottenuto) {
+  if (!atteso || !ottenuto) return false;
+  if (atteso === ottenuto) return true;
+  const a = analizzaTipo(atteso), o = analizzaTipo(ottenuto);
+  if (a.k === 'forse') {
+    if (o.nome === 'niente') return true;
+    return compatibile(stampaTipo(a.dentro), stampaTipo(o.k === 'forse' ? o.dentro : o));
+  }
+  if (a.k === 'esito' && o.k === 'esito')
+    return compatibile(stampaTipo(a.dentro), stampaTipo(o.dentro));
   return false;
 }
-// tipo comune di due elementi di lista, o null se incompatibili
+// join concreto (letterali senza metavariabili): limite superiore minimo
 function unifica(a, b) {
   if (a === b) return a;
-  if (a === 'sconosciuto') return b;
-  if (b === 'sconosciuto') return a;
   if (a === 'niente') return eForse(b) ? b : `forse ${b}`;
   if (b === 'niente') return eForse(a) ? a : `forse ${a}`;
-  if (eForse(a) && dentroForse(a) === b) return a;
-  if (eForse(b) && dentroForse(b) === a) return b;
-  if (eForse(a) && eForse(b)) {
-    const dentro = unifica(dentroForse(a), dentroForse(b));
+  const na = analizzaTipo(a), nb = analizzaTipo(b);
+  if (na.k === 'forse' || nb.k === 'forse') {
+    const dentro = unifica(stampaTipo(na.k === 'forse' ? na.dentro : na),
+      stampaTipo(nb.k === 'forse' ? nb.dentro : nb));
     return dentro ? `forse ${dentro}` : null;
   }
-  if (eLista(a) && eLista(b)) {
-    const dentro = unifica(dentroLista(a), dentroLista(b));
+  if (na.k === 'lista' && nb.k === 'lista') {
+    const dentro = unifica(stampaTipo(na.dentro), stampaTipo(nb.dentro));
     return dentro ? `lista[${dentro}]` : null;
   }
-  if (eDizionario(a) && eDizionario(b)) {
-    const [ca, va] = partiDizionario(a);
-    const [co, vo] = partiDizionario(b);
-    const chiave = unifica(ca, co);
-    const valore = unifica(va, vo);
+  if (na.k === 'dizionario' && nb.k === 'dizionario') {
+    const chiave = unifica(stampaTipo(na.chiave), stampaTipo(nb.chiave));
+    const valore = unifica(stampaTipo(na.valore), stampaTipo(nb.valore));
     return chiave && valore ? `dizionario[${chiave}, ${valore}]` : null;
   }
-  if (eEsito(a) && eEsito(b)) {
-    const dentro = unifica(dentroEsito(a), dentroEsito(b));
+  if (na.k === 'esito' && nb.k === 'esito') {
+    const dentro = unifica(stampaTipo(na.dentro), stampaTipo(nb.dentro));
     return dentro ? `esito[${dentro}]` : null;
   }
   return null;
 }
 // ambiente: Map nome -> tipo "vista" (può essere ristretta da un controllo
 // forse); ambiente.dichiarati ricorda il tipo dichiarato degli slot ristretti,
-// così riassegnare niente dentro il ramo resta lecito.
+// così riassegnare niente dentro il ramo resta lecito. ambiente.daRami:
+// nomi introdotti da un ramo (per unificare dichiarazioni in rami diversi).
 function copiaAmbiente(ambiente) {
   const copia = new Map(ambiente);
   copia.dichiarati = new Map(ambiente.dichiarati || []);
+  copia.daRami = new Set(ambiente.daRami || []);
   return copia;
 }
-function raffina(attuale, nuovo) {
-  if (!attuale || attuale === 'sconosciuto') return nuovo;
-  if (attuale === 'lista[sconosciuto]' && eLista(nuovo)) return nuovo;
-  if (attuale === 'dizionario[sconosciuto, sconosciuto]' && eDizionario(nuovo)) return nuovo;
-  if (attuale === 'esito[sconosciuto]' && eEsito(nuovo)) return nuovo;
-  return attuale;
-}
+// compatibilità API interna storica: con le metavariabili il raffinamento
+// per nome non esiste più; resta solo come identità documentata.
+function raffina(attuale, nuovo) { return attuale || nuovo; }
 
 class ControlloreTipi {
   constructor() {
     this.funzioni = new Map(); // nome -> { parametri: [tipi], restituisce, nodo }
     this.strutture = new Map(); // nome -> { campi: [{nome, tipo}], nodo }
     this.enumerazioni = new Map(); // nome -> { varianti: [{nome, tipi}], nodo }
+    this.meta = new Map(); // ?n -> record metavariabile (A1)
+    this.prossimaMeta = 1;
+    this.obbligazioni = []; // usi da verificare a risoluzione avvenuta
+    this.pubbliche = []; // { nome, tipo, nodo } variabili pubbliche
   }
   errore(messaggio, nodo) { throw new ErroreDante(messaggio, nodo && nodo.span ? nodo.span : nodo); }
+  // --- metavariabili e vincoli (A1) ---
+  nuovaMeta(nodo, descrizione) {
+    const id = `?${this.prossimaMeta++}`;
+    this.meta.set(id, {
+      id, genitore: null, legame: null, inferiore: null, superiori: [],
+      origine: nodo && nodo.span ? nodo.span : null, descrizione,
+      determinante: null, // { span, descrizione, tipo }
+    });
+    return id;
+  }
+  radiceMeta(id) {
+    let rec = this.meta.get(id);
+    while (rec && rec.genitore) rec = this.meta.get(rec.genitore);
+    return rec;
+  }
+  posizioneTesto(span) {
+    if (!span) return 'un altro punto del programma';
+    const file = span.nomeFile ? `${String(span.nomeFile).split(/[\\/]/).pop()}:` : 'riga ';
+    return `${file}${span.riga}`;
+  }
+  erroreConflitto(rec, nodo, messaggio) {
+    const prima = rec.determinante
+      ? ` Il tipo era già determinato a ${this.posizioneTesto(rec.determinante.span)} (${rec.determinante.descrizione}: ${this.mostraTipo(rec.determinante.tipo)}).`
+      : ` Il contenitore nasce a ${this.posizioneTesto(rec.origine)} (${rec.descrizione}).`;
+    this.errore(messaggio + prima +
+      ' Un contenitore ha un solo tipo di contenuto, uguale per tutti gli alias: correggi uno dei due usi oppure dichiara il tipo con un\'annotazione.', nodo);
+  }
+  // tipo per i messaggi: mai ?n/sconosciuto, le meta risolte si mostrano
+  mostraTipo(t) {
+    if (!contieneMeta(t)) return t;
+    return this.zonka(t, true);
+  }
+  segnaDeterminante(rec, nodo, descrizione, tipo) {
+    if (!rec.determinante && tipo && tipo !== 'niente')
+      rec.determinante = { span: nodo && nodo.span ? nodo.span : null, descrizione, tipo };
+  }
+  avvieneIn(rec, tipo) {
+    return metaIn(tipo).some((id) => this.radiceMeta(id) === rec);
+  }
+  legaMeta(id, tipo, nodo, descrizione) {
+    const rec = this.radiceMeta(id);
+    if (eMeta(tipo)) {
+      const altro = this.radiceMeta(tipo);
+      if (altro === rec) return true;
+      // unione: rec diventa figlio di altro, vincoli trasferiti
+      if (rec.legame && !this.uguaglia(rec.legame, altro.legame || tipo, nodo, descrizione)) return false;
+      altro.genitore = null;
+      rec.genitore = altro.id;
+      if (rec.inferiore) this.aggiungiInferiore(altro.id, rec.inferiore, nodo, descrizione);
+      for (const sup of rec.superiori) this.aggiungiSuperiore(altro.id, sup, nodo, descrizione);
+      if (!altro.determinante && rec.determinante) altro.determinante = rec.determinante;
+      if (rec.legame && !altro.legame) {
+        altro.legame = rec.legame;
+        this.segnaDeterminante(altro, nodo, descrizione, rec.legame);
+      }
+      return true;
+    }
+    if (this.avvieneIn(rec, tipo))
+      this.erroreConflitto(rec, nodo,
+        `questo ${rec.descrizione} non può contenere se stesso: richiederebbe un tipo infinito. Usa una struttura ricorsiva, esempio struttura Nodo { figli: lista[Nodo] }.`);
+    if (rec.legame) return this.uguaglia(rec.legame, tipo, nodo, descrizione);
+    if (rec.inferiore && !this.assegnabile(tipo, rec.inferiore, nodo, descrizione))
+      this.erroreConflitto(rec, nodo,
+        `questo ${rec.descrizione} contiene già valori ${this.mostraTipo(rec.inferiore)}, non può diventare ${this.mostraTipo(tipo)}.`);
+    for (const sup of rec.superiori)
+      if (!this.assegnabile(sup, tipo, nodo, descrizione))
+        this.erroreConflitto(rec, nodo,
+          `questo ${rec.descrizione} è usato dove serve ${this.mostraTipo(sup)}, non può diventare ${this.mostraTipo(tipo)}.`);
+    rec.legame = tipo;
+    this.segnaDeterminante(rec, nodo, descrizione, tipo);
+    return true;
+  }
+  aggiungiInferiore(id, tipo, nodo, descrizione) {
+    const rec = this.radiceMeta(id);
+    if (this.avvieneIn(rec, tipo) && !eMeta(tipo))
+      this.erroreConflitto(rec, nodo,
+        `questo ${rec.descrizione} non può contenere se stesso: richiederebbe un tipo infinito. Usa una struttura ricorsiva, esempio struttura Nodo { figli: lista[Nodo] }.`);
+    if (rec.legame) {
+      if (!this.assegnabile(rec.legame, tipo, nodo, descrizione))
+        this.erroreConflitto(rec, nodo,
+          `questo ${rec.descrizione} è di tipo ${this.mostraTipo(rec.legame)}, non puoi metterci un ${this.mostraTipo(tipo)}.`);
+      return true;
+    }
+    const unito = rec.inferiore ? this.joinTipi(rec.inferiore, tipo, nodo, descrizione) : tipo;
+    if (!unito)
+      this.erroreConflitto(rec, nodo,
+        `questo ${rec.descrizione} contiene già valori ${this.mostraTipo(rec.inferiore)}, non puoi metterci un ${this.mostraTipo(tipo)}.`);
+    rec.inferiore = unito;
+    this.segnaDeterminante(rec, nodo, descrizione, tipo);
+    return true;
+  }
+  aggiungiSuperiore(id, tipo, nodo, descrizione) {
+    const rec = this.radiceMeta(id);
+    if (rec.legame) {
+      if (!this.assegnabile(tipo, rec.legame, nodo, descrizione))
+        this.erroreConflitto(rec, nodo,
+          `questo ${rec.descrizione} è di tipo ${this.mostraTipo(rec.legame)}, non può stare dove serve ${this.mostraTipo(tipo)}.`);
+      return true;
+    }
+    rec.superiori.push(tipo);
+    return true;
+  }
+  // uguaglianza invariante (posizioni mutabili)
+  uguaglia(a, b, nodo, descrizione = 'uso') {
+    if (a === b) return true;
+    if (eMeta(a)) return this.legaMeta(a, b, nodo, descrizione);
+    if (eMeta(b)) return this.legaMeta(b, a, nodo, descrizione);
+    const na = analizzaTipo(a), nb = analizzaTipo(b);
+    if (na.k !== nb.k) return false;
+    if (na.k === 'nome') return na.nome === nb.nome;
+    if (na.k === 'dizionario')
+      return this.uguaglia(stampaTipo(na.chiave), stampaTipo(nb.chiave), nodo, descrizione) &&
+        this.uguaglia(stampaTipo(na.valore), stampaTipo(nb.valore), nodo, descrizione);
+    return this.uguaglia(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
+  }
+  // assegnabilità con vincoli: atteso <- ottenuto (conversioni immutabili,
+  // contenitori mutabili invarianti, meta = limite inferiore/superiore)
+  assegnabile(atteso, ottenuto, nodo, descrizione = 'uso') {
+    if (atteso === ottenuto) return true;
+    if (eMeta(atteso)) return this.aggiungiInferiore(atteso, ottenuto, nodo, descrizione);
+    if (eMeta(ottenuto)) {
+      const na = analizzaTipo(atteso);
+      if (na.k === 'forse' || na.k === 'esito')
+        return this.aggiungiSuperiore(ottenuto, atteso, nodo, descrizione);
+      return this.legaMeta(ottenuto, atteso, nodo, descrizione);
+    }
+    const a = analizzaTipo(atteso), o = analizzaTipo(ottenuto);
+    if (a.k === 'forse') {
+      if (o.nome === 'niente') return true;
+      return this.assegnabile(stampaTipo(a.dentro),
+        stampaTipo(o.k === 'forse' ? o.dentro : o), nodo, descrizione);
+    }
+    if (a.k === 'esito' && o.k === 'esito')
+      return this.assegnabile(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
+    if (a.k === 'lista' && o.k === 'lista')
+      return this.uguaglia(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
+    if (a.k === 'dizionario' && o.k === 'dizionario')
+      return this.uguaglia(stampaTipo(a.chiave), stampaTipo(o.chiave), nodo, descrizione) &&
+        this.uguaglia(stampaTipo(a.valore), stampaTipo(o.valore), nodo, descrizione);
+    return a.k === 'nome' && o.k === 'nome' && a.nome === o.nome;
+  }
+  // join con vincoli (letterali, limiti inferiori): null se nessun tipo comune
+  joinTipi(a, b, nodo, descrizione = 'uso') {
+    if (a === b) return a;
+    if (eMeta(a)) { this.aggiungiInferiore(a, b, nodo, descrizione); return a; }
+    if (eMeta(b)) { this.aggiungiInferiore(b, a, nodo, descrizione); return b; }
+    if (a === 'niente') return stampaTipo({ k: 'forse', dentro: analizzaTipo(b) });
+    if (b === 'niente') return stampaTipo({ k: 'forse', dentro: analizzaTipo(a) });
+    const na = analizzaTipo(a), nb = analizzaTipo(b);
+    if (na.k === 'forse' || nb.k === 'forse') {
+      const dentro = this.joinTipi(stampaTipo(na.k === 'forse' ? na.dentro : na),
+        stampaTipo(nb.k === 'forse' ? nb.dentro : nb), nodo, descrizione);
+      return dentro ? stampaTipo({ k: 'forse', dentro: analizzaTipo(dentro) }) : null;
+    }
+    if (na.k === 'lista' && nb.k === 'lista') {
+      const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
+      return dentro ? `lista[${dentro}]` : null;
+    }
+    if (na.k === 'dizionario' && nb.k === 'dizionario') {
+      const chiave = this.joinTipi(stampaTipo(na.chiave), stampaTipo(nb.chiave), nodo, descrizione);
+      const valore = chiave && this.joinTipi(stampaTipo(na.valore), stampaTipo(nb.valore), nodo, descrizione);
+      return chiave && valore ? `dizionario[${chiave}, ${valore}]` : null;
+    }
+    if (na.k === 'esito' && nb.k === 'esito') {
+      const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
+      return dentro ? `esito[${dentro}]` : null;
+    }
+    return null;
+  }
+  soluzioneMeta(id) {
+    const rec = this.radiceMeta(id);
+    if (rec.legame) return this.zonka(rec.legame);
+    if (rec.inferiore) {
+      const inf = this.zonka(rec.inferiore);
+      return inf === 'niente' ? 'forse numero' : inf;
+    }
+    return 'numero'; // default esplicito (proposta 4.5), come i parametri
+  }
+  zonka(tipo, perMessaggio = false) {
+    if (!contieneMeta(tipo)) return stampaTipo(analizzaTipo(tipo));
+    const sostituisci = (n) => {
+      if (n.k === 'meta') {
+        const rec = this.radiceMeta(n.nome);
+        if (!rec.legame && !rec.inferiore && perMessaggio) return { k: 'nome', nome: 'numero' };
+        return analizzaTipo(this.soluzioneMeta(n.nome));
+      }
+      if (n.k === 'dizionario')
+        return { k: 'dizionario', chiave: sostituisci(n.chiave), valore: sostituisci(n.valore) };
+      if (n.dentro) return { k: n.k, dentro: sostituisci(n.dentro) };
+      return n;
+    };
+    return stampaTipo(sostituisci(analizzaTipo(tipo)));
+  }
+  obbligazione(nodo, messaggio, verifica, effetto) {
+    this.obbligazioni.push({ nodo, messaggio, verifica, effetto });
+  }
+  risolviEVerifica(istruzioni) {
+    // pubblica con tipo non determinato nel modulo: annotazione obbligatoria
+    for (const pub of this.pubbliche) {
+      for (const id of metaIn(pub.tipo)) {
+        const rec = this.radiceMeta(id);
+        const det = rec.determinante;
+        const fileDecl = pub.nodo.span && pub.nodo.span.nomeFile;
+        const fileDet = det && det.span && det.span.nomeFile;
+        const determinataNelModulo = (rec.legame || (rec.inferiore && rec.inferiore !== 'niente')) &&
+          det && (!fileDecl || !fileDet || fileDecl === fileDet);
+        if (!determinataNelModulo)
+          this.errore(`"${pub.nome}" è pubblica ma il suo tipo non è determinato nel modulo: il tipo di un'API pubblica non può dipendere da chi la importa. Dichiara il tipo, esempio pubblica ${pub.nome}: ${this.zonka(pub.tipo)} = ...`, pub.nodo);
+      }
+    }
+    // effetti differiti (tipi risultato dipendenti da una meta) fino a stabilità
+    for (let giro = 0; giro < 10; giro++) {
+      let cambiato = false;
+      for (const ob of this.obbligazioni)
+        if (ob.effetto && ob.effetto(this)) cambiato = true;
+      if (!cambiato) break;
+    }
+    for (const ob of this.obbligazioni)
+      if (ob.verifica && !ob.verifica(this))
+        this.errore(ob.messaggio, ob.nodo);
+    // limiti superiori contro la soluzione finale
+    for (const rec of this.meta.values()) {
+      if (rec.genitore) continue;
+      const soluzione = this.soluzioneMeta(rec.id);
+      for (const sup of rec.superiori)
+        if (!compatibile(this.zonka(sup), soluzione))
+          this.erroreConflitto(rec, rec.origine ? { span: rec.origine } : null,
+            `questo ${rec.descrizione} finisce di tipo ${soluzione}, incompatibile con un uso che richiede ${this.zonka(sup)}.`);
+    }
+    this.zonkaAST(istruzioni);
+  }
+  zonkaAST(istruzioni) {
+    const visti = new Set();
+    const visita = (v) => {
+      if (!v || typeof v !== 'object' || visti.has(v)) return;
+      visti.add(v);
+      if (Array.isArray(v)) { v.forEach(visita); return; }
+      for (const [chiave, valore] of Object.entries(v)) {
+        if (chiave === 'span' || chiave === 'definizioni') continue;
+        if (typeof valore === 'string' &&
+            (chiave.startsWith('tipo') || chiave === 'restituisce') &&
+            /^(numero|testo|booleano|niente|forse |lista\[|dizionario\[|esito\[|\?\d+$)/.test(valore))
+          v[chiave] = this.zonka(valore);
+        else if (Array.isArray(valore) && (chiave === 'tipiValori' || chiave === 'tipi'))
+          v[chiave] = valore.map((t) => (typeof t === 'string' && contieneMeta(t) ? this.zonka(t) : t));
+        else visita(valore);
+      }
+    };
+    visita(istruzioni);
+    // firme e definizioni: tipi concreti per costruzione, ma zonka per sicurezza
+    for (const fn of this.funzioni.values()) {
+      fn.parametri = fn.parametri.map((t) => this.zonka(t));
+      fn.restituisce = this.zonka(fn.restituisce);
+    }
+  }
   controlla(istruzioni) {
     // prima passata: strutture ed enumerazioni di primo livello (i tipi
     // possono riferirsi tra loro in avanti)
@@ -217,6 +504,7 @@ class ControlloreTipi {
     }
     const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
+    this.risolviEVerifica(istruzioni);
     istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
     return istruzioni;
   }
@@ -308,17 +596,11 @@ class ControlloreTipi {
           const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
           if (istr.operatore !== '=') {
             const risultato = this.tipoBinaria(istr.operatore[0], tipoDest, ottenuto, istr);
-            if (!compatibile(tipoDest, risultato))
-              this.errore(`questa destinazione è di tipo ${tipoDest}, non puoi aggiornarla con un ${risultato}`, istr);
-          } else if (!compatibile(tipoDest, ottenuto)) {
-            this.errore(`questa destinazione è di tipo ${tipoDest} ma le assegni un ${ottenuto}: in Dante i tipi non si mescolano`, istr);
+            if (!this.assegnabile(tipoDest, risultato, istr, 'aggiornamento di elemento/campo'))
+              this.errore(`questa destinazione è di tipo ${this.mostraTipo(tipoDest)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
+          } else if (!this.assegnabile(tipoDest, ottenuto, istr, 'assegnazione a elemento/campo')) {
+            this.errore(`questa destinazione è di tipo ${this.mostraTipo(tipoDest)} ma le assegni un ${this.mostraTipo(ottenuto)}: in Dante i tipi non si mescolano`, istr);
           }
-          // dizionario vuoto non raffinato: la prima assegnazione a chiave
-          // ne fissa chiave e valore (come aggiungi per le liste vuote)
-          const dest = istr.destinazione;
-          if (dest.tipo === 'indice' && dest.lista.tipo === 'nome' &&
-              ambiente.get(dest.lista.nome) === 'dizionario[sconosciuto, sconosciuto]')
-            ambiente.set(dest.lista.nome, `dizionario[${dest.tipoIndice}, ${ottenuto}]`);
           break;
         }
         const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
@@ -328,8 +610,8 @@ class ControlloreTipi {
           if (!esistente)
             this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr);
           const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
-          if (!compatibile(esistente, risultato))
-            this.errore(`"${istr.nome}" è di tipo ${esistente}, non puoi aggiornarla con un ${risultato}`, istr);
+          if (!this.assegnabile(esistente, risultato, istr, `aggiornamento di "${istr.nome}"`))
+            this.errore(`"${istr.nome}" è di tipo ${this.mostraTipo(esistente)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
           istr.tipoVariabile = (ambiente.dichiarati && ambiente.dichiarati.get(istr.nome)) || esistente;
           istr.tipoVista = esistente;
           break;
@@ -338,13 +620,12 @@ class ControlloreTipi {
         if (contesto.inFunzione) contesto.locali.add(istr.nome);
         const dichiaratoSlot = ambiente.dichiarati && ambiente.dichiarati.get(istr.nome);
         const tipoSlot = dichiaratoSlot || esistente;
-        if (istr.tipoDichiarato && tipoSlot && tipoSlot !== istr.tipoDichiarato &&
-            raffina(tipoSlot, istr.tipoDichiarato) !== istr.tipoDichiarato)
-          this.errore(`"${istr.nome}" era già di tipo ${tipoSlot}, non può diventare ${istr.tipoDichiarato}`, istr);
-        const tipoFinale = raffina(istr.tipoDichiarato || tipoSlot || ottenuto, ottenuto === 'niente' && !istr.tipoDichiarato && !tipoSlot ? 'niente' : ottenuto);
-        const atteso = istr.tipoDichiarato || tipoSlot;
-        if (atteso && !compatibile(atteso, ottenuto))
-          this.errore(`"${istr.nome}" è di tipo ${atteso} ma le assegni un ${ottenuto}: in Dante i tipi non si mescolano`, istr);
+        if (istr.tipoDichiarato && tipoSlot &&
+            !this.uguaglia(tipoSlot, istr.tipoDichiarato, istr, `annotazione di "${istr.nome}"`))
+          this.errore(`"${istr.nome}" era già di tipo ${this.mostraTipo(tipoSlot)}, non può diventare ${istr.tipoDichiarato}`, istr);
+        const tipoFinale = istr.tipoDichiarato || tipoSlot || ottenuto;
+        if (!this.assegnabile(tipoFinale, ottenuto, istr, `assegnazione a "${istr.nome}"`))
+          this.errore(`"${istr.nome}" è di tipo ${this.mostraTipo(tipoFinale)} ma le assegni un ${this.mostraTipo(ottenuto)}: in Dante i tipi non si mescolano`, istr);
         // vista dopo l'assegnazione: dentro un ramo ristretto, x = 7 resta
         // "presente", x = niente torna forse
         const vista = dichiaratoSlot
@@ -352,14 +633,16 @@ class ControlloreTipi {
           : tipoFinale;
         ambiente.set(istr.nome, vista);
         if (!contesto.inFunzione) contesto.globali.add(istr.nome);
+        if (istr.pubblica && primoLivello && !esistente)
+          this.pubbliche.push({ nome: istr.nome, tipo: tipoFinale, nodo: istr });
         istr.tipoVariabile = tipoFinale;
         break;
       }
       case 'se': {
         for (const ramo of istr.rami) {
           const t = this.tipoDi(ramo.condizione, ambiente, contesto);
-          if (t !== 'booleano')
-            this.errore(`la condizione di "se" deve essere vero o falso (booleano), non ${t}`, ramo.condizione);
+          if (!this.assegnabile('booleano', t, ramo.condizione, 'condizione di "se"'))
+            this.errore(`la condizione di "se" deve essere vero o falso (booleano), non ${this.mostraTipo(t)}`, ramo.condizione);
           const ambRamo = copiaAmbiente(ambiente);
           this.restringi(ramo.condizione, ambRamo, true);
           this.blocco(ramo.corpo, ambRamo, contesto);
@@ -375,8 +658,8 @@ class ControlloreTipi {
       }
       case 'mentre': {
         const t = this.tipoDi(istr.condizione, ambiente, contesto);
-        if (t !== 'booleano')
-          this.errore(`la condizione di "mentre" deve essere booleano, non ${t}`, istr.condizione);
+        if (!this.assegnabile('booleano', t, istr.condizione, 'condizione di "mentre"'))
+          this.errore(`la condizione di "mentre" deve essere booleano, non ${this.mostraTipo(t)}`, istr.condizione);
         const ambCorpo = copiaAmbiente(ambiente);
         this.restringi(istr.condizione, ambCorpo, true);
         this.blocco(istr.corpo, ambCorpo, { ...contesto, cicli: contesto.cicli + 1 });
@@ -385,7 +668,8 @@ class ControlloreTipi {
       }
       case 'ripeti': {
         const t = this.tipoDi(istr.volte, ambiente, contesto);
-        if (t !== 'numero') this.errore(`ripeti vuole un numero di volte, non ${t}`, istr.volte);
+        if (!this.assegnabile('numero', t, istr.volte, 'volte di "ripeti"'))
+          this.errore(`ripeti vuole un numero di volte, non ${this.mostraTipo(t)}`, istr.volte);
         this.blocco(istr.corpo, ambiente, { ...contesto, cicli: contesto.cicli + 1 });
         break;
       }
@@ -396,7 +680,29 @@ class ControlloreTipi {
         if (eLista(t)) elemento = dentroLista(t);
         else if (t === 'testo') elemento = 'testo';
         else if (eDizionario(t)) elemento = partiDizionario(t)[0]; // chiavi, in ordine di inserimento
-        else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${t}`, istr.lista);
+        else if (eMeta(t)) {
+          elemento = this.nuovaMeta(istr, 'elemento del ciclo "per"');
+          const sorgente = t, elem = elemento;
+          this.obbligazione(istr.lista,
+            `per...in vuole una lista, un testo o un dizionario (ne visita le chiavi): il tipo di questo valore non è determinato, annota il contenitore, esempio x: lista[numero] = []`,
+            (c) => {
+              const st = c.zonka(sorgente);
+              return eLista(st) || st === 'testo' || eDizionario(st);
+            },
+            (c) => {
+              const st = c.zonka(sorgente);
+              const atteso = eLista(st) ? dentroLista(st) : st === 'testo' ? 'testo'
+                : eDizionario(st) ? partiDizionario(st)[0] : null;
+              if (atteso && c.zonka(elem) !== atteso) {
+                if (!c.legaMeta(elem, atteso, istr, 'elemento del ciclo "per"'))
+                  c.erroreConflitto(c.radiceMeta(elem), istr,
+                    `l'elemento del ciclo "per" è ${atteso}, non può essere usato come ${c.zonka(elem)}.`);
+                return true;
+              }
+              return false;
+            });
+        }
+        else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${this.mostraTipo(t)}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
@@ -404,8 +710,8 @@ class ControlloreTipi {
         // nel ciclo una variabile/parametro di altro tipo è un errore anche
         // dentro una funzione, come a livello globale e nelle catture di
         // scegli (audit A2); stesso tipo e raffinamento da vuoto restano ok
-        if (raffina(esistente, elemento) !== elemento && esistente !== elemento)
-          this.errore(`"${istr.variabile}" è già di tipo ${esistente}, ma il ciclo le assegna valori ${elemento}: usa un altro nome`, istr);
+        if (esistente && !this.uguaglia(esistente, elemento, istr, `variabile del ciclo "${istr.variabile}"`))
+          this.errore(`"${istr.variabile}" è già di tipo ${this.mostraTipo(esistente)}, ma il ciclo le assegna valori ${this.mostraTipo(elemento)}: usa un altro nome`, istr);
         ambiente.set(istr.variabile, elemento);
         if (!contesto.inFunzione) contesto.globali.add(istr.variabile);
         istr.tipoElemento = elemento;
@@ -443,8 +749,8 @@ class ControlloreTipi {
           break;
         }
         const t = this.tipoDi(istr.valore, ambiente, contesto);
-        if (!compatibile(atteso, t))
-          this.errore(`la funzione "${contesto.nomeFunzione}" dichiara di restituire ${atteso} ma restituisce ${t}`, istr);
+        if (!this.assegnabile(atteso, t, istr, `ritorno di "${contesto.nomeFunzione}"`))
+          this.errore(`la funzione "${contesto.nomeFunzione}" dichiara di restituire ${atteso} ma restituisce ${this.mostraTipo(t)}`, istr);
         break;
       }
       case 'salta': case 'fermati':
@@ -476,32 +782,66 @@ class ControlloreTipi {
     const tIndice = this.tipoDi(dest.indice, ambiente, contesto);
     dest.tipoOggetto = tOggetto;
     if (eLista(tOggetto)) {
-      if (tIndice !== 'numero')
-        this.errore(`l'indice di una lista deve essere un numero, non ${tIndice}`, dest.indice);
+      if (!this.assegnabile('numero', tIndice, dest.indice, 'indice di lista'))
+        this.errore(`l'indice di una lista deve essere un numero, non ${this.mostraTipo(tIndice)}`, dest.indice);
       istr.tipoDestinazione = dentroLista(tOggetto);
       return istr.tipoDestinazione;
     }
     if (eDizionario(tOggetto)) {
       const [chiave, valore] = partiDizionario(tOggetto);
-      if (chiave !== 'sconosciuto' && tIndice !== chiave)
-        this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${tIndice}`, dest.indice);
+      if (!this.uguaglia(chiave, tIndice, dest.indice, 'chiave di dizionario'))
+        this.errore(`la chiave di questo dizionario deve essere ${this.mostraTipo(chiave)}, non ${this.mostraTipo(tIndice)}`, dest.indice);
       dest.tipoIndice = tIndice;
       istr.tipoDestinazione = valore;
       return valore;
     }
-    this.errore(`puoi assegnare un elemento solo a una lista o un dizionario, non a ${tOggetto}`, dest);
+    if (eMeta(tOggetto)) {
+      // contenitore non ancora determinato (es. risultato di oppure()):
+      // indice testo/booleano lo determina come dizionario, indice
+      // numero come lista — i dizionari vuoti nascono già
+      // dizionario[α, β], quindi qui resta il caso meta libera
+      const elemento = this.nuovaMeta(dest, 'elemento di contenitore');
+      if (tIndice === 'testo' || tIndice === 'booleano') {
+        this.legaMeta(tOggetto, `dizionario[${tIndice}, ${elemento}]`, dest, 'assegnazione a elemento');
+        dest.tipoOggetto = `dizionario[${tIndice}, ${elemento}]`;
+        dest.tipoIndice = tIndice;
+      } else {
+        this.legaMeta(tOggetto, `lista[${elemento}]`, dest, 'assegnazione a elemento');
+        if (!this.assegnabile('numero', tIndice, dest.indice, 'indice di lista'))
+          this.errore(`l'indice di una lista deve essere un numero, non ${this.mostraTipo(tIndice)}`, dest.indice);
+        dest.tipoOggetto = `lista[${elemento}]`;
+      }
+      istr.tipoDestinazione = elemento;
+      return elemento;
+    }
+    this.errore(`puoi assegnare un elemento solo a una lista o un dizionario, non a ${this.mostraTipo(tOggetto)}`, dest);
   }
   registraCattura(nome, tipo, ambiente, contesto, nodo) {
     if (nome === '_') return;
     this.controllaNomeVariabile(nome, nodo, contesto);
     if (contesto.inFunzione) contesto.locali.add(nome);
     const esistente = ambiente.get(nome);
-    if (esistente && raffina(esistente, tipo) !== tipo && esistente !== tipo)
-      this.errore(`"${nome}" è già di tipo ${esistente}, ma qui cattura un valore ${tipo}: usa un altro nome`, nodo);
+    if (esistente && !this.uguaglia(esistente, tipo, nodo, `cattura di "${nome}"`))
+      this.errore(`"${nome}" è già di tipo ${this.mostraTipo(esistente)}, ma qui cattura un valore ${this.mostraTipo(tipo)}: usa un altro nome`, nodo);
     ambiente.set(nome, tipo);
   }
   controllaScegli(istr, ambiente, contesto) {
-    const t = this.tipoDi(istr.valore, ambiente, contesto);
+    let t = this.tipoDi(istr.valore, ambiente, contesto);
+    // valore non ancora determinato: il primo modello lo determina
+    if (eMeta(t)) {
+      const modelli = istr.casi.map((c) => c.modello.tipo);
+      if (modelli.includes('successo') || modelli.includes('errore'))
+        t = `esito[${this.nuovaMeta(istr, 'valore di successo')}]`;
+      else if (istr.casi.some((c) => c.modello.tipo === 'letterale' && c.modello.valore === null))
+        t = `forse ${this.nuovaMeta(istr, 'valore presente')}`;
+      else if (istr.casi.some((c) => c.modello.tipo === 'variante'))
+        t = istr.casi.find((c) => c.modello.tipo === 'variante').modello.nomeTipo;
+      else if (istr.casi.some((c) => c.modello.tipo === 'letterale')) {
+        const v = istr.casi.find((c) => c.modello.tipo === 'letterale').modello.valore;
+        t = typeof v === 'number' ? 'numero' : typeof v === 'string' ? 'testo' : 'booleano';
+      }
+      if (!eMeta(t)) this.legaMeta(istr.valore.tipoInferito, t, istr, 'valore di "scegli"');
+    }
     istr.tipoValore = t;
     if (eLista(t) || eDizionario(t) || this.strutture.has(t) || t === 'niente')
       this.errore(`"scegli" vuole un numero, un testo, un booleano, una enumerazione, un esito o un forse, non ${t}: per gli altri tipi usa "se"`, istr.valore);
@@ -535,10 +875,10 @@ class ControlloreTipi {
           : typeof modello.valore === 'string' ? 'testo' : 'booleano';
         if (modello.valore === null) {
           if (!eForse(t))
-            this.errore(`caso niente: il valore di "scegli" è ${t}, non un forse: niente non può capitare`, modello);
+            this.errore(`caso niente: il valore di "scegli" è ${this.mostraTipo(t)}, non un forse: niente non può capitare`, modello);
           copertoNiente = true;
-        } else if (!compatibile(t, tv) && !(eForse(t) && dentroForse(t) === tv)) {
-          this.errore(`caso ${JSON.stringify(modello.valore)}: il valore di "scegli" è ${t}, non ${tv}`, modello);
+        } else if (!this.uguaglia(eForse(t) ? dentroForse(t) : t, tv, modello, 'caso di "scegli"')) {
+          this.errore(`caso ${JSON.stringify(modello.valore)}: il valore di "scegli" è ${this.mostraTipo(t)}, non ${tv}`, modello);
         }
         segna('letterale:' + JSON.stringify(modello.valore));
         if (t === 'booleano' && visti.has('letterale:true') && visti.has('letterale:false'))
@@ -578,12 +918,18 @@ class ControlloreTipi {
   // funzione o programma), con valore predefinito se il ramo non è eseguito.
   // Il restringimento forse->presente NON esce dal ramo.
   fondiRamo(ambiente, ambRamo, contesto) {
+    if (!ambiente.daRami) ambiente.daRami = new Set();
     for (const [k, v] of ambRamo) {
       if (!ambiente.has(k)) {
         ambiente.set(k, v);
+        ambiente.daRami.add(k);
         if (!contesto.inFunzione) contesto.globali.add(k);
-      } else if (ambiente.get(k) === 'sconosciuto' || ambiente.get(k) === 'lista[sconosciuto]') {
-        ambiente.set(k, raffina(ambiente.get(k), v));
+      } else if (ambiente.daRami.has(k) &&
+          !(ambRamo.dichiarati && ambRamo.dichiarati.has(k))) {
+        // dichiarata in due rami: i tipi devono coincidere (le meta si
+        // unificano; il restringimento forse non esce dal ramo)
+        if (!this.uguaglia(ambiente.get(k), v, null, `dichiarazione di "${k}" in rami diversi`))
+          this.errore(`"${k}" è dichiarata con tipi diversi nei rami (${this.mostraTipo(ambiente.get(k))} e ${this.mostraTipo(v)}): usa un solo tipo o nomi diversi`, null);
       }
     }
   }
@@ -609,7 +955,13 @@ class ControlloreTipi {
       : dx.tipo === 'nome' && sx.tipo === 'letterale' && sx.valore === null ? dx.nome : null;
     if (!nome) return;
     const presente = (op === '!=') === ramoVero;
-    const t = ambiente.get(nome);
+    let t = ambiente.get(nome);
+    if (presente && t && eMeta(t)) {
+      const dentro = this.nuovaMeta(condizione, 'valore presente');
+      this.legaMeta(t, `forse ${dentro}`, condizione, `controllo di presenza di "${nome}"`);
+      t = `forse ${dentro}`;
+      ambiente.set(nome, t);
+    }
     if (presente && t && eForse(t)) {
       if (!ambiente.dichiarati) ambiente.dichiarati = new Map();
       if (!ambiente.dichiarati.has(nome)) ambiente.dichiarati.set(nome, t);
@@ -673,22 +1025,27 @@ class ControlloreTipi {
       }
       case 'dizionario': {
         if (!expr.coppie.length) {
-          expr.tipoChiave = 'sconosciuto'; expr.tipoValore = 'sconosciuto';
-          return 'dizionario[sconosciuto, sconosciuto]';
+          expr.tipoChiave = this.nuovaMeta(expr, 'chiave di dizionario vuoto');
+          expr.tipoValore = this.nuovaMeta(expr, 'valore di dizionario vuoto');
+          return `dizionario[${expr.tipoChiave}, ${expr.tipoValore}]`;
         }
         let chiave = null, valore = null;
         for (const coppia of expr.coppie) {
           const tc = this.tipoDi(coppia.chiave, ambiente, contesto);
           const tv = this.tipoDi(coppia.valore, ambiente, contesto);
-          if (!TIPI_BASE.has(tc))
-            this.errore(`la chiave di un dizionario deve essere testo, numero o booleano, non ${tc}`, coppia.chiave);
-          chiave = chiave === null ? tc : unifica(chiave, tc);
+          if (!TIPI_BASE.has(tc) && !eMeta(tc))
+            this.errore(`la chiave di un dizionario deve essere testo, numero o booleano, non ${this.mostraTipo(tc)}`, coppia.chiave);
+          if (eMeta(tc))
+            this.obbligazione(coppia.chiave,
+              'la chiave di un dizionario deve essere testo, numero o booleano: il tipo di questa chiave non è determinato, annota il contenitore da cui viene',
+              (c) => TIPI_BASE.has(c.zonka(tc)));
+          chiave = chiave === null ? tc : this.joinTipi(chiave, tc, expr, 'chiavi di dizionario');
           if (!chiave) this.errore('dizionario con chiavi di tipi misti: un dizionario ha un solo tipo di chiave', expr);
-          valore = valore === null ? tv : unifica(valore, tv);
+          valore = valore === null ? tv : this.joinTipi(valore, tv, expr, 'valori di dizionario');
           if (!valore) this.errore('dizionario con valori di tipi misti: un dizionario ha un solo tipo di valore', expr);
         }
         if (valore === 'niente')
-          this.errore('un dizionario di soli niente non ha senso: dichiara il tipo, esempio d: dizionario[testo, forse numero] = {"a": niente}', expr);
+          valore = `forse ${this.nuovaMeta(expr, 'valore di dizionario')}`;
         expr.tipoChiave = chiave; expr.tipoValore = valore;
         return `dizionario[${chiave}, ${valore}]`;
       }
@@ -706,10 +1063,24 @@ class ControlloreTipi {
         }
         const tOggetto = this.tipoDi(expr.oggetto, ambiente, contesto);
         if (eForse(tOggetto))
-          this.errore(`questo valore è "${tOggetto}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }"`, expr);
+          this.errore(`questo valore è "${this.mostraTipo(tOggetto)}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }"`, expr);
+        if (eMeta(tOggetto)) {
+          // struttura non ancora determinata: il campo la determina se
+          // una sola struttura dichiarata ha quel campo
+          const candidate = [...this.strutture.entries()]
+            .filter(([, def]) => def.campi.some((c) => c.nome === expr.campo));
+          if (candidate.length === 1) {
+            const [nomeTipo, def] = candidate[0];
+            this.legaMeta(tOggetto, nomeTipo, expr, `campo "${expr.campo}"`);
+            expr.indiceCampo = def.campi.findIndex((c) => c.nome === expr.campo);
+            expr.nomeTipoStruttura = nomeTipo;
+            return def.campi[expr.indiceCampo].tipo;
+          }
+          this.errore(`non riesco a determinare la struttura di questo valore dal campo "${expr.campo}": annota il contenitore da cui viene`, expr);
+        }
         const def = this.strutture.get(tOggetto);
         if (!def)
-          this.errore(`puoi leggere un campo solo da una struttura, non da ${tOggetto}`, expr);
+          this.errore(`puoi leggere un campo solo da una struttura, non da ${this.mostraTipo(tOggetto)}`, expr);
         const indice = def.campi.findIndex((c) => c.nome === expr.campo);
         if (indice < 0)
           this.errore(`la struttura ${tOggetto} non ha un campo "${expr.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, expr);
@@ -718,9 +1089,14 @@ class ControlloreTipi {
         return def.campi[indice].tipo;
       }
       case 'prova': {
-        const t = this.tipoDi(expr.expr, ambiente, contesto);
+        let t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (eMeta(t)) {
+          const dentro = this.nuovaMeta(expr, 'valore di successo');
+          this.legaMeta(t, `esito[${dentro}]`, expr, '"prova"');
+          t = `esito[${dentro}]`;
+        }
         if (!eEsito(t))
-          this.errore(`"prova" vuole un esito[...], non ${t}: esempio x = prova dividi(10, 2)`, expr);
+          this.errore(`"prova" vuole un esito[...], non ${this.mostraTipo(t)}: esempio x = prova dividi(10, 2)`, expr);
         if (!contesto.inFunzione)
           this.errore('"prova" si usa solo dentro una funzione che restituisce un esito[...]: nel programma principale gestisci l\'esito con "scegli"', expr);
         if (!eEsito(contesto.tipoRestituito))
@@ -729,15 +1105,20 @@ class ControlloreTipi {
         return dentroEsito(t);
       }
       case 'lista': {
-        if (!expr.elementi.length) return 'lista[sconosciuto]';
+        if (!expr.elementi.length) {
+          expr.tipoElemento = this.nuovaMeta(expr, 'elemento di lista vuota');
+          return `lista[${expr.tipoElemento}]`;
+        }
         let elemento = this.tipoDi(expr.elementi[0], ambiente, contesto);
         for (const e of expr.elementi.slice(1)) {
           const t = this.tipoDi(e, ambiente, contesto);
-          const unito = unifica(elemento, t);
+          const unito = this.joinTipi(elemento, t, expr, 'elementi di lista');
           if (!unito)
-            this.errore(`lista con tipi misti (${elemento} e ${t}): in Dante una lista ha un solo tipo`, expr);
+            this.errore(`lista con tipi misti (${this.mostraTipo(elemento)} e ${this.mostraTipo(t)}): in Dante una lista ha un solo tipo`, expr);
           elemento = unito;
         }
+        if (elemento === 'niente')
+          elemento = `forse ${this.nuovaMeta(expr, 'elemento di lista')}`;
         expr.tipoElemento = elemento;
         return `lista[${elemento}]`;
       }
@@ -748,29 +1129,53 @@ class ControlloreTipi {
         expr.tipoOggetto = t;
         if (eDizionario(t)) {
           const [chiave, valore] = partiDizionario(t);
-          if (chiave !== 'sconosciuto' && ti !== chiave)
-            this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${ti}`, expr.indice);
-          // chiave assente = niente: leggere un dizionario dà un forse.
-          // Se il valore è già forse V, chiave assente e valore niente
-          // coincidono: il risultato è forse V, mai "forse forse V" (C-01)
-          return eForse(valore) ? valore : `forse ${valore}`;
+          if (!this.uguaglia(chiave, ti, expr.indice, 'chiave di dizionario'))
+            this.errore(`la chiave di questo dizionario deve essere ${this.mostraTipo(chiave)}, non ${this.mostraTipo(ti)}`, expr.indice);
+          // chiave assente = niente: leggere un dizionario dà un forse
+          // (appiattito: mai "forse forse V", C-01; con meta dentro il
+          // forse esterno resta finché la meta non si risolve)
+          return eForse(valore) && !contieneMeta(valore) ? valore : `forse ${valore}`;
         }
-        if (ti !== 'numero')
-          this.errore(`l'indice di una lista deve essere un numero, non ${ti}`, expr.indice);
-        if (eLista(t)) return dentroLista(t);
-        if (t === 'testo') return 'testo';
+        if (eLista(t) || t === 'testo') {
+          if (!this.assegnabile('numero', ti, expr.indice, 'indice di lista'))
+            this.errore(`l'indice di una lista deve essere un numero, non ${this.mostraTipo(ti)}`, expr.indice);
+          return eLista(t) ? dentroLista(t) : 'testo';
+        }
+        if (eMeta(t)) {
+          const risultato = this.nuovaMeta(expr, 'elemento letto');
+          const sorgente = t, indice = ti;
+          this.obbligazione(expr,
+            'puoi prendere un elemento solo da una lista, un dizionario o un testo: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
+            (c) => {
+              const st = c.zonka(sorgente);
+              return eLista(st) || st === 'testo' || eDizionario(st);
+            },
+            (c) => {
+              const st = c.zonka(sorgente);
+              const atteso = eLista(st) ? dentroLista(st) : st === 'testo' ? 'testo'
+                : eDizionario(st) ? `forse ${partiDizionario(st)[1]}` : null;
+              if (atteso && c.zonka(risultato) !== atteso) {
+                c.legaMeta(risultato, atteso, expr, 'elemento letto');
+                return true;
+              }
+              return false;
+            });
+          return risultato;
+        }
         if (eForse(t))
-          this.errore(`questo valore è "${t}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }"`, expr);
-        this.errore(`puoi prendere un elemento solo da una lista o un testo, non da ${t}`, expr);
+          this.errore(`questo valore è "${this.mostraTipo(t)}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }"`, expr);
+        this.errore(`puoi prendere un elemento solo da una lista o un testo, non da ${this.mostraTipo(t)}`, expr);
         break;
       }
       case 'unaria': {
         const t = this.tipoDi(expr.expr, ambiente, contesto);
         if (expr.op === 'non') {
-          if (t !== 'booleano') this.errore(`"non" vuole un booleano, non ${t}`, expr);
+          if (!this.assegnabile('booleano', t, expr, '"non"'))
+            this.errore(`"non" vuole un booleano, non ${this.mostraTipo(t)}`, expr);
           return 'booleano';
         }
-        if (t !== 'numero') this.errore(`non posso cambiare segno a ${t}`, expr);
+        if (!this.assegnabile('numero', t, expr, 'cambio di segno'))
+          this.errore(`non posso cambiare segno a ${this.mostraTipo(t)}`, expr);
         return 'numero';
       }
       case 'binaria': {
@@ -779,8 +1184,9 @@ class ControlloreTipi {
           const ambDx = copiaAmbiente(ambiente);
           this.restringi(expr.sx, ambDx, expr.op === 'e');
           const dx = this.tipoDi(expr.dx, ambDx, contesto);
-          if (sx !== 'booleano' || dx !== 'booleano')
-            this.errore(`"${expr.op}" collega valori booleani, non ${sx} e ${dx}`, expr);
+          if (!this.assegnabile('booleano', sx, expr, `"${expr.op}"`) ||
+              !this.assegnabile('booleano', dx, expr, `"${expr.op}"`))
+            this.errore(`"${expr.op}" collega valori booleani, non ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}`, expr);
           return 'booleano';
         }
         const sx = this.tipoDi(expr.sx, ambiente, contesto);
@@ -789,35 +1195,85 @@ class ControlloreTipi {
       }
       case 'chiamata': return this.tipoChiamata(expr, ambiente, contesto);
     }
-    return 'sconosciuto';
+    this.errore('espressione non riconosciuta dal controllo dei tipi', expr);
   }
   tipoBinaria(op, sx, dx, nodo) {
     if (op === '==' || op === '!=') {
-      const ok = sx === dx || sx === 'niente' || dx === 'niente' ||
-        (eForse(sx) && compatibile(sx, dx)) || (eForse(dx) && compatibile(dx, sx)) ||
-        (eLista(sx) && eLista(dx) && compatibile(sx, dx)) ||
-        (eDizionario(sx) && eDizionario(dx) && compatibile(sx, dx)) ||
-        (eEsito(sx) && eEsito(dx) && compatibile(sx, dx));
+      if (sx === 'niente' || dx === 'niente') return 'booleano';
+      const contenitore = (t) => eLista(t) || eDizionario(t) || eEsito(t);
+      if (contenitore(sx) || contenitore(dx)) {
+        // uguaglianza tra contenitori: invariante, vincola le meta
+        if (!this.uguaglia(sx, dx, nodo, 'confronto di uguaglianza'))
+          this.errore(`non posso confrontare ${this.mostraTipo(sx)} con ${this.mostraTipo(dx)}: tipi diversi`, nodo);
+        return 'booleano';
+      }
+      if (contieneMeta(sx) || contieneMeta(dx)) {
+        // scalare non determinato: obbligazione differita, non legame
+        // esatto (x[0] == 1 non impedisce poi aggiungi(x, niente))
+        const a = sx, b = dx;
+        this.obbligazione(nodo,
+          `non posso confrontare ${this.mostraTipo(a)} con ${this.mostraTipo(b)}: tipi diversi, annota il contenitore da cui viene il valore`,
+          (c) => {
+            const za = c.zonka(a), zb = c.zonka(b);
+            return za === zb || compatibile(za, zb) || compatibile(zb, za);
+          });
+        return 'booleano';
+      }
+      const ok = sx === dx ||
+        (eForse(sx) && compatibile(sx, dx)) || (eForse(dx) && compatibile(dx, sx));
       if (!ok) this.errore(`non posso confrontare ${sx} con ${dx}: tipi diversi`, nodo);
       return 'booleano';
     }
     if (eForse(sx) || eForse(dx) || sx === 'niente' || dx === 'niente') {
       const colpevole = eForse(sx) ? sx : eForse(dx) ? dx : 'niente';
-      this.errore(`questo valore è "${colpevole}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }" oppure usa oppure(x, valore_di_riserva)`, nodo);
+      this.errore(`questo valore è "${this.mostraTipo(colpevole)}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }" oppure usa oppure(x, valore_di_riserva)`, nodo);
     }
     if (op === '+') {
-      if (sx === 'numero' && dx === 'numero') return 'numero';
-      if ((sx === 'testo' && (dx === 'testo' || dx === 'numero')) ||
-          (sx === 'numero' && dx === 'testo')) return 'testo';
+      const risultato = (a, b) =>
+        a === 'numero' && b === 'numero' ? 'numero'
+        : (a === 'testo' && (b === 'testo' || b === 'numero')) ||
+          (a === 'numero' && b === 'testo') ? 'testo' : null;
+      const concreto = risultato(sx, dx);
+      if (concreto) return concreto;
+      if (contieneMeta(sx) || contieneMeta(dx)) {
+        const gamma = this.nuovaMeta(nodo, 'risultato di "+"');
+        const a = sx, b = dx;
+        this.obbligazione(nodo,
+          `non posso sommare ${this.mostraTipo(a)} e ${this.mostraTipo(b)}: il + unisce numeri, oppure testi. Annota il contenitore da cui viene il valore, esempio x: lista[numero] = []`,
+          (c) => risultato(c.zonka(a), c.zonka(b)) !== null,
+          (c) => {
+            const r = risultato(c.zonka(a), c.zonka(b));
+            if (r && c.zonka(gamma) !== r) { c.legaMeta(gamma, r, nodo, 'risultato di "+"'); return true; }
+            return false;
+          });
+        return gamma;
+      }
       this.errore(`non posso sommare ${sx} e ${dx}: il + unisce numeri, oppure testi (un numero si unisce a un testo; per gli altri tipi usa testo(...))`, nodo);
     }
     if (['>', '<', '>=', '<='].includes(op)) {
-      if (!((sx === 'numero' && dx === 'numero') || (sx === 'testo' && dx === 'testo')))
-        this.errore(`non posso confrontare ${sx} con ${dx}: i confronti di ordine vogliono due numeri o due testi`, nodo);
-      return 'booleano';
+      if ((sx === 'numero' && dx === 'numero') || (sx === 'testo' && dx === 'testo'))
+        return 'booleano';
+      if (eMeta(sx) && (dx === 'numero' || dx === 'testo')) {
+        this.legaMeta(sx, dx, nodo, 'confronto di ordine'); return 'booleano';
+      }
+      if (eMeta(dx) && (sx === 'numero' || sx === 'testo')) {
+        this.legaMeta(dx, sx, nodo, 'confronto di ordine'); return 'booleano';
+      }
+      if (contieneMeta(sx) || contieneMeta(dx)) {
+        const a = sx, b = dx;
+        this.obbligazione(nodo,
+          `non posso confrontare ${this.mostraTipo(a)} con ${this.mostraTipo(b)}: i confronti di ordine vogliono due numeri o due testi, annota il contenitore da cui viene il valore`,
+          (c) => {
+            const za = c.zonka(a), zb = c.zonka(b);
+            return (za === 'numero' && zb === 'numero') || (za === 'testo' && zb === 'testo');
+          });
+        return 'booleano';
+      }
+      this.errore(`non posso confrontare ${sx} con ${dx}: i confronti di ordine vogliono due numeri o due testi`, nodo);
     }
-    if (sx !== 'numero' || dx !== 'numero')
-      this.errore(`l'operazione "${op}" vuole numeri, non ${sx} e ${dx}`, nodo);
+    if (!this.assegnabile('numero', sx, nodo, `operazione "${op}"`) ||
+        !this.assegnabile('numero', dx, nodo, `operazione "${op}"`))
+      this.errore(`l'operazione "${op}" vuole numeri, non ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}`, nodo);
     return 'numero';
   }
   tipoChiamata(expr, ambiente, contesto) {
@@ -836,8 +1292,8 @@ class ControlloreTipi {
         this.errore(`la variante ${expr.oggetto.nome}.${variante.nome} vuole ${variante.tipi.length} valori (${variante.tipi.join(', ') || 'nessuno'}), ne hai dati ${expr.argomenti.length}`, expr);
       expr.argomenti.forEach((a, i) => {
         const t = this.tipoDi(a, ambiente, contesto);
-        if (!compatibile(variante.tipi[i], t))
-          this.errore(`valore ${i + 1} di ${expr.oggetto.nome}.${variante.nome}: serve ${variante.tipi[i]}, hai dato ${t}`, a);
+        if (!this.assegnabile(variante.tipi[i], t, a, `valore di ${expr.oggetto.nome}.${variante.nome}`))
+          this.errore(`valore ${i + 1} di ${expr.oggetto.nome}.${variante.nome}: serve ${variante.tipi[i]}, hai dato ${this.mostraTipo(t)}`, a);
       });
       expr.varianteInfo = { nomeTipo: expr.oggetto.nome, variante: variante.nome, indice, tipi: variante.tipi };
       return expr.oggetto.nome;
@@ -855,8 +1311,8 @@ class ControlloreTipi {
         if (!campo)
           this.errore(`la struttura ${expr.nome} non ha un campo "${arg.nome}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, arg);
         const t = this.tipoDi(arg.valore, ambiente, contesto);
-        if (!compatibile(campo.tipo, t))
-          this.errore(`campo "${arg.nome}" di ${expr.nome}: serve ${campo.tipo}, hai dato ${t}`, arg.valore);
+        if (!this.assegnabile(campo.tipo, t, arg.valore, `campo "${arg.nome}" di ${expr.nome}`))
+          this.errore(`campo "${arg.nome}" di ${expr.nome}: serve ${campo.tipo}, hai dato ${this.mostraTipo(t)}`, arg.valore);
         dati.set(arg.nome, arg.valore);
       }
       const mancanti = def.campi.filter((c) => !dati.has(c.nome));
@@ -880,96 +1336,175 @@ class ControlloreTipi {
         const firmaP = PRIMITIVE[nome];
         arity(firmaP.argomenti.length);
         tipiArg.forEach((t, i) => {
-          if (!compatibile(firmaP.argomenti[i], t))
-            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${t}`, expr);
+          if (!this.assegnabile(firmaP.argomenti[i], t, expr.argomenti[i], `argomento di "${nome.replace(/^_/, '')}"`))
+            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${this.mostraTipo(t)}`, expr);
         });
         return firmaP.restituisce;
       }
       if (nome === '_inverti' || nome === '_ordina' || nome === '_primo' || nome === '_ultimo') {
         arity(1);
-        if (!eLista(tipiArg[0]))
-          this.errore(`"${nome.slice(1)}" vuole una lista, non ${tipiArg[0]}`, expr);
-        if (nome === '_ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipiArg[0])))
-          this.errore(`"ordina" ordina liste di numeri o di testi, non ${tipiArg[0]}`, expr);
-        if (nome === '_primo' || nome === '_ultimo') {
-          // lista vuota = niente: come la lettura da dizionario (C-01),
-          // su lista[forse V] il risultato è forse V, mai "forse forse V"
-          const elemento = dentroLista(tipiArg[0]);
-          return eForse(elemento) ? elemento : `forse ${elemento}`;
+        let tipoLista = tipiArg[0];
+        if (eMeta(tipoLista)) {
+          const elemento = this.nuovaMeta(expr, 'elemento di lista');
+          this.legaMeta(tipoLista, `lista[${elemento}]`, expr, `"${nome.slice(1)}"`);
+          tipoLista = `lista[${elemento}]`;
         }
-        return tipiArg[0];
+        if (!eLista(tipoLista))
+          this.errore(`"${nome.slice(1)}" vuole una lista, non ${this.mostraTipo(tipiArg[0])}`, expr);
+        const elemento = dentroLista(tipoLista);
+        if (nome === '_ordina') {
+          if (contieneMeta(elemento))
+            this.obbligazione(expr,
+              `"ordina" ordina liste di numeri o di testi: annota la lista, esempio x: lista[numero] = []`,
+              (c) => ['numero', 'testo'].includes(c.zonka(elemento)));
+          else if (!['numero', 'testo'].includes(elemento))
+            this.errore(`"ordina" ordina liste di numeri o di testi, non ${this.mostraTipo(tipoLista)}`, expr);
+        }
+        if (nome === '_primo' || nome === '_ultimo')
+          return eForse(elemento) && !contieneMeta(elemento) ? elemento : `forse ${elemento}`;
+        return tipoLista;
       }
       switch (nome) {
-        case 'lunghezza':
+        case 'lunghezza': {
           arity(1);
-          if (!eLista(tipiArg[0]) && !eDizionario(tipiArg[0]) && tipiArg[0] !== 'testo')
-            this.errore(`lunghezza() vuole una lista, un testo o un dizionario, non ${tipiArg[0]}`, expr);
+          const t = tipiArg[0];
+          if (contieneMeta(t) && !eLista(t) && !eDizionario(t))
+            this.obbligazione(expr,
+              'lunghezza() vuole una lista, un testo o un dizionario: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
+              (c) => { const z = c.zonka(t); return eLista(z) || eDizionario(z) || z === 'testo'; });
+          else if (!eLista(t) && !eDizionario(t) && t !== 'testo')
+            this.errore(`lunghezza() vuole una lista, un testo o un dizionario, non ${this.mostraTipo(t)}`, expr);
           return 'numero';
+        }
         case 'successo':
           arity(1);
           // successo(niente) vale per esito[forse T]: il tipo si raffina
           // dall'assegnazione/ritorno, come errore(...)
-          if (tipiArg[0] === 'niente') return 'esito[forse sconosciuto]';
+          if (tipiArg[0] === 'niente')
+            return `esito[forse ${this.nuovaMeta(expr, 'valore di successo')}]`;
           return `esito[${tipiArg[0]}]`;
         case 'errore':
           arity(1);
-          if (tipiArg[0] !== 'testo')
-            this.errore(`errore() vuole un messaggio di testo, non ${tipiArg[0]}`, expr);
-          return 'esito[sconosciuto]';
-        case 'chiavi':
+          if (!this.assegnabile('testo', tipiArg[0], expr.argomenti[0], 'messaggio di errore()'))
+            this.errore(`errore() vuole un messaggio di testo, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          return `esito[${this.nuovaMeta(expr, 'valore di successo')}]`;
+        case 'chiavi': {
           arity(1);
-          if (!eDizionario(tipiArg[0]))
-            this.errore(`chiavi() vuole un dizionario, non ${tipiArg[0]}`, expr);
-          return `lista[${partiDizionario(tipiArg[0])[0]}]`;
+          let t = tipiArg[0];
+          if (eMeta(t)) {
+            const chiave = this.nuovaMeta(expr, 'chiave di dizionario');
+            const valore = this.nuovaMeta(expr, 'valore di dizionario');
+            this.legaMeta(t, `dizionario[${chiave}, ${valore}]`, expr, 'chiavi()');
+            t = `dizionario[${chiave}, ${valore}]`;
+          }
+          if (!eDizionario(t))
+            this.errore(`chiavi() vuole un dizionario, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          return `lista[${partiDizionario(t)[0]}]`;
+        }
         case 'contiene': case 'rimuovi': {
           arity(2);
-          if (!eDizionario(tipiArg[0]))
-            this.errore(`${nome}() vuole un dizionario come primo argomento, non ${tipiArg[0]}`, expr);
-          const chiave = partiDizionario(tipiArg[0])[0];
-          if (chiave !== 'sconosciuto' && tipiArg[1] !== chiave)
-            this.errore(`${nome}(): la chiave deve essere ${chiave}, hai dato ${tipiArg[1]}`, expr);
+          let t = tipiArg[0];
+          if (eMeta(t)) {
+            const chiave = this.nuovaMeta(expr, 'chiave di dizionario');
+            const valore = this.nuovaMeta(expr, 'valore di dizionario');
+            this.legaMeta(t, `dizionario[${chiave}, ${valore}]`, expr, `${nome}()`);
+            t = `dizionario[${chiave}, ${valore}]`;
+          }
+          if (!eDizionario(t))
+            this.errore(`${nome}() vuole un dizionario come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          const chiave = partiDizionario(t)[0];
+          if (!this.uguaglia(chiave, tipiArg[1], expr.argomenti[1], `chiave di ${nome}()`))
+            this.errore(`${nome}(): la chiave deve essere ${this.mostraTipo(chiave)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr);
           return 'booleano';
         }
         case 'aggiungi': {
           arity(2);
-          if (!eLista(tipiArg[0]))
-            this.errore(`aggiungi() vuole una lista come primo argomento, non ${tipiArg[0]}`, expr);
-          const elemento = dentroLista(tipiArg[0]);
-          if (elemento !== 'sconosciuto' && !compatibile(elemento, tipiArg[1]))
-            this.errore(`la lista è di tipo ${tipiArg[0]}, non puoi aggiungerci un ${tipiArg[1]}`, expr);
-          if (elemento === 'sconosciuto' && expr.argomenti[0].tipo === 'nome' &&
-              ambiente.get(expr.argomenti[0].nome) === 'lista[sconosciuto]')
-            ambiente.set(expr.argomenti[0].nome, `lista[${tipiArg[1]}]`);
-          return elemento === 'sconosciuto' ? `lista[${tipiArg[1]}]` : tipiArg[0];
+          let tipoLista = tipiArg[0];
+          if (eMeta(tipoLista)) {
+            const elemento = this.nuovaMeta(expr, 'elemento di lista');
+            this.legaMeta(tipoLista, `lista[${elemento}]`, expr, 'aggiungi()');
+            tipoLista = `lista[${elemento}]`;
+          }
+          if (!eLista(tipoLista))
+            this.errore(`aggiungi() vuole una lista come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          const elemento = dentroLista(tipoLista);
+          if (!this.assegnabile(elemento, tipiArg[1], expr.argomenti[1], 'elemento aggiunto con aggiungi()'))
+            this.errore(`la lista è di tipo ${this.mostraTipo(tipoLista)}, non puoi aggiungerci un ${this.mostraTipo(tipiArg[1])}`, expr);
+          return tipoLista;
         }
-        case 'numero':
+        case 'numero': {
           arity(1);
-          if (tipiArg[0] !== 'testo' && tipiArg[0] !== 'numero')
-            this.errore(`numero() converte un testo in numero, non ${tipiArg[0]}`, expr);
+          const t = tipiArg[0];
+          if (contieneMeta(t))
+            this.obbligazione(expr,
+              'numero() converte un testo in numero: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
+              (c) => ['testo', 'numero'].includes(c.zonka(t)));
+          else if (t !== 'testo' && t !== 'numero')
+            this.errore(`numero() converte un testo in numero, non ${t}`, expr);
           return 'numero';
-        case 'testo':
+        }
+        case 'testo': {
           arity(1);
-          if (!['numero', 'testo', 'booleano'].includes(tipiArg[0]))
-            this.errore(`testo() converte numero, testo o booleano, non ${tipiArg[0]}`, expr);
+          const t = tipiArg[0];
+          if (contieneMeta(t))
+            this.obbligazione(expr,
+              'testo() converte numero, testo o booleano: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
+              (c) => ['numero', 'testo', 'booleano'].includes(c.zonka(t)));
+          else if (!['numero', 'testo', 'booleano'].includes(t))
+            this.errore(`testo() converte numero, testo o booleano, non ${t}`, expr);
           return 'testo';
+        }
         case 'casuale':
           arity(2);
-          if (tipiArg[0] !== 'numero' || tipiArg[1] !== 'numero')
-            this.errore(`casuale() vuole due numeri (minimo e massimo), non ${tipiArg[0]} e ${tipiArg[1]}`, expr);
+          if (!this.assegnabile('numero', tipiArg[0], expr.argomenti[0], 'minimo di casuale()') ||
+              !this.assegnabile('numero', tipiArg[1], expr.argomenti[1], 'massimo di casuale()'))
+            this.errore(`casuale() vuole due numeri (minimo e massimo), non ${this.mostraTipo(tipiArg[0])} e ${this.mostraTipo(tipiArg[1])}`, expr);
           return 'numero';
         case 'arrotonda':
           arity(1);
-          if (tipiArg[0] !== 'numero')
-            this.errore(`arrotonda() vuole un numero, non ${tipiArg[0]}`, expr);
+          if (!this.assegnabile('numero', tipiArg[0], expr.argomenti[0], 'argomento di arrotonda()'))
+            this.errore(`arrotonda() vuole un numero, non ${this.mostraTipo(tipiArg[0])}`, expr);
           return 'numero';
         case 'oppure': {
           arity(2);
           if (tipiArg[0] === 'niente') return tipiArg[1];
-          if (!eForse(tipiArg[0]))
-            this.errore(`oppure() vuole un valore "forse ..." come primo argomento, non ${tipiArg[0]}`, expr);
-          if (!compatibile(dentroForse(tipiArg[0]), tipiArg[1]))
-            this.errore(`oppure(): la riserva deve essere ${dentroForse(tipiArg[0])}, hai dato ${tipiArg[1]}`, expr);
-          return dentroForse(tipiArg[0]);
+          let tipoForse = tipiArg[0];
+          if (eMeta(tipoForse)) {
+            const dentro = this.nuovaMeta(expr, 'valore presente');
+            this.legaMeta(tipoForse, `forse ${dentro}`, expr, 'oppure()');
+            tipoForse = `forse ${dentro}`;
+          }
+          if (!eForse(tipoForse))
+            this.errore(`oppure() vuole un valore "forse ..." come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          const dentro = dentroForse(tipoForse);
+          if (tipiArg[1] === 'niente') return tipoForse;
+          if (!this.assegnabile(dentro, tipiArg[1], expr.argomenti[1], 'riserva di oppure()'))
+            this.errore(`oppure(): la riserva deve essere ${this.mostraTipo(dentro)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr);
+          if (!contieneMeta(dentro)) return dentro;
+          // forma nota (lista[α], dizionario[α, β], forse dizionario[…]):
+          // il risultato condivide le stesse metavariabili, così gli usi
+          // vincolano direttamente il contenitore originale (A1)
+          if (!eMeta(dentro)) return eForse(dentro) ? dentroForse(dentro) : dentro;
+          // dentro è una meta libera che può risolversi forse T
+          // (inserimenti niente+T): il risultato di oppure non è mai
+          // niente, quindi T senza forse, legato a risoluzione avvenuta
+          const gamma = this.nuovaMeta(expr, 'risultato di oppure()');
+          this.obbligazione(expr, 'oppure(): riserva incompatibile', () => true,
+            (c) => {
+              const z = c.zonka(dentro);
+              const atteso = eForse(z) ? dentroForse(z) : z;
+              if (c.zonka(gamma) !== atteso) {
+                // se gli usi hanno già legato gamma a un tipo
+                // incompatibile (es. aggiungi su un dizionario), è un
+                // conflitto statico, non un legame da ignorare (A1)
+                if (!c.legaMeta(gamma, atteso, expr, 'risultato di oppure()'))
+                  c.erroreConflitto(c.radiceMeta(gamma), expr,
+                    `il risultato di oppure() è ${atteso}, non può essere usato come ${c.zonka(gamma)}.`);
+                return true;
+              }
+              return false;
+            });
+          return gamma;
         }
       }
     }
@@ -981,8 +1516,8 @@ class ControlloreTipi {
     }
     arity(firma.parametri.length);
     tipiArg.forEach((t, i) => {
-      if (!compatibile(firma.parametri[i], t))
-        this.errore(`argomento ${i + 1} di "${nome}": serve ${firma.parametri[i]}, hai dato ${t}`, expr);
+      if (!this.assegnabile(firma.parametri[i], t, expr.argomenti[i], `argomento di "${nome}"`))
+        this.errore(`argomento ${i + 1} di "${nome}": serve ${firma.parametri[i]}, hai dato ${this.mostraTipo(t)}`, expr);
     });
     expr.firma = firma;
     return firma.restituisce;

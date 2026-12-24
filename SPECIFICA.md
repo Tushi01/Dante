@@ -1,10 +1,14 @@
-# Specifica di Dante (v1.0)
+# Specifica di Dante (v1.1)
 
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.3**
-(`dante versione` stampa `Dante 1.0.3`). Da 1.0 le API pubbliche sono
+**Versione specifica: 1.1. Versione linguaggio/strumenti: 1.1.0**
+(`dante versione` stampa `Dante 1.1.0`). La 1.1 chiude il buco di
+soundness A1 con un'eccezione di compatibilità dichiarata
+(`docs/COMPATIBILITA.md`): programmi che mescolavano tipi attraverso
+alias di contenitori vuoti, prima accettati per errore, ora sono
+rifiutati dal controllo statico. Da 1.0 le API pubbliche sono
 congelate dentro la major 1: elenco in `docs/API.md`, policy in
 `docs/COMPATIBILITA.md`, limiti e NOT TESTED in `docs/LIMITI.md`.
 Questa specifica descrive **solo** ciò che è implementato e testato
@@ -29,7 +33,7 @@ il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/5
 piattaforme, installazione verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
 strumenti sono testati, la compilazione nativa resta **NOT TESTED**
-(vedi sotto e `docs/LIMITI.md`). 1.0.3 è la versione corrente (patch di correttezza, vedi CHANGELOG).
+(vedi sotto e `docs/LIMITI.md`). 1.1.0 è la versione corrente (minor A1, vedi CHANGELOG).
 
 ## Grammatica
 
@@ -132,9 +136,19 @@ per interprete e compilatore.
   rami (`se`/`altrimenti` completi o `restituisci` finale), altrimenti è
   un errore statico.
 - Le liste hanno un solo tipo di elemento: `[1, "due"]` è un errore;
-  `[1, niente]` è `lista[forse numero]`. `x = []` ha elemento sconosciuto
-  finché `aggiungi(x, ...)` o una riassegnazione lo raffina; con annotazione
-  (`x: lista[numero] = []`) il tipo è subito noto.
+  `[1, niente]` è `lista[forse numero]`. `x = []` nasce con un tipo di
+  elemento da determinare, **condiviso da tutti gli alias**: annotazioni,
+  `aggiungi`, assegnazioni, parametri, ritorni e letture lo determinano
+  insieme; usi incompatibili sono un errore statico che cita entrambe le
+  posizioni, mai una divergenza silenziosa interprete/nativo. Se nessun
+  uso lo determina, vale il default `numero` (come i parametri senza
+  annotazione); l'annotazione (`x: lista[numero] = []`) resta sempre
+  possibile ed è obbligatoria solo per una `pubblica` il cui tipo non è
+  determinato dentro il modulo. `aggiungi(x, niente)` e
+  `aggiungi(x, 1)`, in ogni ordine, danno `lista[forse numero]`.
+  Contenere se stesso (`x = []; aggiungi(x, x)`) è rifiutato: usa una
+  struttura ricorsiva. Stessa regola per `{}`, `errore(...)` e
+  `successo(niente)`.
 - Condizioni di `se`/`mentre`: solo `booleano` (niente verità implicita).
 - `+`: numero+numero, testo+testo, testo+numero, numero+testo (il numero
   si formatta come in `scrivi`). Altri tipi: errore, usa `testo(...)`.
@@ -239,8 +253,12 @@ per prodotto in prezzi { scrivi prodotto }
 - Tipo `dizionario[K, V]`: chiave solo `testo`, `numero` o `booleano`;
   un solo tipo di chiave e di valore (letterali misti: errore; valori
   `niente` misti a valori veri danno `forse V`, come le liste).
-  `{}` vuoto prende il tipo dall'annotazione o si raffina con la prima
-  assegnazione a chiave, come `[]` con `aggiungi`.
+  `{}` vuoto nasce con tipi di chiave e valore da determinare, condivisi
+  da tutti gli alias e determinati da tutti gli usi insieme, come `[]`
+  (default `numero` se irrisolti, annotazione obbligatoria solo per
+  `pubblica` irrisolta nel modulo). I contenitori mutabili sono
+  invarianti: `dizionario[K, V]` non è assegnabile a
+  `dizionario[K, forse V]`.
 - Leggere `d[chiave]` dà **`forse V`**: chiave assente = `niente`, mai
   un errore e mai null. Scrivere `d[chiave] = valore` inserisce o
   sostituisce (la posizione di inserimento resta la prima).
@@ -484,7 +502,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.0.3` | 0 |
+| `dante versione` | `Dante 1.1.0` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti e righe vuote (massimo una).

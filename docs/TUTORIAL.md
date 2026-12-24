@@ -1,4 +1,4 @@
-# Tutorial di Dante (v1.0)
+# Tutorial di Dante (v1.1)
 
 Dante è un linguaggio di programmazione con sintassi in italiano: parole
 chiave corte, blocchi con graffe come Rust e Go, tipi statici sicuri,

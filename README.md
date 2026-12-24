@@ -15,7 +15,7 @@ se voto >= 18 {
 }
 ```
 
-**Versione 1.0.3** (specifica v1.0): API pubbliche congelate dentro la
+**Versione 1.1.0** (specifica v1.1): API pubbliche congelate dentro la
 major 1 ([docs/API.md](docs/API.md)), policy in
 [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
 TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
@@ -39,7 +39,7 @@ NOT TESTED, interprete e strumenti funzionano).
 ```sh
 # Linux/macOS, dal repository o dal tarball di release:
 sh installa.sh                # in ~/.local (o --prefisso CARTELLA)
-dante versione                # Dante 1.0.3
+dante versione                # Dante 1.1.0
 
 # Windows (PowerShell), dal repository o dallo zip di release:
 # .\installa.ps1              # in %LOCALAPPDATA%\Dante
@@ -91,7 +91,7 @@ memoria automatica a conteggio dei riferimenti verificata con sanitizer.
 
 ## Stato e limiti
 
-**v1.0.3** (patch di correttezza dopo audit tecnico completo, vedi CHANGELOG): tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
+**v1.1.0** (minor con eccezione dichiarata: chiude il buco di soundness A1 `sconosciuto` + aliasing con metavariabili e vincoli, vedi CHANGELOG): tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
 frontend modulare + IR, backend C, runtime/memoria a conteggio dei
 riferimenti, funzionalità general purpose, esperienza sviluppatore,
 ecosistema, stabilità con specifica/API congelate, CI multipiattaforma
@@ -115,7 +115,7 @@ installazione verificata su Linux, macOS e Windows, release
 deterministica verificata in CI. Su Windows interprete e strumenti
 sono testati, la compilazione nativa resta **NOT TESTED**
 (`elenca_cartella`/`crea_cartella` nativi sono stub). Con questa
-verifica **1.0.3 è la versione corrente**; la CI della 1.0.3 è verificata nel CHANGELOG.
+verifica **1.1.0 è la versione corrente**; la CI della 1.1.0 è verificata nel CHANGELOG.
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.
 

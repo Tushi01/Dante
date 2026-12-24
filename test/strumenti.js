@@ -37,8 +37,8 @@ function eseguiStrumenti() {
 
   // ---------- CLI: sottocomandi e compatibilità 0.6 ----------
   prova('cli: versione e --versione', () => {
-    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.0.3');
-    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.0.3');
+    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.1.0');
+    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.1.0');
     assert.strictEqual(cli(['-v']).status, 0);
   });
   prova('cli: aiuto elenca i sottocomandi', () => {

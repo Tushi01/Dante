@@ -59,7 +59,8 @@ class GeneratoreFunzione {
       temp = this.emetti('forse_valore', { operandi: [temp], tipiOperandi: [tipoSlot], tipo: tipoAtteso, span });
       tipo = tipoAtteso;
     } else if (tipoAtteso && tipo !== tipoAtteso && compatibile(tipoAtteso, tipo)) {
-      // es. slot lista[sconosciuto] raffinata da aggiungi: copia tipizzata
+      // conversione immutabile residua (esito[T] -> esito[forse T]):
+      // stessa rappresentazione, copia tipizzata esplicita
       temp = this.emetti('copia', { operandi: [temp], tipiOperandi: [tipo], tipo: tipoAtteso, span });
       tipo = tipoAtteso;
     }
@@ -106,8 +107,8 @@ class GeneratoreFunzione {
     });
     return ricariche.map((ricarica) => ricarica());
   }
-  // rende esplicita la conversione verso il tipo atteso (forse, contenitori
-  // vuoti non raffinati, errore(...) verso esito[T])
+  // rende esplicita la conversione verso il tipo atteso (forse, esito[T]
+  // verso esito[forse T]); i contenitori mutabili sono invarianti
   converti(valore, atteso, span) {
     if (!atteso || valore.tipo === atteso) return valore;
     if (eForse(atteso)) {
@@ -117,17 +118,13 @@ class GeneratoreFunzione {
         return { temp: this.emetti('crea_forse', { operandi: [dentro.temp], tipiOperandi: [dentro.tipo], tipo: atteso, span }), tipo: atteso };
       return valore;
     }
-    if ((eLista(atteso) && valore.tipo === 'lista[sconosciuto]') ||
-        (eDizionario(atteso) && valore.tipo === 'dizionario[sconosciuto, sconosciuto]') ||
-        (eEsito(atteso) && valore.tipo === 'esito[sconosciuto]') ||
-        (eDizionario(atteso) && eDizionario(valore.tipo) && compatibile(atteso, valore.tipo)) ||
-        (eEsito(atteso) && eEsito(valore.tipo) && compatibile(atteso, valore.tipo)))
+    if (eEsito(atteso) && eEsito(valore.tipo) && compatibile(atteso, valore.tipo))
       return { temp: this.emetti('copia', { operandi: [valore.temp], tipiOperandi: [valore.tipo], tipo: atteso, span }), tipo: atteso };
     return valore;
   }
   // valore predefinito di un tipo come operazioni IR esplicite
   predefinito(tipo, span) {
-    if (!tipo || tipo === 'sconosciuto' || tipo === 'niente')
+    if (!tipo || tipo === 'niente')
       return this.costante(null, tipo || 'niente', span);
     if (eForse(tipo)) return this.costante(null, tipo, span);
     if (tipo === 'numero') return this.costante(0, tipo, span);
@@ -530,7 +527,7 @@ class GeneratoreFunzione {
       case 'chiedi':
         return { temp: this.emetti('chiedi', { domanda: expr.domanda, tipo: 'testo', span }), tipo: 'testo' };
       case 'lista': {
-        const elemento = expr.elementi.length ? expr.tipoElemento : 'sconosciuto';
+        const elemento = expr.tipoElemento;
         const valori = this.valutaSequenza(expr.elementi,
           (v) => this.converti(v, elemento, span), span);
         return {
@@ -681,11 +678,12 @@ class GeneratoreFunzione {
         || (nome === '_dividi' ? 'dividi_testo' : nome.replace(/^_/, ''));
         // 0.7/0.8: verifica e primitive std (dividi aritmetica già esiste)
       let args = argomenti;
-      if (nome === 'aggiungi') {
-        const lista = argomenti[0].tipo === 'lista[sconosciuto]'
-          ? this.converti(argomenti[0], expr.tipoInferito, span) : argomenti[0];
-        args = [lista, this.converti(argomenti[1], dentroLista(expr.tipoInferito), span)];
-      }
+      if (nome === 'aggiungi')
+        args = [argomenti[0], this.converti(argomenti[1], dentroLista(expr.tipoInferito), span)];
+      if (nome === 'successo')
+        args = [this.converti(argomenti[0], dentroEsito(expr.tipoInferito), span)];
+      if (nome === 'oppure' && argomenti[0].tipo !== 'niente')
+        args = [argomenti[0], this.converti(argomenti[1], expr.tipoInferito, span)];
       if (nome === 'oppure' && argomenti[0].tipo === 'niente')
         args = [this.costante(null, `forse ${expr.tipoInferito}`, span), argomenti[1]];
       return {
@@ -789,13 +787,15 @@ function generaIR(sorgente, nomeFile, opzioni = {}) {
 
 // ---------- Verificatore IR ----------
 function tipoValidoIR(t, definizioni) {
-  if (['numero', 'testo', 'booleano', 'niente', 'sconosciuto'].includes(t)) return true;
+  // A1: nessun tipo non concreto in IR (niente sconosciuto, niente ?n)
+  if (['numero', 'testo', 'booleano', 'niente'].includes(t)) return true;
+  if (typeof t !== 'string') return false;
   if (eForse(t)) return dentroForse(t) !== 'niente' && !eForse(dentroForse(t)) && tipoValidoIR(dentroForse(t), definizioni);
-  if (eLista(t)) return tipoValidoIR(dentroLista(t), definizioni);
-  if (eEsito(t)) return dentroEsito(t) !== 'niente' && tipoValidoIR(dentroEsito(t), definizioni);
+  if (eLista(t)) return dentroLista(t) !== 'niente' && tipoValidoIR(dentroLista(t), definizioni);
+  if (eEsito(t)) return dentroEsito(t) !== 'niente' && !eEsito(dentroEsito(t)) && tipoValidoIR(dentroEsito(t), definizioni);
   if (eDizionario(t)) {
     const [chiave, valore] = partiDizionario(t);
-    return ['numero', 'testo', 'booleano', 'sconosciuto'].includes(chiave) &&
+    return ['numero', 'testo', 'booleano'].includes(chiave) &&
       valore !== 'niente' && tipoValidoIR(valore, definizioni);
   }
   if (definizioni && (definizioni.strutture.has(t) || definizioni.enumerazioni.has(t))) return true;
@@ -844,8 +844,12 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
     if (!tipoValidoIR(l.tipo, definizioni)) errore(`tipo locale non valido "${l.tipo}"`, fn.span);
     locali.set(l.nome, l.tipo);
   }
-  for (const p of fn.parametri)
+  for (const p of fn.parametri) {
     if (!locali.has(p.nome)) errore(`parametro "${p.nome}" senza slot locale in "${fn.nome}"`, fn.span);
+    if (locali.get(p.nome) !== p.tipo)
+      errore(`parametro "${p.nome}" di tipo ${p.tipo} ma slot locale di tipo ${locali.get(p.nome)} in "${fn.nome}"`, fn.span);
+    if (!tipoValidoIR(p.tipo, definizioni)) errore(`tipo parametro non valido "${p.tipo}"`, fn.span);
+  }
   if (!fn.blocchi.length || fn.blocchi[0].nome !== 'ingresso')
     errore(`la funzione "${fn.nome}" deve iniziare dal blocco ingresso`, fn.span);
   const nomiBlocchi = new Set();
@@ -884,7 +888,7 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
       } else {
         if (!t.valore) errore(`"${fn.nome}" deve restituire ${fn.tipoRestituito} ma il terminatore è vuoto`, t.span);
         const tv = usa(t.valore, t.span);
-        if (tv !== fn.tipoRestituito && !compatibile(fn.tipoRestituito, tv))
+        if (tv !== fn.tipoRestituito)
           errore(`"${fn.nome}" restituisce ${tv} invece di ${fn.tipoRestituito}`, t.span);
       }
     } else if (t.tipo === 'fine') {
@@ -908,7 +912,18 @@ function verificaIstruzione(istr, ctx) {
     if (!tipoValidoIR(istr.tipo, definizioni)) errore(`operazione ${istr.op}: tipo risultato non valido "${istr.tipo}"`, istr.span);
   };
   switch (istr.op) {
-    case 'costante': arity(0); risultato(); break;
+    case 'costante': {
+      arity(0); risultato();
+      const v = istr.valore, t = istr.tipo;
+      const coerente =
+        t === 'numero' ? typeof v === 'number'
+        : t === 'testo' ? typeof v === 'string'
+        : t === 'booleano' ? typeof v === 'boolean'
+        : t === 'niente' || eForse(t) ? v === null
+        : false;
+      if (!coerente) errore(`costante ${JSON.stringify(v)} incoerente col tipo ${t}`, istr.span);
+      break;
+    }
     case 'leggi_variabile': {
       arity(0);
       const slot = istr.ambito === 'locale' ? locali : istr.ambito === 'globale' ? globali : null;
@@ -921,7 +936,7 @@ function verificaIstruzione(istr, ctx) {
       if (istr.risultato) errore('scrivi_variabile non deve avere risultato', istr.span);
       const slot = istr.ambito === 'locale' ? locali : istr.ambito === 'globale' ? globali : null;
       if (!slot || !slot.has(istr.nome)) errore(`scrittura di slot inesistente "${istr.nome}" (${istr.ambito})`, istr.span);
-      if (!compatibile(slot.get(istr.nome), tipi[0]) && slot.get(istr.nome) !== tipi[0])
+      if (slot.get(istr.nome) !== tipi[0])
         errore(`scrittura di ${tipi[0]} nello slot ${istr.nome} di tipo ${slot.get(istr.nome)}`, istr.span);
       break;
     }
@@ -936,11 +951,8 @@ function verificaIstruzione(istr, ctx) {
     case 'uguale': case 'diverso':
       arity(2); risultato('booleano');
       if (!(tipi[0] === tipi[1] || tipi.includes('niente') ||
-            (eForse(tipi[0]) && compatibile(tipi[0], tipi[1])) ||
-            (eForse(tipi[1]) && compatibile(tipi[1], tipi[0])) ||
-            (eLista(tipi[0]) && eLista(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
-            (eDizionario(tipi[0]) && eDizionario(tipi[1]) && compatibile(tipi[0], tipi[1])) ||
-            (eEsito(tipi[0]) && eEsito(tipi[1]) && compatibile(tipi[0], tipi[1]))))
+            (eForse(tipi[0]) && dentroForse(tipi[0]) === tipi[1]) ||
+            (eForse(tipi[1]) && dentroForse(tipi[1]) === tipi[0])))
         errore(`${istr.op} tra tipi incompatibili ${tipi[0]} e ${tipi[1]}`, istr.span);
       break;
     case 'maggiore': case 'minore': case 'maggiore_uguale': case 'minore_uguale':
@@ -955,7 +967,7 @@ function verificaIstruzione(istr, ctx) {
       if (!firma || firma.principale) errore(`chiamata a funzione inesistente "${istr.nome}"`, istr.span);
       arity(firma.parametri.length);
       firma.parametri.forEach((p, i) => {
-        if (!compatibile(p.tipo, tipi[i])) errore(`argomento ${i + 1} di ${istr.nome}: ${tipi[i]} invece di ${p.tipo}`, istr.span);
+        if (p.tipo !== tipi[i]) errore(`argomento ${i + 1} di ${istr.nome}: ${tipi[i]} invece di ${p.tipo}`, istr.span);
       });
       risultato(firma.tipoRestituito);
       break;
@@ -968,7 +980,7 @@ function verificaIstruzione(istr, ctx) {
     case 'aggiungi':
       arity(2); risultato();
       if (!eLista(tipi[0]) || istr.tipo !== tipi[0]) errore('aggiungi vuole una lista e restituisce la stessa lista', istr.span);
-      if (dentroLista(tipi[0]) !== 'sconosciuto' && !compatibile(dentroLista(tipi[0]), tipi[1]))
+      if (dentroLista(tipi[0]) !== tipi[1])
         errore(`aggiungi di ${tipi[1]} in ${tipi[0]}`, istr.span);
       break;
     case 'converti_numero':
@@ -986,7 +998,7 @@ function verificaIstruzione(istr, ctx) {
     case 'arrotonda': arity(1); risultato('numero'); if (tipi[0] !== 'numero') errore('arrotonda vuole numero', istr.span); break;
     case 'oppure':
       arity(2); risultato();
-      if (!eForse(tipi[0]) || istr.tipo !== dentroForse(tipi[0]) || !compatibile(istr.tipo, tipi[1]))
+      if (!eForse(tipi[0]) || istr.tipo !== dentroForse(tipi[0]) || istr.tipo !== tipi[1])
         errore(`oppure incoerente: ${tipi[0]}, riserva ${tipi[1]}, risultato ${istr.tipo}`, istr.span);
       break;
     case 'chiedi': arity(0); risultato('testo'); break;
@@ -994,7 +1006,7 @@ function verificaIstruzione(istr, ctx) {
       risultato();
       if (!eLista(istr.tipo)) errore('lista con tipo risultato non lista', istr.span);
       tipi.forEach((t) => {
-        if (dentroLista(istr.tipo) !== 'sconosciuto' && t !== dentroLista(istr.tipo) && !compatibile(dentroLista(istr.tipo), t))
+        if (t !== dentroLista(istr.tipo))
           errore(`elemento ${t} in ${istr.tipo}`, istr.span);
       });
       break;
@@ -1019,7 +1031,11 @@ function verificaIstruzione(istr, ctx) {
       break;
     case 'copia':
       arity(1); risultato();
-      if (!compatibile(istr.tipo, tipi[0]) && istr.tipo !== tipi[0]) errore(`copia incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      // unica conversione residua: esito[T] -> esito[forse T] (stessa
+      // rappresentazione); tutto il resto è uguaglianza o crea_forse
+      if (!(eEsito(istr.tipo) && eEsito(tipi[0]) && istr.tipo !== tipi[0] &&
+            compatibile(istr.tipo, tipi[0])))
+        errore(`copia incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
     case 'struttura': {
       risultato(istr.nomeTipo);
@@ -1027,7 +1043,7 @@ function verificaIstruzione(istr, ctx) {
       if (!def) errore(`struttura sconosciuta "${istr.nomeTipo}"`, istr.span);
       arity(def.campi.length);
       def.campi.forEach((campo, i) => {
-        if (!compatibile(campo.tipo, tipi[i]))
+        if (campo.tipo !== tipi[i])
           errore(`campo ${istr.nomeTipo}.${campo.nome}: ${tipi[i]} invece di ${campo.tipo}`, istr.span);
       });
       break;
@@ -1041,7 +1057,7 @@ function verificaIstruzione(istr, ctx) {
         errore(`variante ${istr.nomeTipo}.${istr.variante} incoerente`, istr.span);
       arity(variante.tipi.length);
       variante.tipi.forEach((t, i) => {
-        if (!compatibile(t, tipi[i]))
+        if (t !== tipi[i])
           errore(`valore ${i + 1} di ${istr.nomeTipo}.${istr.variante}: ${tipi[i]} invece di ${t}`, istr.span);
       });
       break;
@@ -1061,7 +1077,7 @@ function verificaIstruzione(istr, ctx) {
       const def = definizioni.strutture.get(tipi[0]);
       if (!def) errore(`imposta_campo su tipo non struttura ${tipi[0]}`, istr.span);
       const campo = def.campi[istr.indiceCampo];
-      if (!campo || campo.nome !== istr.campo || !compatibile(campo.tipo, tipi[1]))
+      if (!campo || campo.nome !== istr.campo || campo.tipo !== tipi[1])
         errore(`imposta_campo ${tipi[0]}.${istr.campo} con ${tipi[1]} incoerente`, istr.span);
       break;
     }
@@ -1071,9 +1087,9 @@ function verificaIstruzione(istr, ctx) {
       if (tipi.length % 2) errore('dizionario con operandi dispari (servono coppie chiave/valore)', istr.span);
       const [chiave, valore] = partiDizionario(istr.tipo);
       for (let i = 0; i < tipi.length; i += 2) {
-        if (chiave !== 'sconosciuto' && tipi[i] !== chiave)
+        if (tipi[i] !== chiave)
           errore(`chiave ${tipi[i]} in ${istr.tipo}`, istr.span);
-        if (valore !== 'sconosciuto' && !compatibile(valore, tipi[i + 1]))
+        if (tipi[i + 1] !== valore)
           errore(`valore ${tipi[i + 1]} in ${istr.tipo}`, istr.span);
       }
       break;
@@ -1082,7 +1098,7 @@ function verificaIstruzione(istr, ctx) {
       arity(2); risultato();
       if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}, non un dizionario`, istr.span);
       const [chiave, valore] = partiDizionario(tipi[0]);
-      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+      if (tipi[1] !== chiave)
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
       // chiave assente e valore niente coincidono: su dizionario[K, forse V]
       // la lettura è forse V, mai "forse forse V" (audit C-01)
@@ -1096,24 +1112,22 @@ function verificaIstruzione(istr, ctx) {
       if (istr.risultato) errore('imposta_chiave non deve avere risultato', istr.span);
       if (!eDizionario(tipi[0])) errore(`imposta_chiave su ${tipi[0]}`, istr.span);
       const [chiave, valore] = partiDizionario(tipi[0]);
-      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+      if (tipi[1] !== chiave)
         errore(`imposta_chiave con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
-      if (!compatibile(valore, tipi[2]))
+      if (valore !== tipi[2])
         errore(`imposta_chiave con valore ${tipi[2]} in ${tipi[0]}`, istr.span);
       break;
     }
     case 'imposta_indice': {
       arity(3);
       if (istr.risultato) errore('imposta_indice non deve avere risultato', istr.span);
-      if (!eLista(tipi[0]) || tipi[1] !== 'numero' || !compatibile(dentroLista(tipi[0]), tipi[2]))
+      if (!eLista(tipi[0]) || tipi[1] !== 'numero' || dentroLista(tipi[0]) !== tipi[2])
         errore(`imposta_indice incoerente: ${tipi.join(', ')}`, istr.span);
       break;
     }
     case 'esito_successo':
       arity(1); risultato();
-      if (!eEsito(istr.tipo) ||
-          (dentroEsito(istr.tipo) !== tipi[0] &&
-           !(tipi[0] === 'niente' && dentroEsito(istr.tipo) === 'forse sconosciuto')))
+      if (!eEsito(istr.tipo) || dentroEsito(istr.tipo) !== tipi[0])
         errore(`esito_successo incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
     case 'esito_errore':
@@ -1164,7 +1178,7 @@ function verificaIstruzione(istr, ctx) {
       arity(2); risultato('booleano');
       if (!eDizionario(tipi[0])) errore(`${istr.op} su ${tipi[0]}`, istr.span);
       const chiave = partiDizionario(tipi[0])[0];
-      if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
+      if (tipi[1] !== chiave)
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
       break;
     }
@@ -1172,7 +1186,7 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato();
       if (!eLista(tipi[0]) || istr.tipo !== tipi[0])
         errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
-      if (istr.op === 'ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipi[0])))
+      if (istr.op === 'ordina' && !['numero', 'testo'].includes(dentroLista(tipi[0])))
         errore(`ordina su ${tipi[0]}`, istr.span);
       break;
     case 'primo': case 'ultimo': {
@@ -1192,7 +1206,7 @@ function verificaIstruzione(istr, ctx) {
       arity(firmaP.argomenti.length);
       risultato(firmaP.restituisce);
       firmaP.argomenti.forEach((atteso, i) => {
-        if (!compatibile(atteso, tipi[i]))
+        if (atteso !== tipi[i])
           errore(`${istr.op}: argomento ${i + 1} ${tipi[i]} invece di ${atteso}`, istr.span);
       });
       break;
