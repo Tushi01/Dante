@@ -131,14 +131,19 @@ function eseguiStrumenti() {
       assert.ok(c.includes('debug.dante'));
       // simboli di debug nel binario (readelf o nm, se disponibili)
       const readelf = spawnSync('readelf', ['-S', exe], { encoding: 'utf8' });
-      if (!readelf.error)
-        // ELF: .debug_info; PE/COFF (Windows): sezioni .debug$* o
-        // nomi troncati a 8 byte: basta evidenza di debug nel binario
+      if (!readelf.error && readelf.status === 0 && readelf.stdout)
+        // ELF: .debug_info; PE/COFF (Windows): sezioni .debug$*
         assert.ok(/\.debug(_info|\$|_line|_abbrev|_aranges|_ranges)/.test(readelf.stdout),
           'mancano sezioni di debug: ' + readelf.stdout.slice(0, 400));
       else {
+        // readelf assente o incapace sul formato (PE): simboli via nm
         const nm = spawnSync('nm', [exe], { encoding: 'utf8' });
-        if (!nm.error) assert.ok(nm.stdout.includes('dante_principale'));
+        if (!nm.error && nm.status === 0)
+          assert.ok(nm.stdout.includes('dante_principale'),
+            'manca simbolo dante_principale');
+        else
+          assert.ok(fs.readFileSync(exe).includes('dante_principale'),
+            'manca simbolo dante_principale nel binario');
       }
       // senza --debug niente #line (C deterministico come prima)
       assert.ok(!generaC('scrivi 1', 'x.dante').includes('#line'));
