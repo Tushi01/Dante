@@ -1,0 +1,2 @@
+# Regressione audit C-06: "nan" non è un numero valido in nessun motore
+scrivi numero("nan")

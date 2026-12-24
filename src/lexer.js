@@ -15,6 +15,9 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
   // Le istruzioni finiscono a fine riga, con ; oppure davanti a }.
   const token = [];
   let i = 0, riga = 1, colonna = 1;
+  // BOM UTF-8 iniziale (editor Windows): si salta senza spostare le colonne,
+  // così il primo token resta a riga 1, colonna 1 (audit A6)
+  while (sorgente[i] === '\ufeff') i++;
   const spanDa = (r0, c0, i0) => {
     const s = creaSpan(r0, c0, riga, colonna, i0, i);
     if (nomeFile) s.nomeFile = nomeFile;

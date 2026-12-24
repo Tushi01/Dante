@@ -22,6 +22,7 @@ const PROGRAMMI = [
   ['testi e unicode', 'scrivi lunghezza("caffè"), "caffè"[4]\nper c in "aèb" { scrivi c }\nscrivi "à" > "z"\nscrivi "a\\nb"'],
   ['concatenazioni', 'scrivi "voto: " + 30\nscrivi 30 + " punti"\nx = "ciao"\nx += 3\nscrivi x'],
   ['liste base', 'spesa = ["pane", "latte"]\naggiungi(spesa, "uova")\nscrivi lunghezza(spesa), spesa[0], spesa\nper cosa in spesa { scrivi "-", cosa }'],
+  ['scrivi: istantanea prima di mutazione nello stesso scrivi (audit C-04 residuo)', 'd = {"a": 1}\nscrivi d, rimuovi(d, "a")\nscrivi d\nx = [1, 2]\nfunzione muta(l: lista[numero]) -> booleano { aggiungi(l, 3); restituisci vero }\nscrivi x, muta(x)\nscrivi x'],
   ['liste alias e annidate', 'a = [1, 2]\nb = a\naggiungi(b, 3)\nscrivi a, lunghezza(a)\ngriglia = [[1, 2], [3]]\nscrivi griglia, griglia[1][0]'],
   ['lista vuota annotata e raffinata', 'x: lista[numero] = []\naggiungi(x, 7)\ny = []\naggiungi(y, "a")\nscrivi x, y[0], lunghezza(y)'],
   ['per su lista viva', 'l = [1, 2]\nper x in l {\n    se lunghezza(l) < 5 { aggiungi(l, x + 10) }\n    scrivi x\n}\nscrivi l'],
@@ -143,6 +144,15 @@ const PROGRAMMI = [
     'scrivi vuoto, lunghezza(vuoto)',
   ].join('\n')],
   ['dizionario vuoto raffinato da assegnazione', 'd = {}\nd["a"] = 1\nd["b"] = 2\nscrivi d, oppure(d["a"], 0)'],
+  // audit C-01: chiave assente e valore niente coincidono (forse V, non forse forse V)
+  ['dizionario di forse: lettura, chiave assente, scegli', [
+    'd: dizionario[testo, forse numero] = {}',
+    'd["a"] = niente',
+    'd["b"] = 5',
+    'scrivi d, d["a"], d["b"], d["c"], oppure(d["a"], 0), oppure(d["b"], 0), contiene(d, "a"), contiene(d, "c")',
+    'scegli d["b"] { caso niente { scrivi "niente" } caso v { scrivi v } }',
+    'scegli d["c"] { caso niente { scrivi "niente" } caso v { scrivi v } }',
+  ].join('\n')],
   ['esito successo errore e scegli', [
     'funzione dividi(a: numero, b: numero) -> esito[numero] {',
     '    se b == 0 { restituisci errore("divisione per zero") }',
@@ -278,6 +288,59 @@ const PROGRAMMI = [
     '}',
     'scrivi s, stati',
   ].join('\n')],
+  // regressioni audit 1.0.2 gruppo G1 (backend C / divergenze numeriche):
+  // girano anche sotto sanitizer via test/memoria.js
+  ['audit C-02/C-03 letterali grandi e nomi accentati', [
+    'scrivi 100000000000000000000, 18446744073709551616, 999999999999999900000',
+    'aè = 1',
+    'a_ue8_ = 2',
+    'funzione cafè() -> numero { restituisci aè }',
+    'funzione caf_ue8_() -> numero { restituisci a_ue8_ }',
+    'funzione locali() -> numero {',
+    '    bè = 10',
+    '    b_ue8_ = 20',
+    '    restituisci bè + b_ue8_',
+    '}',
+    'scrivi aè, a_ue8_, cafè(), caf_ue8_(), locali()',
+  ].join('\n')],
+  ['audit C-04/C-05 chiave NaN e confronti NaN', [
+    'inf = numero("inf")',
+    'nan = inf - inf',
+    'd: dizionario[numero, numero] = {}',
+    'd[nan] = 1',
+    'd[nan] = 2',
+    'scrivi lunghezza(d), d, contiene(d, nan), oppure(d[nan], 0)',
+    'scrivi rimuovi(d, nan), lunghezza(d)',
+    'scrivi nan <= nan, nan >= nan, nan < nan, nan > nan, nan == nan, nan != nan',
+  ].join('\n')],
+  ['audit C-06 numero grammatica condivisa',
+    'scrivi numero("\u00a042\u00a0"), numero("inf"), numero("-Infinity"), numero(" +.5 "), numero("5.")'],
+  ['audit C-06 errore numero nan', 'scrivi numero("nan")'],
+  ['audit C-06 errore numero nan con parentesi', 'scrivi numero("nan(123)")'],
+  ['audit C-06 errore numero esadecimale', 'scrivi numero("0x10")'],
+  ['audit C-07 errore casuale infinito', 'inf = numero("inf")\nscrivi casuale(inf, inf)'],
+  ['audit C-07 errore casuale meno infinito', 'inf = numero("inf")\nscrivi casuale(-inf, -inf)'],
+  ['audit C-07 errore casuale NaN', 'inf = numero("inf")\nscrivi casuale(inf - inf, 5)'],
+  ['audit C-07 errore casuale intervallo che trabocca',
+    'scrivi casuale(-numero("1e308"), numero("1e308"))'],
+  ['audit B4 errore aspetta infinito', [
+    'importa "std/tempo.dante"',
+    'aspetta(numero("inf"))',
+    'scrivi "mai"',
+  ].join('\n')],
+  ['audit B4 aspetta NaN e negativo non aspettano', [
+    'importa "std/tempo.dante"',
+    'inf = numero("inf")',
+    'aspetta(inf - inf)',
+    'aspetta(-5)',
+    'aspetta(0)',
+    'scrivi "ok"',
+  ].join('\n')],
+  ['audit C-10 rimuovi_file non cancella cartelle', [
+    'importa "std/file.dante"',
+    'scrivi crea_cartella("dante-conformita-cartella")',
+    'scrivi rimuovi_file("dante-conformita-cartella"), esiste("dante-conformita-cartella")',
+  ].join('\n')],
 ];
 
 function eseguiInterprete(codice, risposte) {
@@ -366,6 +429,8 @@ function eseguiConformita() {
   } finally {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(path.join(process.cwd(), 'dante-conformita-std.txt'), { force: true });
+    fs.rmSync(path.join(process.cwd(), 'dante-conformita-cartella'),
+      { recursive: true, force: true });
   }
   return { passati, saltati: haCC ? 0 : casi.length, falliti, totale: casi.length };
 }

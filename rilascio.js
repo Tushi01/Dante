@@ -28,13 +28,31 @@ const FILE = [
 const CARTELLE = ['bin', 'src', 'libreria', 'esempi', 'docs', 'test'];
 const ESEGUIBILI = new Set(['installa.sh', 'bin/dante.js', 'rilascio.js', 'costruisci.js']);
 
+// F-04: nelle cartelle di release entrano solo file attesi; un file
+// estraneo (privato, .DS_Store, backup) o un symlink fa fallire la
+// generazione invece di finire nell'artefatto o sparire in silenzio.
+const ESTENSIONI_RELEASE = new Set([
+  '.js', '.md', '.dante', '.txt', '.json', '.html', '.py', '.sh', '.ps1',
+]);
 function elencoFile() {
   const trovati = [...FILE];
   const visita = (rel) => {
     for (const voce of fs.readdirSync(path.join(RADICE, rel), { withFileTypes: true })) {
       const percorso = `${rel}/${voce.name}`;
-      if (voce.isDirectory()) visita(percorso);
-      else if (voce.isFile()) trovati.push(percorso);
+      if (voce.isSymbolicLink())
+        throw new Error(`release: symlink non ammesso in ${percorso} (rimuovilo o sostituiscilo con un file vero)`);
+      if (voce.isDirectory()) {
+        if (voce.name.startsWith('.'))
+          throw new Error(`release: cartella nascosta non ammessa: ${percorso}`);
+        visita(percorso);
+      } else if (voce.isFile()) {
+        if (voce.name.startsWith('.') ||
+            !ESTENSIONI_RELEASE.has(path.extname(voce.name)))
+          throw new Error(`release: file inatteso ${percorso} (se deve stare nella release, aggiungi l'estensione a ESTENSIONI_RELEASE in rilascio.js)`);
+        trovati.push(percorso);
+      } else {
+        throw new Error(`release: voce non regolare non ammessa: ${percorso}`);
+      }
     }
   };
   for (const cartella of CARTELLE) visita(cartella);

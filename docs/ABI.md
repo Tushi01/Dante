@@ -67,9 +67,11 @@ tipizzate della IR accedono direttamente al campo giusto.
   nell'ordine di dichiarazione (moduli inclusi, uniti prima della IR;
   i nomi privati di modulo sono `modulo.nome`, codificati come gli altri).
   Locali e parametri: slot `dv_nome` inizializzati da parametro o valore
-  predefinito. I nomi utente non ASCII o in conflitto col C sono
-  codificati (`dv_citt_ue0_`), prefissi `df_`/`dv_`/`dg_`/`dp_` evitano
-  collisioni col runtime `dante_*`.
+  predefinito. I nomi utente sono codificati in modo iniettivo: `_`
+  diventa `__` e ogni carattere non `[A-Za-z0-9]` diventa `_u<hex>_`
+  (`città` → `dv_citt_ue0_`, distinto da `citt_ue0_` → `dv_citt__ue0__`);
+  prefissi `df_`/`dv_`/`dg_`/`dp_` evitano collisioni col runtime
+  `dante_*`.
 - **Proprietà (0.5)**: ogni temporaneo IR, slot e parametro possiede un
   riferimento agli oggetti heap. I parametri arrivano in prestito e lo
   slot locale li ritiene; il valore restituito trasferisce la proprietà
@@ -81,6 +83,8 @@ tipizzate della IR accedono direttamente al campo giusto.
 - Errori runtime (divisione per zero, indice fuori lista, chiave assente
   in assegnazione composta, `numero()` non valido, `casuale()` non
   valido, memoria esaurita): messaggio su stderr nel formato
+  `Errore: file:R:C: ...` quando il nome file è noto (moduli e libreria
+  standard inclusi, come l'interprete via CLI), altrimenti
   `Errore: Riga R, colonna C: ...` (memoria esaurita senza posizione),
   blocchi registrati liberati, `exit(1)`. Successo: exit code 0.
 

@@ -62,8 +62,17 @@ const PAROLE_COMPLETAMENTO = [
 ];
 
 function percorsoDaUri(uri) {
-  if (!uri || !uri.startsWith('file://')) return null;
-  try { return decodeURIComponent(new URL(uri).pathname); } catch { return null; }
+  if (!uri || typeof uri !== 'string' || !uri.startsWith('file://')) return null;
+  try {
+    const u = new URL(uri);
+    let percorso = decodeURIComponent(u.pathname);
+    // Windows: file:///C:/... -> C:/... (niente slash prima del drive)
+    percorso = percorso.replace(/^\/([A-Za-z]:)(?=\/|$)/, '$1');
+    // UNC: file://server/share/... -> //server/share/...
+    if (u.hostname && u.hostname !== 'localhost')
+      percorso = '//' + u.hostname + percorso;
+    return percorso;
+  } catch { return null; }
 }
 
 function simboliDocumento(istruzioni) {
@@ -166,10 +175,53 @@ function creaServerLSP(opzioni = {}) {
   }
 
   function ricevi(messaggio) {
+    if (!messaggio || typeof messaggio !== 'object' || Array.isArray(messaggio)) {
+      invia({ jsonrpc: '2.0', id: null,
+        error: { code: -32600, message: 'richiesta non valida: atteso un oggetto JSON-RPC' } });
+      return;
+    }
     const { id, method, params } = messaggio;
+    let risposto = false;
     const rispondi = (result) => {
-      if (id !== undefined) invia({ jsonrpc: '2.0', id, result });
+      if (id !== undefined && !risposto) {
+        risposto = true;
+        invia({ jsonrpc: '2.0', id, result });
+      }
     };
+    const rispondiErrore = (code, message) => {
+      if (id !== undefined && !risposto) {
+        risposto = true;
+        invia({ jsonrpc: '2.0', id, error: { code, message } });
+      }
+    };
+    if (typeof method !== 'string' || !method) {
+      rispondiErrore(-32600, 'richiesta non valida: metodo mancante');
+      return;
+    }
+    // validazione params per i metodi che li dereferenziano (audit D-15):
+    // richiesta malformata = -32602, mai nessuna risposta / client appeso
+    const metodiDocumento = ['textDocument/didOpen', 'textDocument/didChange',
+      'textDocument/didClose', 'textDocument/hover',
+      'textDocument/completion', 'textDocument/documentSymbol'];
+    if (metodiDocumento.includes(method)) {
+      const td = params && params.textDocument;
+      const posizioneOk = method !== 'textDocument/hover' ||
+        (params && params.position && Number.isInteger(params.position.line) &&
+         Number.isInteger(params.position.character));
+      const testoOk = method !== 'textDocument/didOpen' ||
+        typeof (td && td.text) === 'string';
+      if (!td || typeof td.uri !== 'string' || !posizioneOk || !testoOk) {
+        rispondiErrore(-32602, `parametri non validi per ${method}`);
+        return;
+      }
+    }
+    try {
+      gestisci(id, method, params, rispondi, rispondiErrore);
+    } catch (e) {
+      rispondiErrore(-32603, `errore interno dante-lsp: ${e && e.message ? e.message : e}`);
+    }
+  }
+  function gestisci(id, method, params, rispondi, rispondiErrore) {
     switch (method) {
       case 'initialize':
         rispondi({
@@ -179,7 +231,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.2' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.3' },
         });
         break;
       case 'initialized': break;
@@ -250,11 +302,7 @@ function creaServerLSP(opzioni = {}) {
         break;
       }
       default:
-        if (id !== undefined)
-          invia({
-            jsonrpc: '2.0', id,
-            error: { code: -32601, message: `metodo non supportato da dante-lsp: ${method}` },
-          });
+        rispondiErrore(-32601, `metodo non supportato da dante-lsp: ${method}`);
         break;
     }
   }
@@ -286,10 +334,18 @@ function avviaLSP(opzioni = {}) {
       if (buffer.length < inizio + lunghezza) return;
       const corpo = buffer.slice(inizio, inizio + lunghezza).toString('utf8');
       buffer = buffer.slice(inizio + lunghezza);
-      try { server.ricevi(JSON.parse(corpo)); } catch { /* messaggio rotto: ignora */ }
+      let messaggio;
+      try { messaggio = JSON.parse(corpo); } catch {
+        const risposta = JSON.stringify({ jsonrpc: '2.0', id: null,
+          error: { code: -32700, message: 'errore di parsing JSON' } });
+        process.stdout.write(
+          `Content-Length: ${Buffer.byteLength(risposta, 'utf8')}\r\n\r\n${risposta}`);
+        continue;
+      }
+      server.ricevi(messaggio);
     }
   });
   process.stdin.on('end', () => process.exit(0));
 }
 
-module.exports = { creaServerLSP, avviaLSP, simboliDocumento };
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri };

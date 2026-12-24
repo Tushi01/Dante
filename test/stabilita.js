@@ -14,26 +14,31 @@ const { VERSIONE, VERSIONE_NUMERICA } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
 let passati = 0;
+let saltati = 0;
 function prova(nome, fn) {
-  try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  let esito;
+  try { esito = fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  // F-05: uno SKIP non è un PASS e non deve gonfiare i conteggi
+  if (esito === 'SKIP') { saltati++; console.log('SKIP', nome); return; }
   passati++; console.log('PASS', nome);
 }
 function leggi(rel) { return fs.readFileSync(path.join(RADICE, rel), 'utf8'); }
 
 function eseguiStabilita() {
   passati = 0;
+  saltati = 0;
 
-  prova('stabilita: versioni allineate a 1.0.2', () => {
-    assert.strictEqual(VERSIONE, 'Dante 1.0.2');
-    assert.strictEqual(VERSIONE_NUMERICA, '1.0.2');
-    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.2');
+  prova('stabilita: versioni allineate a 1.0.3', () => {
+    assert.strictEqual(VERSIONE, 'Dante 1.0.3');
+    assert.strictEqual(VERSIONE_NUMERICA, '1.0.3');
+    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.3');
     assert.ok(leggi('SPECIFICA.md').startsWith('# Specifica di Dante (v1.0)'),
       'SPECIFICA.md deve dichiarare v1.0');
-    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.2]'),
-      'CHANGELOG.md deve avere la sezione 1.0.2');
+    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.3]'),
+      'CHANGELOG.md deve avere la sezione 1.0.3');
     const bin = spawnSync('node', [path.join(RADICE, 'bin', 'dante.js'), 'versione'],
       { encoding: 'utf8' });
-    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.2');
+    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.3');
   });
 
   prova('stabilita: API congelate documentate in docs/API.md', () => {
@@ -71,13 +76,13 @@ function eseguiStabilita() {
           crypto.createHash('sha256').update(contenuto).digest('hex'), impronta, nome);
       }
       const tar = zlib.gunzipSync(
-        fs.readFileSync(path.join(uscite[0], 'dante-1.0.2.tar.gz')));
-      assert.ok(tar.includes('dante-1.0.2/dante.js'), 'tarball senza dante.js');
-      assert.ok(tar.includes('dante-1.0.2/libreria/testo.dante'),
+        fs.readFileSync(path.join(uscite[0], 'dante-1.0.3.tar.gz')));
+      assert.ok(tar.includes('dante-1.0.3/dante.js'), 'tarball senza dante.js');
+      assert.ok(tar.includes('dante-1.0.3/libreria/testo.dante'),
         'tarball senza libreria standard');
-      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.2.zip'));
+      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.3.zip'));
       assert.strictEqual(zip.readUInt32LE(0), 0x04034b50, 'zip: firma locale');
-      assert.ok(zip.includes('dante-1.0.2/installa.ps1'), 'zip senza installa.ps1');
+      assert.ok(zip.includes('dante-1.0.3/installa.ps1'), 'zip senza installa.ps1');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -90,10 +95,15 @@ function eseguiStabilita() {
       'la release non deve includere .github');
   });
 
+  prova('stabilita F-01: playground.html contiene il bundle corrente', () => {
+    assert.ok(leggi('playground.html').includes(leggi('dante.js')),
+      'playground stale: rigenera con python3 costruisci-playground.py');
+  });
+
   prova('stabilita: installa.sh installa comando e libreria standard', () => {
     if (process.platform === 'win32') {
       console.log('   SKIP installa.sh su Windows (installa.ps1 in CI)');
-      return;
+      return 'SKIP';
     }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-installa-'));
     try {
@@ -104,7 +114,7 @@ function eseguiStabilita() {
       assert.strictEqual(r.status, 0, r.stderr);
       const dante = path.join(prefisso, 'bin', 'dante');
       const versione = spawnSync(dante, ['versione'], { encoding: 'utf8' });
-      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.2');
+      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.3');
       const programma = path.join(dir, 'prova.dante');
       fs.writeFileSync(programma,
         'importa "std/testo.dante"\nscrivi maiuscolo("installato")\n');
@@ -114,11 +124,11 @@ function eseguiStabilita() {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  return passati;
+  return { passati, saltati };
 }
 
 if (require.main === module) {
   const n = eseguiStabilita();
-  console.log(`stabilita: ${n} PASS, 0 FAIL`);
+  console.log(`stabilita: ${n.passati} PASS, 0 FAIL, ${n.saltati} SKIP`);
 }
 module.exports = { eseguiStabilita };

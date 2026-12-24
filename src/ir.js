@@ -184,7 +184,14 @@ class GeneratoreFunzione {
     const span = istr.span;
     switch (istr.tipo) {
       case 'scrivi': {
-        const valori = this.valutaSequenza(istr.argomenti, null, span);
+        // formatta subito ogni argomento (istantanea testuale, come
+        // l'interprete): una mutazione in un argomento successivo dello
+        // stesso scrivi non deve cambiare ciò che si stampa prima
+        const valori = this.valutaSequenza(istr.argomenti, (v) => ({
+          temp: this.emetti('formatta', {
+            operandi: [v.temp], tipiOperandi: [v.tipo], tipo: 'testo', span,
+          }), tipo: 'testo',
+        }), span);
         this.emetti('stampa', {
           operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo), span,
         });
@@ -968,6 +975,9 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato('numero');
       if (tipi[0] !== 'testo' && tipi[0] !== 'numero') errore('converti_numero vuole testo o numero', istr.span);
       break;
+    case 'formatta':
+      arity(1); risultato('testo');
+      break;
     case 'converti_testo':
       arity(1); risultato('testo');
       if (!['numero', 'testo', 'booleano'].includes(tipi[0])) errore('converti_testo vuole numero, testo o booleano', istr.span);
@@ -1074,7 +1084,10 @@ function verificaIstruzione(istr, ctx) {
       const [chiave, valore] = partiDizionario(tipi[0]);
       if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
-      const atteso = istr.op === 'chiave' ? `forse ${valore}` : valore;
+      // chiave assente e valore niente coincidono: su dizionario[K, forse V]
+      // la lettura è forse V, mai "forse forse V" (audit C-01)
+      const atteso = istr.op === 'chiave'
+        ? (eForse(valore) ? valore : `forse ${valore}`) : valore;
       if (istr.tipo !== atteso) errore(`${istr.op} di ${tipi[0]} restituisce ${istr.tipo}, atteso ${atteso}`, istr.span);
       break;
     }
@@ -1162,11 +1175,15 @@ function verificaIstruzione(istr, ctx) {
       if (istr.op === 'ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipi[0])))
         errore(`ordina su ${tipi[0]}`, istr.span);
       break;
-    case 'primo': case 'ultimo':
+    case 'primo': case 'ultimo': {
       arity(1); risultato();
-      if (!eLista(tipi[0]) || istr.tipo !== `forse ${dentroLista(tipi[0])}`)
+      // lista vuota e elemento niente coincidono (come C-01 per i dizionari)
+      const elemento = eLista(tipi[0]) ? dentroLista(tipi[0]) : null;
+      const atteso = elemento && (eForse(elemento) ? elemento : `forse ${elemento}`);
+      if (!eLista(tipi[0]) || istr.tipo !== atteso)
         errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
+    }
     default: {
       // 0.7/0.8: verifica e primitive della libreria standard, firme in tipi.js
       const firmaP = PRIMITIVE[istr.op] || PRIMITIVE['_' + istr.op] ||

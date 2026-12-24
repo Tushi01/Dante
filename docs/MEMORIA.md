@@ -52,9 +52,10 @@ La convenzione è meccanica e verificabile nella IR/backend:
 - I temporanei IR vivono in un solo blocco: il backend li rilascia dopo
   l'ultimo uso nel blocco; i risultati inutilizzati si rilasciano subito.
 - Gli slot locali (parametri inclusi) si rilasciano a ogni `restituisci`
-  e a ogni propagazione `prova`; gli slot globali e locali del programma
-  principale si rilasciano alla fine. Il valore restituito trasferisce la
-  proprietà al chiamante.
+  e a ogni propagazione `prova`, insieme ai temporanei del blocco vivi
+  attraverso la `prova` (il cui ultimo uso è dopo di essa); gli slot
+  globali e locali del programma principale si rilasciano alla fine. Il
+  valore restituito trasferisce la proprietà al chiamante.
 - Le operazioni del runtime prendono gli operandi **in prestito** e
   restituiscono un riferimento posseduto dal chiamante, salvo
   `dante_como_forse`, che prende possesso del suo argomento.
@@ -110,9 +111,13 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
   uguaglianza hanno un limite di profondità (100) e non girano per
   sempre, ma la memoria del ciclo non viene recuperata. Un raccoglitore
   di cicli è lavoro futuro, non promesso.
-- **Strutture molto profonde**: rilascio, stampa e uguaglianza ricorsivi
-  usano lo stack C; annidamenti estremi (decine di migliaia di livelli)
-  possono esaurirlo. Le chiamate di funzione sono limitate a 1000.
+- **Strutture molto profonde**: il rilascio è iterativo (worklist
+  esplicita), quindi catene di centinaia di migliaia di nodi si liberano
+  senza usare lo stack C; stampa e uguaglianza sono ricorsive ma con
+  limite di profondità 100. Le chiamate di funzione sono limitate a 1000.
+  Resta il limite di memoria fisica: costruire la struttura profonda
+  richiede comunque la sua memoria, e la worklist di rilascio cresce su
+  heap quando molti oggetti sono pendenti insieme (contenitori larghi).
 - **Nessuna concorrenza**: il conteggio non è atomico; Dante non ha
   thread in questa versione.
 - **Dizionario lineare**: ricerca O(n) sulle chiavi; va bene per i

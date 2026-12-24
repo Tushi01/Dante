@@ -162,6 +162,9 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
   // Le istruzioni finiscono a fine riga, con ; oppure davanti a }.
   const token = [];
   let i = 0, riga = 1, colonna = 1;
+  // BOM UTF-8 iniziale (editor Windows): si salta senza spostare le colonne,
+  // così il primo token resta a riga 1, colonna 1 (audit A6)
+  while (sorgente[i] === '\ufeff') i++;
   const spanDa = (r0, c0, i0) => {
     const s = creaSpan(r0, c0, riga, colonna, i0, i);
     if (nomeFile) s.nomeFile = nomeFile;
@@ -254,8 +257,18 @@ __danteDefinisci("src/parser.js", function (module, exports, require) {
 const { ErroreDante } = require('./errori.js');
 const { tokenizza } = require('./lexer.js');
 
+// Guardia di profondità del frontend (audit A4): parser, controllo tipi,
+// interprete, IR e formatter ricorrono sull'annidamento; oltre questo
+// limite (molto sopra qualunque programma scritto a mano) si dà un errore
+// Dante in italiano con posizione, mai un RangeError con stack JS grezzo.
+const PROFONDITA_MASSIMA = 300;
+const MESSAGGIO_PROFONDITA =
+  `programma troppo annidato: superata la profondità massima di ${PROFONDITA_MASSIMA} livelli ` +
+  '(parentesi, blocchi, liste o espressioni troppo annidate): ' +
+  'spezzalo con variabili intermedie o funzioni più piccole';
+
 class Parser {
-  constructor(token) { this.token = token; this.pos = 0; }
+  constructor(token) { this.token = token; this.pos = 0; this.profondita = 0; }
   guarda() { return this.token[this.pos]; }
   avanza() { return this.token[this.pos++]; }
   accetta(tipo) { if (this.guarda().tipo === tipo) { this.pos++; return true; } return false; }
@@ -271,6 +284,17 @@ class Parser {
   saltaSeparatori() {
     while (['FINE_RIGA', ';'].includes(this.guarda().tipo)) this.pos++;
   }
+  // ogni ciclo di ricorsione del parser passa da istruzione/espressione/
+  // unaria/tipo: contandoli si ferma l'annidamento prima dello stack JS
+  conProfondita(leggi) {
+    if (++this.profondita > PROFONDITA_MASSIMA)
+      throw new ErroreDante(MESSAGGIO_PROFONDITA, this.guarda().span);
+    try { return leggi(); } finally { this.profondita--; }
+  }
+  istruzione() { return this.conProfondita(() => this.istruzioneInterna()); }
+  espressione() { return this.conProfondita(() => this.oLogico()); }
+  unaria() { return this.conProfondita(() => this.unariaInterna()); }
+  tipo() { return this.conProfondita(() => this.tipoInterno()); }
   programma() {
     const istruzioni = [];
     this.saltaSeparatori();
@@ -278,6 +302,7 @@ class Parser {
       istruzioni.push(this.istruzione());
       this.saltaSeparatori();
     }
+    controllaProfonditaAST(istruzioni);
     return istruzioni;
   }
   blocco() {
@@ -294,7 +319,7 @@ class Parser {
     istruzioni.fineRiga = chiusa.riga; // per il formatter (commenti finali)
     return istruzioni;
   }
-  istruzione() {
+  istruzioneInterna() {
     const t = this.guarda();
     switch (t.tipo) {
       case 'SCRIVI': {
@@ -521,7 +546,7 @@ class Parser {
     }
     return this.nodo({ tipo: 'cattura', nome: nomeTok.valore }, nomeTok);
   }
-  tipo() {
+  tipoInterno() {
     if (this.accetta('FORSE')) {
       if (this.guarda().tipo === 'NIENTE')
         throw new ErroreDante('tipo non valido "forse niente": dopo "forse" serve un tipo vero, esempio forse numero', this.guarda().span);
@@ -558,7 +583,6 @@ class Parser {
     throw new ErroreDante(`non capisco "${this.guarda().valore || tipo}" a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
   }
   // Precedenze (dalla più debole): o < e < confronti < + - < * / % < unari < indice/chiamata
-  espressione() { return this.oLogico(); }
   oLogico() {
     let sx = this.eLogico();
     while (this.guarda().tipo === 'O') { const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: 'o', sx, dx: this.eLogico() }, op); }
@@ -590,7 +614,7 @@ class Parser {
     }
     return sx;
   }
-  unaria() {
+  unariaInterna() {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
@@ -690,6 +714,30 @@ class Parser {
       }
       default:
         throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
+    }
+  }
+}
+
+// Le catene piatte (1+1+1+..., a[0][0]..., a.b.c...) il parser le legge in
+// modo iterativo, ma l'AST resta profondo quanto la catena e le fasi dopo
+// ci ricorrono sopra: si misura la profondità dell'AST con una pila
+// esplicita (niente ricorsione qui) e si rifiuta oltre il limite (A4).
+// Contano i nodi (oggetti con "tipo"); array e oggetti di servizio
+// (rami, coppie, argomenti nominati) sono trasparenti.
+function controllaProfonditaAST(istruzioni) {
+  const pila = istruzioni.map((istr) => [istr, 1]);
+  while (pila.length) {
+    const [nodo, profondita] = pila.pop();
+    if (profondita > PROFONDITA_MASSIMA)
+      throw new ErroreDante(MESSAGGIO_PROFONDITA, nodo.span);
+    for (const valore of Object.values(nodo)) {
+      if (Array.isArray(valore)) {
+        for (const elemento of valore)
+          if (elemento && typeof elemento === 'object')
+            pila.push([elemento, typeof elemento.tipo === 'string' ? profondita + 1 : profondita]);
+      } else if (valore && typeof valore === 'object' && valore !== nodo.span) {
+        pila.push([valore, typeof valore.tipo === 'string' ? profondita + 1 : profondita]);
+      }
     }
   }
 }
@@ -828,6 +876,33 @@ function leggiManifesto(testo, nomeFile) {
   });
   if (!manifesto.nome)
     throw erroreManifesto('manca nome in [progetto]: esempio nome = "mio-progetto"', null, nomeFile);
+  // D-04: nome diventa il nome dell'eseguibile in "costruisci" senza file:
+  // stessa regola di "dante nuovo", niente percorsi ("../fuga" rifiutato)
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(manifesto.nome))
+    throw erroreManifesto(
+      `nome di progetto non valido: "${manifesto.nome}" (lettere, numeri, - e _; niente percorsi)`,
+      null, nomeFile);
+  // D-04: ingresso deve restare dentro il progetto (niente assoluti o ..)
+  manifesto.ingresso = manifesto.ingresso.replace(/\\/g, '/');
+  if (!manifesto.ingresso || manifesto.ingresso === '.' ||
+      manifesto.ingresso.startsWith('/') ||
+      /^[A-Za-z]:/.test(manifesto.ingresso) ||
+      manifesto.ingresso.split('/').includes('..'))
+    throw erroreManifesto(
+      `ingresso non valido: "${manifesto.ingresso}" (deve essere un percorso relativo dentro il progetto, senza "..")`,
+      null, nomeFile);
+  // D-12: git/revisione finiscono come argomenti di git: niente opzioni
+  for (const dep of manifesto.dipendenze) {
+    if (dep.git && (dep.git.startsWith('-') || /[\s\u0000-\u001f]/.test(dep.git)))
+      throw erroreManifesto(
+        `dipendenza "${dep.nome}": git non valido: "${dep.git}" (un URL o percorso non inizia con "-" e non contiene spazi)`,
+        null, nomeFile);
+    if (dep.revisione &&
+        (dep.revisione.startsWith('-') || /[\s\u0000-\u001f]/.test(dep.revisione)))
+      throw erroreManifesto(
+        `dipendenza "${dep.nome}": revisione non valida: "${dep.revisione}" (un commit, tag o branch non inizia con "-" e non contiene spazi)`,
+        null, nomeFile);
+  }
   return manifesto;
 }
 
@@ -861,7 +936,10 @@ function improntaDipendenza(dir) {
       if (voce.isDirectory()) visita(path.join(corrente, voce.name), relativo);
       else if (voce.name.endsWith('.dante')) {
         hash.update(relativo + '\n');
-        hash.update(fs.readFileSync(path.join(corrente, voce.name)));
+        // D-05: fine-riga normalizzati (CRLF/CR -> LF, latin1 preserva i
+        // byte): stesso contenuto logico, stessa impronta su ogni OS
+        hash.update(fs.readFileSync(path.join(corrente, voce.name))
+          .toString('latin1').replace(/\r\n?/g, '\n'), 'latin1');
         hash.update('\n');
       }
     }
@@ -878,6 +956,31 @@ function git(dir, argomenti) {
       'git non trovato: serve per le dipendenze git (installa git o usa dipendenze con percorso)',
       null, null, 'dante.dipendenze');
   return r;
+}
+
+// D-02: confronto URL git. I percorsi locali git li salva assoluti in
+// origin, quindi si confrontano risolti; gli URL remoti alla lettera
+// (a meno dello slash finale).
+function percorsoLocaleGit(valore) {
+  return !/^[a-z][a-z0-9+.-]*:\/\//i.test(valore) &&
+    !/^[^/@]+@[^/:]+:/.test(valore);
+}
+function stessaOrigineGit(path, dirProgetto, a, b) {
+  if (!a || !b) return false;
+  if (percorsoLocaleGit(a) && percorsoLocaleGit(b))
+    return path.resolve(dirProgetto, a) === path.resolve(dirProgetto, b);
+  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+}
+
+// un commit è "in" un repository se è raggiungibile dai riferimenti
+// scaricati da origin (rami remoti o tag), non solo presente in locale
+function raggiungibileDaOrigin(dir, commit) {
+  if (!commit) return false;
+  const riferimenti = git(dir, ['for-each-ref',
+    '--format=%(objectname)', 'refs/remotes/origin', 'refs/tags'])
+    .stdout.split('\n').map((r) => r.trim()).filter(Boolean);
+  return riferimenti.some((riferimento) =>
+    git(dir, ['merge-base', '--is-ancestor', commit, riferimento]).status === 0);
 }
 
 // Risolve le dipendenze del progetto in dirProgetto.
@@ -907,29 +1010,87 @@ function risolviDipendenze(dirProgetto, opzioni = {}) {
       });
     } else {
       const dir = path.join(dirProgetto, '.dante', 'dipendenze', dep.nome);
+      let urlCambiata = false;
       if (!fs.existsSync(path.join(dir, '.git'))) {
         if (!opzioni.installa)
           throw new ErroreDante(
             `dipendenza git "${dep.nome}" non installata: esegui "dante installa" (la scarica in .dante/dipendenze/${dep.nome})`,
             null, null, 'dante.dipendenze');
         fs.mkdirSync(path.dirname(dir), { recursive: true });
-        const clone = git(dirProgetto, ['clone', '--quiet', dep.git, dir]);
+        // D-12: "--" separa le opzioni da URL e destinazione
+        const clone = git(dirProgetto, ['clone', '--quiet', '--', dep.git, dir]);
         if (clone.status !== 0)
           throw new ErroreDante(
             `dipendenza "${dep.nome}": git clone fallito da ${dep.git}: ${(clone.stderr || '').trim()}`,
             null, null, 'dante.dipendenze');
+      } else {
+        // D-02: l'URL in dante.toml deve coincidere con origin del clone,
+        // altrimenti il blocco certificherebbe URL nuovo + commit vecchio
+        const origine = git(dir, ['remote', 'get-url', 'origin']);
+        const urlOrigine = origine.status === 0 ? origine.stdout.trim() : null;
+        if (!stessaOrigineGit(path, dirProgetto, urlOrigine, dep.git)) {
+          if (!opzioni.installa)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella installata (${urlOrigine || 'nessuna origin'}): esegui "dante installa" per aggiornarla`,
+              null, null, 'dante.dipendenze');
+          urlCambiata = true;
+          // percorso locale: origin va assoluta, fetch gira nel clone
+          const urlNuova = percorsoLocaleGit(dep.git)
+            ? path.resolve(dirProgetto, dep.git) : dep.git;
+          const imposta = urlOrigine
+            ? git(dir, ['remote', 'set-url', 'origin', urlNuova])
+            : git(dir, ['remote', 'add', 'origin', urlNuova]);
+          const fetch = imposta.status === 0
+            ? git(dir, ['fetch', '--quiet', '--prune', '--prune-tags', 'origin']) : imposta;
+          if (fetch.status !== 0)
+            throw new ErroreDante(
+              `dipendenza "${dep.nome}": non riesco ad aggiornare il clone da ${dep.git}: ${(fetch.stderr || '').trim()}`,
+              null, null, 'dante.dipendenze');
+        }
+      }
+      if (urlCambiata && dep.revisione) {
+        // il commit deve esistere nel NUOVO repository: gli oggetti del
+        // vecchio clone restano in locale, quindi si verifica che la
+        // revisione sia raggiungibile dai riferimenti appena scaricati
+        const risolta = git(dir, ['rev-parse', '--verify', '--quiet',
+          `origin/${dep.revisione}^{commit}`]);
+        const commit = risolta.status === 0 ? risolta.stdout.trim()
+          : (git(dir, ['rev-parse', '--verify', '--quiet',
+              `${dep.revisione}^{commit}`]).stdout || '').trim();
+        const raggiungibile = raggiungibileDaOrigin(dir, commit);
+        if (!raggiungibile)
+          throw new ErroreDante(
+            `dipendenza "${dep.nome}": revisione ${dep.revisione} non trovata in ${dep.git} (URL cambiata in dante.toml): aggiorna anche la revisione o ripristina l'URL`,
+            null, null, 'dante.dipendenze');
+      }
+      if (!dep.revisione && opzioni.installa && (urlCambiata ||
+          !raggiungibileDaOrigin(dir,
+            git(dir, ['rev-parse', 'HEAD']).stdout.trim()))) {
+        // senza revisione: HEAD deve diventare quello del nuovo origin,
+        // non restare il commit del vecchio repository (anche dopo un
+        // cambio URL fallito a metà, con origin già aggiornata)
+        const testa = git(dir, ['remote', 'set-head', 'origin', '--auto']);
+        const checkout = testa.status === 0
+          ? git(dir, ['checkout', '--quiet', 'origin/HEAD', '--']) : testa;
+        if (checkout.status !== 0)
+          throw new ErroreDante(
+            `dipendenza "${dep.nome}": non riesco a passare al ramo principale di ${dep.git}: ${(checkout.stderr || '').trim()}`,
+            null, null, 'dante.dipendenze');
       }
       if (dep.revisione) {
         const attuale = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
-        if (attuale !== dep.revisione && !attuale.startsWith(dep.revisione)) {
+        if (urlCambiata || (attuale !== dep.revisione && !attuale.startsWith(dep.revisione))) {
           if (!opzioni.installa)
             throw new ErroreDante(
               `dipendenza "${dep.nome}": è al commit ${attuale.slice(0, 12)} ma dante.toml chiede ${dep.revisione}: esegui "dante installa"`,
               null, null, 'dante.dipendenze');
-          let checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+          const remota = urlCambiata && git(dir, ['rev-parse', '--verify',
+            '--quiet', `origin/${dep.revisione}^{commit}`]).status === 0;
+          const bersaglio = remota ? `origin/${dep.revisione}` : dep.revisione;
+          let checkout = git(dir, ['checkout', '--quiet', bersaglio, '--']);
           if (checkout.status !== 0) {
             git(dir, ['fetch', '--quiet', 'origin']);
-            checkout = git(dir, ['checkout', '--quiet', dep.revisione]);
+            checkout = git(dir, ['checkout', '--quiet', bersaglio, '--']);
           }
           if (checkout.status !== 0)
             throw new ErroreDante(
@@ -938,6 +1099,12 @@ function risolviDipendenze(dirProgetto, opzioni = {}) {
         }
       }
       const revisione = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+      // D-02: mai bloccare URL + commit che in quel repository non esiste
+      // (es. clone rimasto al commit del vecchio URL dopo un cambio)
+      if (!raggiungibileDaOrigin(dir, revisione))
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": il clone è al commit ${revisione.slice(0, 12)}, che non risulta in ${dep.git}: aggiorna revisione/URL in dante.toml ed esegui "dante installa" (o rimuovi .dante/dipendenze/${dep.nome} e reinstalla)`,
+          null, null, 'dante.dipendenze');
       dipendenze.push({
         nome: dep.nome, tipo: 'git', dir, git: dep.git, revisione,
       });
@@ -972,7 +1139,14 @@ function verificaBlocco(dirProgetto, risoluzione) {
       'dante.blocco non è JSON valido: rigeneralo con "dante installa"',
       null, null, 'dante.dipendenze');
   }
-  const attese = new Map((blocco.dipendenze || []).map((d) => [d.nome, d]));
+  if (!blocco || typeof blocco !== 'object' || Array.isArray(blocco) ||
+      !Array.isArray(blocco.dipendenze) ||
+      blocco.dipendenze.some((d) => !d || typeof d !== 'object' ||
+        typeof d.nome !== 'string'))
+    throw new ErroreDante(
+      'dante.blocco non è valido: serve un oggetto JSON con "dipendenze" come lista; rigeneralo con "dante installa"',
+      null, null, 'dante.dipendenze');
+  const attese = new Map(blocco.dipendenze.map((d) => [d.nome, d]));
   for (const dep of risoluzione.dipendenze) {
     const attesa = attese.get(dep.nome);
     if (!attesa)
@@ -982,6 +1156,10 @@ function verificaBlocco(dirProgetto, risoluzione) {
     if (dep.tipo === 'percorso' && attesa.impronta !== dep.impronta)
       throw new ErroreDante(
         `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
+        null, null, 'dante.dipendenze');
+    if (dep.tipo === 'git' && attesa.git !== dep.git)
+      throw new ErroreDante(
+        `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
         null, null, 'dante.dipendenze');
     if (dep.tipo === 'git' && attesa.revisione !== dep.revisione)
       throw new ErroreDante(
@@ -1198,15 +1376,32 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
   const pubblici = new Map(); // nome -> file che lo esporta
   const prefissiUsati = new Set();
   const manifesti = new Map(); // dir -> trovaManifesto (cache)
+  // D-13: contenimento sul percorso reale: un symlink dentro la
+  // dipendenza (o la libreria) non può puntare fuori
+  function dentroReale(dirBase, candidato) {
+    if (!fs || !fs.existsSync(candidato)) return true; // sotto: non trovato
+    try {
+      const base = fs.realpathSync(dirBase);
+      const reale = fs.realpathSync(candidato);
+      return reale.startsWith(base + path.sep);
+    } catch { return true; }
+  }
   // risolve il percorso scritto in importa in un percorso assoluto
   function risolviImport(istr, fileCorrente) {
-    const scritto = istr.percorso;
+    // D-07: percorsi scritti con backslash (abitudine Windows) valgono
+    // come con slash, anche per std/ e dipendenze
+    const scritto = istr.percorso.replace(/\\/g, '/');
     if (scritto.startsWith('std/')) {
       const resto = scritto.slice(4);
       for (const radice of radiciLibreria(opzioni)) {
         const candidato = path.resolve(radice, resto);
         if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
-        if (fs && fs.existsSync(candidato)) return candidato;
+        if (fs && fs.existsSync(candidato)) {
+          if (!dentroReale(radice, candidato))
+            throw new ErroreDante(
+              `import fuori dalla libreria standard: "${scritto}"`, istr.span);
+          return candidato;
+        }
         if (!fs) return candidato;
       }
       throw new ErroreDante(
@@ -1229,7 +1424,8 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           ? path.resolve(trovato.dir, dep.percorso)
           : path.join(trovato.dir, '.dante', 'dipendenze', dep.nome);
         const candidato = path.resolve(dirDep, scritto.slice(primoSegmento.length + 1));
-        if (!candidato.startsWith(dirDep + path.sep))
+        if (!candidato.startsWith(dirDep + path.sep) ||
+            !dentroReale(dirDep, candidato))
           throw new ErroreDante(
             `import fuori dalla dipendenza "${dep.nome}": "${scritto}"`, istr.span);
         if (!dep.percorso && fs && !fs.existsSync(dirDep))
@@ -1530,6 +1726,8 @@ class ControlloreTipi {
     // avanti tra funzioni sono ammesse)
     for (const istr of istruzioni) {
       if (istr.tipo !== 'funzione') continue;
+      if (istr.nome === 'principale')
+        this.errore('"principale" è un nome riservato: è il nome del programma principale, scegli un altro nome per la funzione (una variabile "principale" invece è ammessa)', istr);
       if (this.strutture.has(istr.nome) || this.enumerazioni.has(istr.nome))
         this.errore(`"${istr.nome}" è già il nome di un tipo: una funzione non può chiamarsi così`, istr);
       this.controllaNomeDichiarabile(istr.nome, istr, 'funzione');
@@ -1736,7 +1934,11 @@ class ControlloreTipi {
         const esistente = ambiente.get(istr.variabile);
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
         if (contesto.inFunzione) contesto.locali.add(istr.variabile);
-        else if (raffina(esistente, elemento) !== elemento && esistente !== elemento)
+        // scope = funzione o programma, i blocchi non creano scope: riusare
+        // nel ciclo una variabile/parametro di altro tipo è un errore anche
+        // dentro una funzione, come a livello globale e nelle catture di
+        // scegli (audit A2); stesso tipo e raffinamento da vuoto restano ok
+        if (raffina(esistente, elemento) !== elemento && esistente !== elemento)
           this.errore(`"${istr.variabile}" è già di tipo ${esistente}, ma il ciclo le assegna valori ${elemento}: usa un altro nome`, istr);
         ambiente.set(istr.variabile, elemento);
         if (!contesto.inFunzione) contesto.globali.add(istr.variabile);
@@ -2082,8 +2284,10 @@ class ControlloreTipi {
           const [chiave, valore] = partiDizionario(t);
           if (chiave !== 'sconosciuto' && ti !== chiave)
             this.errore(`la chiave di questo dizionario deve essere ${chiave}, non ${ti}`, expr.indice);
-          // chiave assente = niente: leggere un dizionario dà un forse
-          return `forse ${valore}`;
+          // chiave assente = niente: leggere un dizionario dà un forse.
+          // Se il valore è già forse V, chiave assente e valore niente
+          // coincidono: il risultato è forse V, mai "forse forse V" (C-01)
+          return eForse(valore) ? valore : `forse ${valore}`;
         }
         if (ti !== 'numero')
           this.errore(`l'indice di una lista deve essere un numero, non ${ti}`, expr.indice);
@@ -2221,8 +2425,12 @@ class ControlloreTipi {
           this.errore(`"${nome.slice(1)}" vuole una lista, non ${tipiArg[0]}`, expr);
         if (nome === '_ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipiArg[0])))
           this.errore(`"ordina" ordina liste di numeri o di testi, non ${tipiArg[0]}`, expr);
-        if (nome === '_primo' || nome === '_ultimo')
-          return `forse ${dentroLista(tipiArg[0])}`;
+        if (nome === '_primo' || nome === '_ultimo') {
+          // lista vuota = niente: come la lettura da dizionario (C-01),
+          // su lista[forse V] il risultato è forse V, mai "forse forse V"
+          const elemento = dentroLista(tipiArg[0]);
+          return eForse(elemento) ? elemento : `forse ${elemento}`;
+        }
         return tipiArg[0];
       }
       switch (nome) {
@@ -2556,8 +2764,14 @@ function primitiveLibreria() {
     _minimo: (a, b) => Math.min(a, b),
     _massimo: (a, b) => Math.max(a, b),
     _ora: () => Math.floor(Date.now() / 1000),
-    _aspetta: (secondi) => {
-      const fine = Date.now() + Math.max(0, secondi) * 1000;
+    _aspetta: (secondi, nodo) => {
+      // +Infinity è un errore, come nel nativo: aspettare per sempre
+      // non è un'attesa. NaN e valori <= 0 non aspettano, in entrambi.
+      if (secondi === Infinity)
+        throw new ErroreDante('aspetta() vuole un numero di secondi finito, non Infinity', nodo && nodo.span);
+      // clamp come il runtime C (cast sicuri, niente UB): oltre ~31
+      // anni l'attesa è comunque effettivamente infinita
+      const fine = Date.now() + Math.min(Math.max(0, secondi), 1000000000) * 1000;
       while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
       return null;
     },
@@ -2597,7 +2811,8 @@ class Interprete {
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
         const pulito = String(x).trim();
-        // stessa grammatica del backend C (strtod con consumo completo)
+        // stessa grammatica del backend C: decimale o inf/Infinity,
+        // spazi Unicode ai bordi (trim); "nan" è un errore in entrambi
         if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
             !/^[+-]?(Infinity|inf)$/i.test(pulito))
           throw new ErroreDante(`"${inTesto(x)}" non è un numero valido`, nodo && nodo.span);
@@ -2605,7 +2820,11 @@ class Interprete {
       },
       testo: (x) => inTesto(x),
       casuale: (min, max, nodo) => {
-        if (!Number.isInteger(min) || !Number.isInteger(max) || min > max)
+        // isInteger rifiuta già NaN/±Infinity; anche l'intervallo deve
+        // restare finito (casuale(-1e308, 1e308) traboccherebbe), come
+        // nel runtime C
+        if (!Number.isInteger(min) || !Number.isInteger(max) || min > max ||
+            !Number.isFinite(max - min + 1))
           throw new ErroreDante(`casuale() vuole due numeri interi con minimo <= massimo, non ${inTesto(min)} e ${inTesto(max)}`, nodo && nodo.span);
         return Math.floor(Math.random() * (max - min + 1)) + min;
       },
@@ -2867,7 +3086,12 @@ class Interprete {
       return sx + dx;
     }
     if (['>', '<', '>=', '<='].includes(op)) {
-      const c = typeof sx === 'string' ? confrontaTesti(sx, dx) : sx < dx ? -1 : sx > dx ? 1 : 0;
+      // numeri: confronto diretto IEEE, così con NaN tutti i confronti
+      // d'ordine sono falsi (come nel nativo); ridurli a un segno
+      // renderebbe <= e >= veri con NaN
+      if (typeof sx !== 'string')
+        return { '>': sx > dx, '<': sx < dx, '>=': sx >= dx, '<=': sx <= dx }[op];
+      const c = confrontaTesti(sx, dx);
       return { '>': c > 0, '<': c < 0, '>=': c >= 0, '<=': c <= 0 }[op];
     }
     if ((op === '/' || op === '%') && dx === 0)
@@ -3081,7 +3305,14 @@ class GeneratoreFunzione {
     const span = istr.span;
     switch (istr.tipo) {
       case 'scrivi': {
-        const valori = this.valutaSequenza(istr.argomenti, null, span);
+        // formatta subito ogni argomento (istantanea testuale, come
+        // l'interprete): una mutazione in un argomento successivo dello
+        // stesso scrivi non deve cambiare ciò che si stampa prima
+        const valori = this.valutaSequenza(istr.argomenti, (v) => ({
+          temp: this.emetti('formatta', {
+            operandi: [v.temp], tipiOperandi: [v.tipo], tipo: 'testo', span,
+          }), tipo: 'testo',
+        }), span);
         this.emetti('stampa', {
           operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo), span,
         });
@@ -3865,6 +4096,9 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato('numero');
       if (tipi[0] !== 'testo' && tipi[0] !== 'numero') errore('converti_numero vuole testo o numero', istr.span);
       break;
+    case 'formatta':
+      arity(1); risultato('testo');
+      break;
     case 'converti_testo':
       arity(1); risultato('testo');
       if (!['numero', 'testo', 'booleano'].includes(tipi[0])) errore('converti_testo vuole numero, testo o booleano', istr.span);
@@ -3971,7 +4205,10 @@ function verificaIstruzione(istr, ctx) {
       const [chiave, valore] = partiDizionario(tipi[0]);
       if (chiave !== 'sconosciuto' && tipi[1] !== chiave)
         errore(`${istr.op} con chiave ${tipi[1]} invece di ${chiave}`, istr.span);
-      const atteso = istr.op === 'chiave' ? `forse ${valore}` : valore;
+      // chiave assente e valore niente coincidono: su dizionario[K, forse V]
+      // la lettura è forse V, mai "forse forse V" (audit C-01)
+      const atteso = istr.op === 'chiave'
+        ? (eForse(valore) ? valore : `forse ${valore}`) : valore;
       if (istr.tipo !== atteso) errore(`${istr.op} di ${tipi[0]} restituisce ${istr.tipo}, atteso ${atteso}`, istr.span);
       break;
     }
@@ -4059,11 +4296,15 @@ function verificaIstruzione(istr, ctx) {
       if (istr.op === 'ordina' && !['numero', 'testo', 'sconosciuto'].includes(dentroLista(tipi[0])))
         errore(`ordina su ${tipi[0]}`, istr.span);
       break;
-    case 'primo': case 'ultimo':
+    case 'primo': case 'ultimo': {
       arity(1); risultato();
-      if (!eLista(tipi[0]) || istr.tipo !== `forse ${dentroLista(tipi[0])}`)
+      // lista vuota e elemento niente coincidono (come C-01 per i dizionari)
+      const elemento = eLista(tipi[0]) ? dentroLista(tipi[0]) : null;
+      const atteso = elemento && (eForse(elemento) ? elemento : `forse ${elemento}`);
+      if (!eLista(tipi[0]) || istr.tipo !== atteso)
         errore(`${istr.op} incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
+    }
     default: {
       // 0.7/0.8: verifica e primitive della libreria standard, firme in tipi.js
       const firmaP = PRIMITIVE[istr.op] || PRIMITIVE['_' + istr.op] ||
@@ -4155,6 +4396,7 @@ const RUNTIME_C = String.raw`
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <dirent.h>
+#include <unistd.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -4225,10 +4467,12 @@ DANTE_RUNTIME void dante_pulisci_tutto(void) {
 DANTE_RUNTIME void dante_pulisci_tutto(void) { }
 #endif
 DANTE_RUNTIME void dante_uscita_errore(void) {
+    fflush(stdout); /* l'output già prodotto precede l'errore anche su pipe */
     dante_pulisci_tutto();
     exit(1);
 }
 DANTE_RUNTIME void dante_memoria_esaurita(void) {
+    fflush(stdout);
     fprintf(stderr, "Errore: memoria esaurita\n");
     dante_uscita_errore();
 }
@@ -4301,8 +4545,17 @@ DANTE_RUNTIME void dante_libera(void* p) {
     free(b);
 #endif
 }
-DANTE_RUNTIME void dante_errore(int riga, int colonna, const char* messaggio) {
-    fprintf(stderr, "Errore: Riga %d, colonna %d: %s\n", riga, colonna, messaggio);
+/* Prefisso degli errori runtime: con nome file "file:riga:colonna: "
+   (come l'interprete via CLI, anche per moduli e libreria standard),
+   senza nome file "Riga r, colonna c: ". */
+DANTE_RUNTIME void dante_prefisso_errore(const char* file, int riga, int colonna) {
+    fflush(stdout);
+    if (file && file[0]) fprintf(stderr, "Errore: %s:%d:%d: ", file, riga, colonna);
+    else fprintf(stderr, "Errore: Riga %d, colonna %d: ", riga, colonna);
+}
+DANTE_RUNTIME void dante_errore(const char* file, int riga, int colonna, const char* messaggio) {
+    dante_prefisso_errore(file, riga, colonna);
+    fprintf(stderr, "%s\n", messaggio);
     dante_uscita_errore();
 }
 
@@ -4320,41 +4573,80 @@ DANTE_RUNTIME DANTE_NOINLINE DanteValore dante_ritieni(DanteValore x) {
     if (dante_e_heap(x)) x.v.oggetto->riferimenti++;
     return x;
 }
+/* Rilascio iterativo con worklist esplicita (audit B2): la versione
+   ricorsiva esauriva lo stack C su catene profonde (~200.000 nodi,
+   SIGSEGV con stdout perso). La pila vive in un buffer locale e cresce
+   su heap solo con molti oggetti pendenti (fratelli larghi); i cicli
+   non raggiungono mai zero riferimenti e restano non raccolti, come
+   dichiarato in docs/MEMORIA.md. */
+typedef struct {
+    DanteOggetto** elementi;
+    DanteOggetto* locali[256];
+    size_t quanti;
+    size_t capacita;
+} DantePilaRilascio;
+DANTE_RUNTIME void dante_pila_rilascio_spingi(DantePilaRilascio* pila,
+                                              DanteOggetto* o) {
+    if (pila->quanti == pila->capacita) {
+        size_t nuova = pila->capacita * 2;
+        DanteOggetto** cresciuta = (DanteOggetto**)dante_alloc_array(
+            nuova, sizeof(DanteOggetto*));
+        memcpy(cresciuta, pila->elementi, pila->quanti * sizeof(DanteOggetto*));
+        if (pila->elementi != pila->locali) dante_libera(pila->elementi);
+        pila->elementi = cresciuta;
+        pila->capacita = nuova;
+    }
+    pila->elementi[pila->quanti++] = o;
+}
+/* rilascia il riferimento posseduto dal contenitore sul figlio: se era
+   l'ultimo, il figlio va in worklist per la distruzione */
+DANTE_RUNTIME void dante_rilascia_figlio(DantePilaRilascio* pila, DanteValore figlio) {
+    if (dante_e_heap(figlio) && --figlio.v.oggetto->riferimenti == 0)
+        dante_pila_rilascio_spingi(pila, figlio.v.oggetto);
+}
 DANTE_RUNTIME DANTE_NOINLINE void dante_rilascia(DanteValore x) {
     if (!dante_e_heap(x)) return;
-    DanteOggetto* o = x.v.oggetto;
-    if (--o->riferimenti > 0) return;
-    switch (o->tipo) {
-        case DANTE_TESTO: dante_libera(o->v.testo); break;
-        case DANTE_LISTA:
-            for (size_t i = 0; i < o->v.lista.lunghezza; i++)
-                dante_rilascia(o->v.lista.elementi[i]);
-            dante_libera(o->v.lista.elementi);
-            break;
-        case DANTE_DIZIONARIO:
-            for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
-                dante_rilascia(o->v.dizionario.chiavi[i]);
-                dante_rilascia(o->v.dizionario.valori[i]);
-            }
-            dante_libera(o->v.dizionario.chiavi);
-            dante_libera(o->v.dizionario.valori);
-            break;
-        case DANTE_STRUTTURA:
-            for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
-                dante_rilascia(o->v.struttura.campi[i]);
-            dante_libera(o->v.struttura.campi);
-            break;
-        case DANTE_ENUMERAZIONE:
-            for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++)
-                dante_rilascia(o->v.enumerazione.valori[i]);
-            dante_libera(o->v.enumerazione.valori);
-            break;
-        case DANTE_FORSE: case DANTE_ESITO:
-            dante_rilascia(o->v.contenitore.dentro);
-            break;
-        default: break;
+    if (--x.v.oggetto->riferimenti > 0) return;
+    DantePilaRilascio pila;
+    pila.elementi = pila.locali;
+    pila.quanti = 0;
+    pila.capacita = sizeof(pila.locali) / sizeof(pila.locali[0]);
+    dante_pila_rilascio_spingi(&pila, x.v.oggetto);
+    while (pila.quanti) {
+        DanteOggetto* o = pila.elementi[--pila.quanti];
+        switch (o->tipo) {
+            case DANTE_TESTO: dante_libera(o->v.testo); break;
+            case DANTE_LISTA:
+                for (size_t i = 0; i < o->v.lista.lunghezza; i++)
+                    dante_rilascia_figlio(&pila, o->v.lista.elementi[i]);
+                dante_libera(o->v.lista.elementi);
+                break;
+            case DANTE_DIZIONARIO:
+                for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
+                    dante_rilascia_figlio(&pila, o->v.dizionario.chiavi[i]);
+                    dante_rilascia_figlio(&pila, o->v.dizionario.valori[i]);
+                }
+                dante_libera(o->v.dizionario.chiavi);
+                dante_libera(o->v.dizionario.valori);
+                break;
+            case DANTE_STRUTTURA:
+                for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
+                    dante_rilascia_figlio(&pila, o->v.struttura.campi[i]);
+                dante_libera(o->v.struttura.campi);
+                break;
+            case DANTE_ENUMERAZIONE:
+                for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++)
+                    dante_rilascia_figlio(&pila, o->v.enumerazione.valori[i]);
+                dante_libera(o->v.enumerazione.valori);
+                break;
+            case DANTE_FORSE: case DANTE_ESITO:
+                dante_rilascia_figlio(&pila, o->v.contenitore.dentro);
+                break;
+            default: break;
+        }
+        dante_libera(o);
     }
-    dante_libera(o);
+    if (pila.elementi != pila.locali) dante_libera(pila.elementi);
 }
 /* assegnazione a slot: ritiene il nuovo, rilascia il vecchio */
 DANTE_RUNTIME void dante_assegna_slot(DanteValore* slot, DanteValore valore) {
@@ -4403,10 +4695,10 @@ DANTE_RUNTIME DanteValore dante_como_forse(DanteValore x) {
     o->v.contenitore.riuscito = 1;
     return dante_valore_heap(DANTE_FORSE, o);
 }
-DANTE_RUNTIME DanteValore dante_forse_valore(DanteValore x, int riga, int colonna) {
+DANTE_RUNTIME DanteValore dante_forse_valore(DanteValore x, const char* file, int riga, int colonna) {
     if (x.tipo == DANTE_FORSE) {
         if (!x.v.oggetto)
-            dante_errore(riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
+            dante_errore(file, riga, colonna, "questo valore è niente: controllalo prima con \"se x != niente { ... }\"");
         return dante_ritieni(x.v.oggetto->v.contenitore.dentro);
     }
     return dante_ritieni(x);
@@ -4455,11 +4747,12 @@ DANTE_RUNTIME DanteValore dante_aggiungi(DanteValore lista, DanteValore elemento
     dante_lista_aggiungi_interno(lista.v.oggetto, elemento);
     return dante_ritieni(lista);
 }
-DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna);
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, const char* file, int riga, int colonna);
 DANTE_RUNTIME void dante_imposta_indice(DanteValore lista, DanteValore indice,
-                                         DanteValore valore, int riga, int colonna) {
+                                         DanteValore valore, const char* file,
+                                         int riga, int colonna) {
     DanteOggetto* o = lista.v.oggetto;
-    dante_controlla_indice(indice.v.numero, (double)o->v.lista.lunghezza, riga, colonna);
+    dante_controlla_indice(indice.v.numero, (double)o->v.lista.lunghezza, file, riga, colonna);
     size_t i = (size_t)indice.v.numero;
     dante_ritieni(valore);
     dante_rilascia(o->v.lista.elementi[i]);
@@ -4508,77 +4801,117 @@ DANTE_RUNTIME char* dante_formatta_numero(double n) {
     *o = '\0';
     return r;
 }
+/* Formattazione di un valore in testo (istantanea per scrivi): stesso
+   formato di dante_stampa_valore, ma in un buffer invece che su stdout. */
+static char* dante_buffer_stampa = NULL;
+static size_t dante_buffer_lunghezza = 0;
+static size_t dante_buffer_capacita = 0;
+DANTE_RUNTIME void dante_scrivi_stampa(const char* testo) {
+    if (!dante_buffer_stampa) { fputs(testo, stdout); return; }
+    size_t n = strlen(testo);
+    if (dante_buffer_lunghezza + n + 1 > dante_buffer_capacita) {
+        size_t nuova = dante_buffer_capacita ? dante_buffer_capacita : 128;
+        while (dante_buffer_lunghezza + n + 1 > nuova) nuova *= 2;
+        char* b = (char*)dante_alloc(nuova);
+        memcpy(b, dante_buffer_stampa, dante_buffer_lunghezza + 1);
+        dante_libera(dante_buffer_stampa);
+        dante_buffer_stampa = b;
+        dante_buffer_capacita = nuova;
+    }
+    memcpy(dante_buffer_stampa + dante_buffer_lunghezza, testo, n + 1);
+    dante_buffer_lunghezza += n;
+}
+DANTE_RUNTIME void dante_carattere_stampa(char c) {
+    char s[2] = { c, '\0' };
+    dante_scrivi_stampa(s);
+}
 DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
-    if (profondita > 100) { fputs("...", stdout); return; }
+    if (profondita > 100) { dante_scrivi_stampa("..."); return; }
     switch (x.tipo) {
         case DANTE_NUMERO: {
             char* s = dante_formatta_numero(x.v.numero);
-            fputs(s, stdout); dante_libera(s); break;
+            dante_scrivi_stampa(s); dante_libera(s); break;
         }
-        case DANTE_TESTO: fputs(x.v.oggetto->v.testo, stdout); break;
-        case DANTE_BOOLEANO: fputs(x.v.booleano ? "vero" : "falso", stdout); break;
+        case DANTE_TESTO: dante_scrivi_stampa(x.v.oggetto->v.testo); break;
+        case DANTE_BOOLEANO: dante_scrivi_stampa(x.v.booleano ? "vero" : "falso"); break;
         case DANTE_LISTA: {
             DanteOggetto* o = x.v.oggetto;
-            putchar('[');
+            dante_carattere_stampa('[');
             for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
-                if (i) fputs(", ", stdout);
+                if (i) dante_scrivi_stampa(", ");
                 dante_stampa_prof(o->v.lista.elementi[i], profondita + 1);
             }
-            putchar(']');
+            dante_carattere_stampa(']');
             break;
         }
         case DANTE_DIZIONARIO: {
             DanteOggetto* o = x.v.oggetto;
-            putchar('{');
+            dante_carattere_stampa('{');
             for (size_t i = 0; i < o->v.dizionario.lunghezza; i++) {
-                if (i) fputs(", ", stdout);
+                if (i) dante_scrivi_stampa(", ");
                 dante_stampa_prof(o->v.dizionario.chiavi[i], profondita + 1);
-                fputs(": ", stdout);
+                dante_scrivi_stampa(": ");
                 dante_stampa_prof(o->v.dizionario.valori[i], profondita + 1);
             }
-            putchar('}');
+            dante_carattere_stampa('}');
             break;
         }
         case DANTE_STRUTTURA: {
             DanteOggetto* o = x.v.oggetto;
-            printf("%s { ", o->v.struttura.nome);
+            dante_scrivi_stampa(o->v.struttura.nome);
+            dante_scrivi_stampa(" { ");
             for (size_t i = 0; i < o->v.struttura.numero_campi; i++) {
-                if (i) fputs(", ", stdout);
-                printf("%s: ", o->v.struttura.nomi_campi[i]);
+                if (i) dante_scrivi_stampa(", ");
+                dante_scrivi_stampa(o->v.struttura.nomi_campi[i]);
+                dante_scrivi_stampa(": ");
                 dante_stampa_prof(o->v.struttura.campi[i], profondita + 1);
             }
-            fputs(o->v.struttura.numero_campi ? " }" : "}", stdout);
+            dante_scrivi_stampa(o->v.struttura.numero_campi ? " }" : "}");
             break;
         }
         case DANTE_ENUMERAZIONE: {
             DanteOggetto* o = x.v.oggetto;
-            printf("%s.%s", o->v.enumerazione.nome_tipo, o->v.enumerazione.nome_variante);
+            dante_scrivi_stampa(o->v.enumerazione.nome_tipo);
+            dante_carattere_stampa('.');
+            dante_scrivi_stampa(o->v.enumerazione.nome_variante);
             if (o->v.enumerazione.numero_valori) {
-                putchar('(');
+                dante_carattere_stampa('(');
                 for (size_t i = 0; i < o->v.enumerazione.numero_valori; i++) {
-                    if (i) fputs(", ", stdout);
+                    if (i) dante_scrivi_stampa(", ");
                     dante_stampa_prof(o->v.enumerazione.valori[i], profondita + 1);
                 }
-                putchar(')');
+                dante_carattere_stampa(')');
             }
             break;
         }
         case DANTE_FORSE:
             if (x.v.oggetto) dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
-            else fputs("niente", stdout);
+            else dante_scrivi_stampa("niente");
             break;
         case DANTE_ESITO:
             if (x.v.oggetto->v.contenitore.riuscito)
                 dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
             else {
-                fputs("errore: ", stdout);
+                dante_scrivi_stampa("errore: ");
                 dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
             }
             break;
-        default: fputs("niente", stdout); break;
+        default: dante_scrivi_stampa("niente"); break;
     }
 }
 DANTE_RUNTIME void dante_stampa_valore(DanteValore x) { dante_stampa_prof(x, 0); }
+DANTE_RUNTIME DanteValore dante_formatta_valore(DanteValore x) {
+    dante_buffer_stampa = (char*)dante_alloc(128);
+    dante_buffer_stampa[0] = '\0';
+    dante_buffer_lunghezza = 0;
+    dante_buffer_capacita = 128;
+    dante_stampa_prof(x, 0);
+    char* r = dante_buffer_stampa;
+    dante_buffer_stampa = NULL;
+    dante_buffer_lunghezza = 0;
+    dante_buffer_capacita = 0;
+    return dante_testo_prendi(r);
+}
 DANTE_RUNTIME DanteValore dante_concatena(DanteValore a, DanteValore b) {
     char* fa = a.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(a.v.numero);
     char* fb = b.tipo == DANTE_TESTO ? NULL : dante_formatta_numero(b.v.numero);
@@ -4664,19 +4997,22 @@ DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita
 DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
     return dante_uguali_prof(a, b, 0);
 }
-DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, int riga, int colonna) {
+DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, const char* file,
+                                          int riga, int colonna) {
     if (!(i == floor(i)) || i < 0 || i >= lunghezza) {
         char* si = dante_formatta_numero(i);
-        fprintf(stderr, "Errore: Riga %d, colonna %d: indice %s fuori dalla lista (ha %d elementi, da 0 a %d)\n",
-                riga, colonna, si, (int)lunghezza, (int)lunghezza - 1);
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr, "indice %s fuori dalla lista (ha %d elementi, da 0 a %d)\n",
+                si, (int)lunghezza, (int)lunghezza - 1);
         dante_libera(si);
         dante_uscita_errore();
     }
 }
 DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
-                                       int riga, int colonna, int avvolgi_forse) {
+                                       const char* file, int riga, int colonna,
+                                       int avvolgi_forse) {
     double i = indice.v.numero;
-    dante_controlla_indice(i, dante_lunghezza(x), riga, colonna);
+    dante_controlla_indice(i, dante_lunghezza(x), file, riga, colonna);
     if (x.tipo == DANTE_LISTA) {
         DanteValore elemento = dante_ritieni(x.v.oggetto->v.lista.elementi[(size_t)i]);
         return avvolgi_forse ? dante_como_forse(elemento) : elemento;
@@ -4695,9 +5031,17 @@ DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
 DANTE_RUNTIME DanteValore dante_dizionario_vuoto(void) {
     return dante_valore_heap(DANTE_DIZIONARIO, dante_nuovo_oggetto(DANTE_DIZIONARIO));
 }
+/* Uguaglianza delle chiavi di dizionario: come la Map dell'interprete
+   (SameValueZero), NaN è una chiave normale e si ritrova; l'operatore
+   == resta IEEE (NaN == NaN è falso). */
+DANTE_RUNTIME int dante_chiavi_uguali(DanteValore a, DanteValore b) {
+    if (a.tipo == DANTE_NUMERO && b.tipo == DANTE_NUMERO &&
+        isnan(a.v.numero) && isnan(b.v.numero)) return 1;
+    return dante_uguali(a, b);
+}
 DANTE_RUNTIME long dante_dizionario_trova(DanteOggetto* o, DanteValore chiave) {
     for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
-        if (dante_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
+        if (dante_chiavi_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
     return -1;
 }
 DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chiave,
@@ -4730,20 +5074,21 @@ DANTE_RUNTIME DanteValore dante_chiave(DanteValore dizionario, DanteValore chiav
     return dante_como_forse(dante_ritieni(o->v.dizionario.valori[i]));
 }
 DANTE_RUNTIME DanteValore dante_chiave_valore(DanteValore dizionario, DanteValore chiave,
-                                              int riga, int colonna, int avvolgi_forse) {
+                                              const char* file, int riga, int colonna,
+                                              int avvolgi_forse) {
     DanteOggetto* o = dizionario.v.oggetto;
     long i = dante_dizionario_trova(o, chiave);
     if (i < 0) {
+        dante_prefisso_errore(file, riga, colonna);
         if (chiave.tipo == DANTE_TESTO)
-            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
-                    riga, colonna, chiave.v.oggetto->v.testo);
+            fprintf(stderr, "la chiave %s non è nel dizionario\n",
+                    chiave.v.oggetto->v.testo);
         else if (chiave.tipo == DANTE_BOOLEANO)
-            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
-                    riga, colonna, chiave.v.booleano ? "vero" : "falso");
+            fprintf(stderr, "la chiave %s non è nel dizionario\n",
+                    chiave.v.booleano ? "vero" : "falso");
         else {
             char* s = dante_formatta_numero(chiave.v.numero);
-            fprintf(stderr, "Errore: Riga %d, colonna %d: la chiave %s non è nel dizionario\n",
-                    riga, colonna, s);
+            fprintf(stderr, "la chiave %s non è nel dizionario\n", s);
             dante_libera(s);
         }
         dante_uscita_errore();
@@ -4826,30 +5171,86 @@ DANTE_RUNTIME DanteValore dante_variante_valore(DanteValore enumerazione, size_t
     return avvolgi_forse ? dante_como_forse(valore) : valore;
 }
 
-DANTE_RUNTIME DanteValore dante_dividi(DanteValore a, DanteValore b, int riga, int colonna) {
-    if (b.v.numero == 0) dante_errore(riga, colonna, "divisione per zero: non si può dividere per 0");
+DANTE_RUNTIME DanteValore dante_dividi(DanteValore a, DanteValore b, const char* file, int riga, int colonna) {
+    if (b.v.numero == 0) dante_errore(file, riga, colonna, "divisione per zero: non si può dividere per 0");
     return dante_numero(a.v.numero / b.v.numero);
 }
-DANTE_RUNTIME DanteValore dante_modulo(DanteValore a, DanteValore b, int riga, int colonna) {
-    if (b.v.numero == 0) dante_errore(riga, colonna, "resto per zero: non si può dividere per 0");
+DANTE_RUNTIME DanteValore dante_modulo(DanteValore a, DanteValore b, const char* file, int riga, int colonna) {
+    if (b.v.numero == 0) dante_errore(file, riga, colonna, "resto per zero: non si può dividere per 0");
     return dante_numero(fmod(a.v.numero, b.v.numero));
 }
-DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, int riga, int colonna) {
+/* Spazi ai bordi di numero(): gli stessi che trim() rimuove
+   nell'interprete (ASCII + spazi Unicode, NBSP incluso). */
+DANTE_RUNTIME const char* dante_salta_spazi_numero(const char* p) {
+    static const char* spazi_unicode[] = {
+        "\xc2\xa0",             /* U+00A0 NBSP */
+        "\xe1\x9a\x80",         /* U+1680 */
+        "\xe2\x80\xa8", "\xe2\x80\xa9", "\xe2\x80\xaf", /* U+2028/29/2F */
+        "\xe2\x81\x9f",         /* U+205F */
+        "\xe3\x80\x80",         /* U+3000 */
+        "\xef\xbb\xbf",         /* U+FEFF */
+        NULL
+    };
+    for (;;) {
+        if (isspace((unsigned char)*p)) { p++; continue; }
+        /* U+2000..U+200A: e2 80 80..8a */
+        if ((unsigned char)p[0] == 0xe2 && (unsigned char)p[1] == 0x80 &&
+            (unsigned char)p[2] >= 0x80 && (unsigned char)p[2] <= 0x8a) {
+            p += 3; continue;
+        }
+        int saltato = 0;
+        for (int i = 0; spazi_unicode[i]; i++) {
+            size_t n = strlen(spazi_unicode[i]);
+            if (strncmp(p, spazi_unicode[i], n) == 0) { p += n; saltato = 1; break; }
+        }
+        if (!saltato) return p;
+    }
+}
+DANTE_RUNTIME int dante_parola_numero(const char** p, const char* parola) {
+    size_t i = 0;
+    while (parola[i]) {
+        if (tolower((unsigned char)(*p)[i]) != parola[i]) return 0;
+        i++;
+    }
+    *p += i;
+    return 1;
+}
+/* Grammatica di numero(), identica all'interprete: spazi ai bordi,
+   segno facoltativo, decimale (cifre con punto/esponente facoltativi)
+   oppure inf/Infinity. "nan", esadecimali e separatori sono errori. */
+DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
+                                                int riga, int colonna) {
     if (x.tipo == DANTE_NUMERO) return x;
-    const char* s = x.v.oggetto->v.testo;
-    while (isspace((unsigned char)*s)) s++;
+    const char* s = dante_salta_spazi_numero(x.v.oggetto->v.testo);
     const char* p = s;
     if (*p == '+' || *p == '-') p++;
-    int valido = *p && !(p[0] == '0' && (p[1] == 'x' || p[1] == 'X'));
-    char* fine = NULL;
-    double n = valido ? strtod(s, &fine) : 0;
-    if (valido) { while (fine && isspace((unsigned char)*fine)) fine++; }
-    if (!valido || !fine || *fine || fine == s) {
-        fprintf(stderr, "Errore: Riga %d, colonna %d: \"%s\" non è un numero valido\n",
-                riga, colonna, x.v.oggetto->v.testo);
+    const char* q = p;
+    int valido;
+    if (dante_parola_numero(&q, "infinity") || dante_parola_numero(&q, "inf")) {
+        valido = 1;
+    } else {
+        int cifre = 0;
+        while (isdigit((unsigned char)*q)) { q++; cifre++; }
+        if (*q == '.') {
+            q++;
+            while (isdigit((unsigned char)*q)) { q++; cifre++; }
+        }
+        valido = cifre > 0;
+        if (valido && (*q == 'e' || *q == 'E')) {
+            const char* e = q + 1;
+            if (*e == '+' || *e == '-') e++;
+            int cifre_esponente = 0;
+            while (isdigit((unsigned char)*e)) { e++; cifre_esponente++; }
+            if (cifre_esponente) q = e; else valido = 0;
+        }
+    }
+    if (valido) q = dante_salta_spazi_numero(q);
+    if (!valido || *q) {
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr, "\"%s\" non è un numero valido\n", x.v.oggetto->v.testo);
         dante_uscita_errore();
     }
-    return dante_numero(n);
+    return dante_numero(strtod(s, NULL));
 }
 DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
     if (x.tipo == DANTE_TESTO) return dante_ritieni(x);
@@ -4857,12 +5258,17 @@ DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
         return dante_testo_copia(x.v.booleano ? "vero" : "falso");
     return dante_testo_prendi(dante_formatta_numero(x.v.numero));
 }
-DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, int riga, int colonna) {
+DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, const char* file,
+                                        int riga, int colonna) {
     double a = min.v.numero, b = max.v.numero;
-    if (!(a == floor(a)) || !(b == floor(b)) || a > b) {
+    /* isfinite: floor(inf) == inf passerebbe; anche l'intervallo deve
+       restare finito (casuale(-1e308, 1e308) traboccherebbe a inf/NaN) */
+    if (!isfinite(a) || !isfinite(b) || !(a == floor(a)) || !(b == floor(b)) ||
+        a > b || !isfinite(b - a + 1)) {
         char* sa = dante_formatta_numero(a); char* sb = dante_formatta_numero(b);
-        fprintf(stderr, "Errore: Riga %d, colonna %d: casuale() vuole due numeri interi con minimo <= massimo, non %s e %s\n",
-                riga, colonna, sa, sb);
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr, "casuale() vuole due numeri interi con minimo <= massimo, non %s e %s\n",
+                sa, sb);
         dante_libera(sa); dante_libera(sb);
         dante_uscita_errore();
     }
@@ -5012,7 +5418,14 @@ DANTE_RUNTIME DanteValore dante_crea_cartella(DanteValore percorso) {
 }
 DANTE_RUNTIME DanteValore dante_rimuovi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
+    /* unlink, non remove: remove() su POSIX cancella anche le cartelle
+       vuote; rimuovi_file deve fallire sulle directory (come
+       l'interprete) e rimuovere solo il collegamento se p è un symlink */
+#ifdef _WIN32
     if (remove(p) == 0) return dante_esito_vero();
+#else
+    if (unlink(p) == 0) return dante_esito_vero();
+#endif
     return dante_esito_errore_file("non riesco a rimuovere il file \"", p);
 }
 DANTE_RUNTIME DanteValore dante_cambia_caso(DanteValore testo, int maiuscolo) {
@@ -5071,10 +5484,10 @@ DANTE_RUNTIME DanteValore dante_taglia_spazi(DanteValore testo) {
     return dante_testo_da(s, n);
 }
 DANTE_RUNTIME DanteValore dante_dividi_testo(DanteValore testo, DanteValore separatore,
-                                              int riga, int colonna) {
+                                              const char* file, int riga, int colonna) {
     const char* s = testo.v.oggetto->v.testo;
     const char* sep = separatore.v.oggetto->v.testo;
-    if (!sep[0]) dante_errore(riga, colonna, "dividi() vuole un separatore non vuoto");
+    if (!sep[0]) dante_errore(file, riga, colonna, "dividi() vuole un separatore non vuoto");
     DanteValore lista = dante_lista_vuota();
     size_t nsep = strlen(sep);
     const char* inizio = s;
@@ -5161,16 +5574,28 @@ DANTE_RUNTIME DanteValore dante_massimo(DanteValore a, DanteValore b) {
     return dante_numero(a.v.numero > b.v.numero ? a.v.numero : b.v.numero);
 }
 DANTE_RUNTIME DanteValore dante_ora(void) { return dante_numero((double)time(NULL)); }
-DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi) {
+DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
+                                        int riga, int colonna) {
     double s = secondi.v.numero;
+    /* +Infinity è un errore (come l'interprete): aspettare per sempre
+       non è un'attesa. NaN e valori <= 0 non aspettano, in entrambi. */
+    if (isinf(s) && s > 0)
+        dante_errore(file, riga, colonna,
+                     "aspetta() vuole un numero di secondi finito, non Infinity");
     if (s > 0 && !isnan(s)) {
+        /* clamp prima dei cast: 1e30 in time_t/clock_t è UB
+           (float-cast-overflow); oltre ~31 anni l'attesa è comunque
+           effettivamente infinita, e l'interprete clampa uguale */
+        if (s > 1000000000.0) s = 1000000000.0;
 #ifdef _WIN32
-        clock_t fine = clock() + (clock_t)(s * CLOCKS_PER_SEC);
-        while (clock() < fine) { }
+        double fine = (double)clock() + s * (double)CLOCKS_PER_SEC;
+        while ((double)clock() < fine) { }
 #else
         struct timespec attesa;
         attesa.tv_sec = (time_t)s;
         attesa.tv_nsec = (long)((s - (double)attesa.tv_sec) * 1000000000.0);
+        if (attesa.tv_nsec >= 1000000000L) { attesa.tv_sec++; attesa.tv_nsec -= 1000000000L; }
+        if (attesa.tv_nsec < 0) attesa.tv_nsec = 0;
         nanosleep(&attesa, NULL);
 #endif
     }
@@ -5218,31 +5643,41 @@ DANTE_RUNTIME DanteValore dante_ultimo(DanteValore lista) {
     return dante_como_forse(dante_ritieni(o->v.lista.elementi[o->v.lista.lunghezza - 1]));
 }
 DANTE_RUNTIME DanteValore dante_verifica(DanteValore condizione, DanteValore messaggio,
-                                         int riga, int colonna) {
+                                         const char* file, int riga, int colonna) {
     if (!condizione.v.booleano) {
-        fprintf(stderr, "Errore: Riga %d, colonna %d: verifica fallita: %s\n",
-                riga, colonna, messaggio.v.oggetto->v.testo);
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr, "verifica fallita: %s\n", messaggio.v.oggetto->v.testo);
         dante_uscita_errore();
     }
     return dante_niente();
 }
-DANTE_RUNTIME void dante_controlla_profondita(int riga, int colonna) {
+DANTE_RUNTIME void dante_controlla_profondita(const char* file, int riga, int colonna) {
     if (++dante_profondita > 1000)
-        dante_errore(riga, colonna, "troppe chiamate annidate (oltre 1000): forse una funzione chiama se stessa senza fermarsi?");
+        dante_errore(file, riga, colonna, "troppe chiamate annidate (oltre 1000): forse una funzione chiama se stessa senza fermarsi?");
 }
 `;
 
+// Codifica iniettiva dei nomi Dante in identificatori C: "_" diventa
+// "__" e ogni altro carattere non [A-Za-z0-9] diventa "_u<hex>_", così
+// "aè" (a_ue8_) e "a_ue8_" (a__ue8__) restano simboli distinti e la
+// decodifica è univoca. I nomi accentati italiani restano validi.
 function nomeC(prefisso, nome) {
   let out = prefisso;
   for (const ch of nome) {
-    if (/[A-Za-z0-9_]/.test(ch)) out += ch;
+    if (/[A-Za-z0-9]/.test(ch)) out += ch;
+    else if (ch === '_') out += '__';
     else out += `_u${ch.codePointAt(0).toString(16)}_`;
   }
   return out;
 }
 const tempC = (t) => t.replace('%', '');
-function posizione(span) {
-  return span ? [span.riga || 1, span.colonna || 1] : [1, 1];
+// [file, riga, colonna] per gli errori runtime nativi: il file viene
+// dallo span (modulo/libreria inclusi), con il file principale come
+// ripiego; null = formato "Riga r, colonna c" come l'interprete senza file
+function posizione(span, nomeFile) {
+  const file = (span && span.nomeFile) || nomeFile || null;
+  return [file ? JSON.stringify(file) : 'NULL',
+    span ? span.riga || 1 : 1, span ? span.colonna || 1 : 1];
 }
 const avvolgi = (tipo) => (tipo && tipo.startsWith('forse ') ? 1 : 0);
 function costanteC(istr) {
@@ -5253,7 +5688,12 @@ function costanteC(istr) {
   if (Array.isArray(v)) return 'dante_lista_vuota()';
   if (Number.isNaN(v)) return 'dante_numero(NAN)';
   if (!Number.isFinite(v)) return `dante_numero(${v > 0 ? 'INFINITY' : '-INFINITY'})`;
-  return `dante_numero(${String(v)})`;
+  if (Object.is(v, -0)) return 'dante_numero(-0.0)';
+  // sempre forma double: String(1e20) è "100000000000000000000", che in
+  // C sarebbe un letterale intero fuori range (valore sbagliato in
+  // silenzio); con ".0" è il double esatto, come nell'interprete
+  const testo = String(v);
+  return `dante_numero(${/[.eE]/.test(testo) ? testo : testo + '.0'})`;
 }
 
 // operazioni IR della libreria standard (0.8) -> funzione runtime C
@@ -5269,20 +5709,22 @@ const OPS_STD_C = {
   assoluto: 'dante_assoluto', pavimento: 'dante_pavimento',
   soffitto: 'dante_soffitto', seno: 'dante_seno', coseno: 'dante_coseno',
   potenza: 'dante_potenza', minimo: 'dante_minimo', massimo: 'dante_massimo',
-  ora: 'dante_ora', aspetta: 'dante_aspetta', inverti: 'dante_inverti',
+  ora: 'dante_ora', inverti: 'dante_inverti',
   ordina: 'dante_ordina', primo: 'dante_primo', ultimo: 'dante_ultimo',
 };
 
 function istruzioneC(istr, pad, ctx) {
-  const [riga, colonna] = posizione(istr.span);
+  const [file, riga, colonna] = posizione(istr.span, ctx.nomeFile);
   const ops = istr.operandi.map(tempC);
   const risultato = istr.risultato ? tempC(istr.risultato) : null;
   const decl = (expr) => `${pad}DanteValore ${risultato} DANTE_MAI_USATA = ${expr};`;
   if (OPS_STD_C[istr.op]) return decl(`${OPS_STD_C[istr.op]}(${ops.join(', ')})`);
   if (istr.op === 'verifica')
-    return decl(`dante_verifica(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    return decl(`dante_verifica(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
   if (istr.op === 'dividi_testo')
-    return decl(`dante_dividi_testo(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    return decl(`dante_dividi_testo(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'aspetta')
+    return decl(`dante_aspetta(${ops[0]}, ${file}, ${riga}, ${colonna})`);
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
@@ -5292,8 +5734,8 @@ function istruzioneC(istr, pad, ctx) {
     case 'somma': return decl(`dante_numero(${ops[0]}.v.numero + ${ops[1]}.v.numero)`);
     case 'sottrai': return decl(`dante_numero(${ops[0]}.v.numero - ${ops[1]}.v.numero)`);
     case 'moltiplica': return decl(`dante_numero(${ops[0]}.v.numero * ${ops[1]}.v.numero)`);
-    case 'dividi': return decl(`dante_dividi(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
-    case 'modulo': return decl(`dante_modulo(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    case 'dividi': return decl(`dante_dividi(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
+    case 'modulo': return decl(`dante_modulo(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
     case 'concatena': return decl(`dante_concatena(${ops[0]}, ${ops[1]})`);
     case 'uguale': return decl(`dante_booleano(dante_uguali(${ops[0]}, ${ops[1]}))`);
     case 'diverso': return decl(`dante_booleano(!dante_uguali(${ops[0]}, ${ops[1]}))`);
@@ -5308,15 +5750,16 @@ function istruzioneC(istr, pad, ctx) {
     case 'non': return decl(`dante_booleano(!${ops[0]}.v.booleano)`);
     case 'chiamata':
       return [
-        `${pad}dante_controlla_profondita(${riga}, ${colonna});`,
+        `${pad}dante_controlla_profondita(${file}, ${riga}, ${colonna});`,
         decl(`${nomeC('df_', istr.nome)}(${ops.join(', ')})`),
         `${pad}dante_profondita--;`,
       ].join('\n');
     case 'lunghezza': return decl(`dante_numero(dante_lunghezza(${ops[0]}))`);
     case 'aggiungi': return decl(`dante_aggiungi(${ops[0]}, ${ops[1]})`);
-    case 'converti_numero': return decl(`dante_converti_numero(${ops[0]}, ${riga}, ${colonna})`);
+    case 'converti_numero': return decl(`dante_converti_numero(${ops[0]}, ${file}, ${riga}, ${colonna})`);
     case 'converti_testo': return decl(`dante_converti_testo(${ops[0]})`);
-    case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${riga}, ${colonna})`);
+    case 'formatta': return decl(`dante_formatta_valore(${ops[0]})`);
+    case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
     case 'arrotonda': return decl(`dante_arrotonda(${ops[0]})`);
     case 'oppure': return decl(`dante_oppure(${ops[0]}, ${ops[1]})`);
     case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda)})`);
@@ -5325,13 +5768,13 @@ function istruzioneC(istr, pad, ctx) {
       for (const op of ops) righe.push(`${pad}dante_lista_aggiungi_interno(${risultato}.v.oggetto, ${op});`);
       return righe.join('\n');
     }
-    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+    case 'indice': return decl(`dante_indice(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
     case 'imposta_indice':
-      return `${pad}dante_imposta_indice(${ops[0]}, ${ops[1]}, ${ops[2]}, ${riga}, ${colonna});`;
+      return `${pad}dante_imposta_indice(${ops[0]}, ${ops[1]}, ${ops[2]}, ${file}, ${riga}, ${colonna});`;
     case 'crea_forse': return decl(`dante_forse(${ops[0]})`);
     case 'forse_presente':
       return decl(`dante_booleano(${ops[0]}.tipo != DANTE_FORSE || ${ops[0]}.v.oggetto != NULL)`);
-    case 'forse_valore': return decl(`dante_forse_valore(${ops[0]}, ${riga}, ${colonna})`);
+    case 'forse_valore': return decl(`dante_forse_valore(${ops[0]}, ${file}, ${riga}, ${colonna})`);
     case 'copia': return decl(`dante_ritieni(${ops[0]})`);
     case 'dizionario': {
       const righe = [decl('dante_dizionario_vuoto()')];
@@ -5341,7 +5784,7 @@ function istruzioneC(istr, pad, ctx) {
     }
     case 'chiave': return decl(`dante_chiave(${ops[0]}, ${ops[1]})`);
     case 'chiave_valore':
-      return decl(`dante_chiave_valore(${ops[0]}, ${ops[1]}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
+      return decl(`dante_chiave_valore(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna}, ${avvolgi(istr.tipo)})`);
     case 'imposta_chiave':
       return `${pad}dante_imposta_chiave(${ops[0]}, ${ops[1]}, ${ops[2]});`;
     case 'chiavi': return decl(`dante_chiavi(${ops[0]})`);
@@ -5380,9 +5823,13 @@ function istruzioneC(istr, pad, ctx) {
     case 'esito_messaggio': return decl(`dante_esito_messaggio(${ops[0]})`);
     case 'prova': {
       // se l'esito è un errore lo restituisce subito (propagazione),
-      // liberando gli slot locali; altrimenti ne estrae il valore
+      // liberando slot locali e temporanei del blocco vivi attraverso la
+      // prova (audit B1: il loro ultimo uso è dopo, irraggiungibile in
+      // questo ramo); altrimenti ne estrae il valore
       const righe = [`${pad}DanteValore ${risultato} DANTE_MAI_USATA;`];
       righe.push(`${pad}if (!${ops[0]}.v.oggetto->v.contenitore.riuscito) {`);
+      for (const temp of ctx.temporaneiVivi || [])
+        righe.push(`${pad}    dante_rilascia(${tempC(temp)});`);
       for (const locale of ctx.locali)
         righe.push(`${pad}    dante_rilascia(${nomeC('dv_', locale.nome)});`);
       righe.push(`${pad}    return ${ops[0]};`);
@@ -5429,11 +5876,22 @@ function funzioneC(fn, globali, opzioni = {}) {
     blocco.istruzioni.forEach((istr, i) => {
       for (const op of istr.operandi) ultimoUso.set(op, i);
     });
+    const definiti = [];
     blocco.istruzioni.forEach((istr, i) => {
       // 0.7 --debug: #line mappa il C generato sulle righe Dante (gdb)
       if (opzioni.debug && istr.span && istr.span.riga)
         righe.push(`#line ${istr.span.riga} ${JSON.stringify(istr.span.nomeFile || opzioni.nomeFile || 'programma.dante')}`);
-      righe.push(istruzioneC(istr, pad, { locali: fn.locali }));
+      // temporanei definiti prima di una prova e usati dopo (o nel
+      // terminatore): nel ramo errore vanno rilasciati lì (audit B1).
+      // L'operando esito è escluso: la proprietà passa al chiamante.
+      const temporaneiVivi = istr.op === 'prova'
+        ? definiti.filter((temp) => temp !== istr.operandi[0] &&
+            ((ultimoUso.get(temp) ?? -1) > i ||
+             blocco.terminatore.valore === temp ||
+             blocco.terminatore.condizione === temp))
+        : [];
+      righe.push(istruzioneC(istr, pad, { locali: fn.locali, temporaneiVivi, nomeFile: opzioni.nomeFile }));
+      if (istr.risultato) definiti.push(istr.risultato);
       for (const op of istr.operandi) {
         if (ultimoUso.get(op) === i && istr.op !== 'prova')
           righe.push(`${pad}dante_rilascia(${tempC(op)});`);
@@ -6142,8 +6600,17 @@ const PAROLE_COMPLETAMENTO = [
 ];
 
 function percorsoDaUri(uri) {
-  if (!uri || !uri.startsWith('file://')) return null;
-  try { return decodeURIComponent(new URL(uri).pathname); } catch { return null; }
+  if (!uri || typeof uri !== 'string' || !uri.startsWith('file://')) return null;
+  try {
+    const u = new URL(uri);
+    let percorso = decodeURIComponent(u.pathname);
+    // Windows: file:///C:/... -> C:/... (niente slash prima del drive)
+    percorso = percorso.replace(/^\/([A-Za-z]:)(?=\/|$)/, '$1');
+    // UNC: file://server/share/... -> //server/share/...
+    if (u.hostname && u.hostname !== 'localhost')
+      percorso = '//' + u.hostname + percorso;
+    return percorso;
+  } catch { return null; }
 }
 
 function simboliDocumento(istruzioni) {
@@ -6246,10 +6713,53 @@ function creaServerLSP(opzioni = {}) {
   }
 
   function ricevi(messaggio) {
+    if (!messaggio || typeof messaggio !== 'object' || Array.isArray(messaggio)) {
+      invia({ jsonrpc: '2.0', id: null,
+        error: { code: -32600, message: 'richiesta non valida: atteso un oggetto JSON-RPC' } });
+      return;
+    }
     const { id, method, params } = messaggio;
+    let risposto = false;
     const rispondi = (result) => {
-      if (id !== undefined) invia({ jsonrpc: '2.0', id, result });
+      if (id !== undefined && !risposto) {
+        risposto = true;
+        invia({ jsonrpc: '2.0', id, result });
+      }
     };
+    const rispondiErrore = (code, message) => {
+      if (id !== undefined && !risposto) {
+        risposto = true;
+        invia({ jsonrpc: '2.0', id, error: { code, message } });
+      }
+    };
+    if (typeof method !== 'string' || !method) {
+      rispondiErrore(-32600, 'richiesta non valida: metodo mancante');
+      return;
+    }
+    // validazione params per i metodi che li dereferenziano (audit D-15):
+    // richiesta malformata = -32602, mai nessuna risposta / client appeso
+    const metodiDocumento = ['textDocument/didOpen', 'textDocument/didChange',
+      'textDocument/didClose', 'textDocument/hover',
+      'textDocument/completion', 'textDocument/documentSymbol'];
+    if (metodiDocumento.includes(method)) {
+      const td = params && params.textDocument;
+      const posizioneOk = method !== 'textDocument/hover' ||
+        (params && params.position && Number.isInteger(params.position.line) &&
+         Number.isInteger(params.position.character));
+      const testoOk = method !== 'textDocument/didOpen' ||
+        typeof (td && td.text) === 'string';
+      if (!td || typeof td.uri !== 'string' || !posizioneOk || !testoOk) {
+        rispondiErrore(-32602, `parametri non validi per ${method}`);
+        return;
+      }
+    }
+    try {
+      gestisci(id, method, params, rispondi, rispondiErrore);
+    } catch (e) {
+      rispondiErrore(-32603, `errore interno dante-lsp: ${e && e.message ? e.message : e}`);
+    }
+  }
+  function gestisci(id, method, params, rispondi, rispondiErrore) {
     switch (method) {
       case 'initialize':
         rispondi({
@@ -6259,7 +6769,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.2' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.3' },
         });
         break;
       case 'initialized': break;
@@ -6330,11 +6840,7 @@ function creaServerLSP(opzioni = {}) {
         break;
       }
       default:
-        if (id !== undefined)
-          invia({
-            jsonrpc: '2.0', id,
-            error: { code: -32601, message: `metodo non supportato da dante-lsp: ${method}` },
-          });
+        rispondiErrore(-32601, `metodo non supportato da dante-lsp: ${method}`);
         break;
     }
   }
@@ -6366,13 +6872,21 @@ function avviaLSP(opzioni = {}) {
       if (buffer.length < inizio + lunghezza) return;
       const corpo = buffer.slice(inizio, inizio + lunghezza).toString('utf8');
       buffer = buffer.slice(inizio + lunghezza);
-      try { server.ricevi(JSON.parse(corpo)); } catch { /* messaggio rotto: ignora */ }
+      let messaggio;
+      try { messaggio = JSON.parse(corpo); } catch {
+        const risposta = JSON.stringify({ jsonrpc: '2.0', id: null,
+          error: { code: -32700, message: 'errore di parsing JSON' } });
+        process.stdout.write(
+          `Content-Length: ${Buffer.byteLength(risposta, 'utf8')}\r\n\r\n${risposta}`);
+        continue;
+      }
+      server.ricevi(messaggio);
     }
   });
   process.stdin.on('end', () => process.exit(0));
 }
 
-module.exports = { creaServerLSP, avviaLSP, simboliDocumento };
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri };
 
 });
 __danteDefinisci("src/cli.js", function (module, exports, require) {
@@ -6398,16 +6912,20 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.0.2';
-const VERSIONE_NUMERICA = '1.0.2'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.0.3';
+const VERSIONE_NUMERICA = '1.0.3'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  dante esegui [programma.dante] [--traccia]   esegui con l'interprete
+  dante esegui [programma.dante] [--traccia] [--json]
+                                               esegui con l'interprete
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
                                                compila in nativo via C (cc);
-                                               --debug: -g -O0 e righe Dante in gdb
+                                               --debug: -g -O0 e righe Dante in gdb;
+                                               rifiuta di sovrascrivere il sorgente
+                                               o file esistenti (ricostruire lo stesso
+                                               eseguibile Dante è invece consentito)
   dante testa [file.dante|cartella]            esegue i test (test/*.dante del progetto)
   dante formatta [programma.dante] [--scrivi|--verifica]
                                                formatta (stdout, sul file, o controlla)
@@ -6434,11 +6952,15 @@ function leggiSorgente(fs, file) {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch (e) {
-    if (e.code === 'ENOENT') {
+    // D-10: errori del file system tradotti, niente messaggi Node grezzi
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR')
       console.error(`Errore: file non trovato: ${file}`);
-      process.exit(2);
-    }
-    console.error(`Errore: non riesco a leggere ${file}: ${e.message}`);
+    else if (e.code === 'EISDIR')
+      console.error(`Errore: ${file} è una cartella, non un file .dante`);
+    else if (e.code === 'EACCES' || e.code === 'EPERM')
+      console.error(`Errore: non ho il permesso di leggere ${file}`);
+    else
+      console.error(`Errore: non riesco a leggere ${file} (codice ${e.code || 'sconosciuto'})`);
     process.exit(2);
   }
 }
@@ -6468,16 +6990,73 @@ function verificaProgettoDelFile(path, file) {
   return trovato;
 }
 
+// D-03: "costruisci" non sovrascrive mai il sorgente né file esistenti.
+// Unica eccezione: ricostruire lo stesso eseguibile Dante, riconosciuto
+// dalla coppia eseguibile + <eseguibile>.c con l'intestazione generata.
+function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
+  const path = require('path');
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    try { assoluto = fs.realpathSync(assoluto); } catch { /* non esiste */ }
+    return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
+  };
+  const sorgente = canonico(file);
+  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere il sorgente ${file}: scegli un altro nome per l'eseguibile (dante costruisci ${file} --uscita <nome>)`);
+    process.exit(2);
+  }
+  const stato = (percorso) => {
+    try { return fs.lstatSync(percorso); } catch { return null; }
+  };
+  const statoExe = stato(eseguibile);
+  const statoC = stato(fileC);
+  for (const [percorso, st] of [[eseguibile, statoExe], [fileC, statoC]]) {
+    if (st && st.isSymbolicLink()) {
+      console.error(
+        `Errore: rifiuto di scrivere su ${percorso}: è un collegamento simbolico; rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    if (st && !st.isFile()) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è un file; scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
+  let cGenerato = false;
+  if (statoC) {
+    try {
+      const fd = fs.openSync(fileC, 'r');
+      const buf = Buffer.alloc(200);
+      const letti = fs.readSync(fd, buf, 0, 200, 0);
+      fs.closeSync(fd);
+      cGenerato = buf.slice(0, letti).toString('utf8')
+        .includes('Generato dal compilatore Dante');
+    } catch { cGenerato = false; }
+  }
+  if (statoC && !cGenerato) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere ${fileC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+  if (statoExe && !cGenerato) {
+    console.error(
+      `Errore: rifiuto di sovrascrivere ${eseguibile}: esiste già e non è un precedente eseguibile Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+}
+
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
   let eseguibile = eseguibileArg || file.replace(/\.dante$/, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
   const codiceC = generaC(sorgente, file, { debug: !!opzioni.debug });
   try {
     fs.writeFileSync(fileC, codiceC);
   } catch (e) {
-    console.error(`Errore: non riesco a scrivere il sorgente C ${fileC}: ${e.message}`);
+    console.error(`Errore: non riesco a scrivere il sorgente C ${fileC} (codice ${e.code || 'sconosciuto'})`);
     process.exit(1);
   }
   const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
@@ -6508,55 +7087,131 @@ function erroreUso(messaggio) {
   process.exit(2);
 }
 
-// analizza argv in { posizionali, flag }
+// D-09: analizza argv in { posizionali, flag, flagPresenti }; opzioni
+// sconosciute sono un errore d'uso, non vengono ingoiate in silenzio
 function leggiArgomenti(argv) {
   const flag = {};
+  const flagPresenti = [];
   const posizionali = [];
+  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica'];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (['--json', '--traccia', '--debug', '--scrivi', '--verifica'].includes(arg))
+    if (booleane.includes(arg)) {
       flag[arg.slice(2)] = true;
-    else if (arg === '--uscita' || arg === '-o') {
-      if (!argv[i + 1]) erroreUso(`${arg} vuole il nome dell'eseguibile`);
+      if (!flagPresenti.includes(arg)) flagPresenti.push(arg);
+    } else if (arg === '--uscita' || arg === '-o') {
+      if (flag.uscita !== undefined)
+        erroreUso('--uscita è stata data due volte: scegli un solo nome per l\'eseguibile');
+      if (!argv[i + 1] || argv[i + 1].startsWith('-'))
+        erroreUso(`${arg} vuole il nome dell'eseguibile`);
       flag.uscita = argv[++i];
+      flagPresenti.push('--uscita');
+    } else if (arg.startsWith('-') &&
+        !['--compila', '--ir', '--controlla', '--versione', '--aiuto',
+          '-v', '-h', '--help'].includes(arg)) {
+      erroreUso(`opzione non riconosciuta: ${arg}`);
     } else posizionali.push(arg);
   }
-  return { posizionali, flag };
+  return { posizionali, flag, flagPresenti };
+}
+
+// D-09: per ogni comando, posizionali in eccesso e flag di altri comandi
+// sono un errore d'uso (exit 2), mai ignorati
+function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
+  if (extra.length > maxExtra)
+    erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
+      (etichetta === 'esegui' || etichetta.endsWith('.dante')
+        ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
+        : ''));
+  for (const f of flagPresenti)
+    if (!flagConsentite.includes(f))
+      erroreUso(`opzione ${f} non valida per "${etichetta}"` +
+        (flagConsentite.length
+          ? ` (opzioni ammesse: ${flagConsentite.join(', ')})`
+          : ' (questo comando non ha opzioni)'));
 }
 
 function avviaCLI(argv) {
+  try {
+    avviaCLIInterna(argv);
+  } catch (e) {
+    // D-10: errori Dante (manifesto, dipendenze, blocco) sempre in
+    // italiano, mai stack trace grezzi, anche fuori dal percorso file
+    if (e instanceof ErroreDante) {
+      console.error('Errore: ' + e.message);
+      process.exit(1);
+    }
+    throw e;
+  }
+}
+
+function avviaCLIInterna(argv) {
   const fs = require('fs');
   const path = require('path');
-  const { posizionali, flag } = leggiArgomenti(argv);
+  const { posizionali, flag, flagPresenti } = leggiArgomenti(argv);
   const [primo, secondo, terzo] = posizionali;
+  const extra = posizionali.slice(1);
 
-  if (!primo || primo === '--aiuto' || primo === '-h' || primo === '--help' || primo === 'aiuto') {
+  if (!primo) {
+    if (flagPresenti.length)
+      erroreUso(`opzione ${flagPresenti[0]} senza comando`);
     console.log(AIUTO);
-    if (!primo) process.exit(2);
+    process.exit(2);
+  }
+  if (primo === '--aiuto' || primo === '-h' || primo === '--help' || primo === 'aiuto') {
+    validaUso('aiuto', extra, flagPresenti, [], 0);
+    console.log(AIUTO);
     return;
   }
   if (primo === '--versione' || primo === '-v' || primo === 'versione') {
+    validaUso('versione', extra, flagPresenti, [], 0);
     console.log(VERSIONE);
     return;
   }
-  if (primo === 'lsp') { avviaLSP({ versione: VERSIONE_NUMERICA }); return; }
-  if (primo === 'nuovo') return comandoNuovo(fs, path, secondo);
-  if (primo === 'installa') return comandoInstalla(fs, path, secondo);
-  if (primo === 'testa') return comandoTesta(fs, path, secondo, flag);
+  if (primo === 'lsp') {
+    validaUso('lsp', extra, flagPresenti, [], 0);
+    avviaLSP({ versione: VERSIONE_NUMERICA });
+    return;
+  }
+  if (primo === 'nuovo') {
+    validaUso('nuovo', extra, flagPresenti, [], 1);
+    return comandoNuovo(fs, path, secondo);
+  }
+  if (primo === 'installa') {
+    validaUso('installa', extra, flagPresenti, [], 1);
+    return comandoInstalla(fs, path, secondo);
+  }
+  if (primo === 'testa') {
+    validaUso('testa', extra, flagPresenti, [], 1);
+    return comandoTesta(fs, path, secondo);
+  }
 
   // compatibilità 0.6: --compila/--ir/--controlla file, oppure file diretto
   const compat = { '--compila': 'costruisci', '--ir': 'ir', '--controlla': 'controlla' };
+  const flagPerComando = {
+    esegui: ['--traccia', '--json'],
+    controlla: ['--json'],
+    analizza: ['--json'],
+    formatta: ['--scrivi', '--verifica'],
+    ir: [],
+    costruisci: ['--debug', '--uscita'],
+  };
   let comando, file, eseguibileArg;
-  if (compat[primo]) {
-    comando = compat[primo]; file = secondo; eseguibileArg = terzo;
-  } else if (SOTTOCOMANDI.includes(primo)) {
-    comando = primo; file = secondo; eseguibileArg = terzo;
+  if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
+    comando = compat[primo] || primo;
+    file = secondo; eseguibileArg = terzo;
+    validaUso(primo, extra, flagPresenti, flagPerComando[comando],
+      comando === 'costruisci' ? 2 : 1);
   } else if (primo.endsWith('.dante')) {
     comando = 'esegui'; file = primo;
+    validaUso('esegui', extra, flagPresenti, flagPerComando.esegui, 0);
   } else {
     erroreUso(`comando non riconosciuto: "${primo}" (comandi: ${SOTTOCOMANDI.join(', ')}, oppure un file .dante)`);
   }
-  if (file && file.startsWith('--')) erroreUso(`opzione non riconosciuta: ${file}`);
+  if (comando === 'formatta' && flag.scrivi && flag.verifica)
+    erroreUso('"formatta" non accetta --scrivi e --verifica insieme: scegli se scrivere o controllare');
+  if (comando === 'costruisci' && flag.uscita && eseguibileArg)
+    erroreUso('"costruisci" ha due nomi per l\'eseguibile (argomento e --uscita): scegline uno solo');
 
   // senza file: ingresso del progetto dante.toml dalla cartella corrente
   let nomeProgetto = null;
@@ -6565,12 +7220,26 @@ function avviaCLI(argv) {
     if (!trovato)
       erroreUso(`"${comando}" vuole un file .dante (o un progetto con dante.toml nella cartella corrente)`);
     file = path.join(trovato.dir, trovato.manifesto.ingresso);
+    // D-04: nemmeno via symlink l'ingresso può leggere fuori dal progetto
+    try {
+      const reale = fs.realpathSync(file);
+      const base = fs.realpathSync(trovato.dir);
+      if (!reale.startsWith(base + path.sep))
+        erroreUso(`ingresso "${trovato.manifesto.ingresso}" punta fuori dal progetto (${reale}): correggi dante.toml`);
+    } catch (e) {
+      if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+      // ingresso inesistente: sotto, errore "file non trovato"
+    }
     nomeProgetto = trovato.manifesto.nome;
   }
 
   const sorgente = leggiSorgente(fs, file);
   try {
-    verificaProgettoDelFile(path, file);
+    // D-11: il blocco si verifica solo per chi esegue/compila; formatta,
+    // analizza, ir e controlla non devono essere bloccati da un lockfile
+    // stantio (magari di un progetto antenato)
+    if (comando === 'esegui' || comando === 'costruisci')
+      verificaProgettoDelFile(path, file);
     if (comando === 'controlla') {
       controllaTipi(sorgente, file);
       if (flag.json)
@@ -6598,7 +7267,11 @@ function avviaCLI(argv) {
         }
         console.log(`OK: ${file} è già formattato.`);
       } else if (flag.scrivi) {
-        fs.writeFileSync(file, formattato);
+        try { fs.writeFileSync(file, formattato); }
+        catch (e) {
+          console.error(`Errore: non riesco a scrivere ${file} (codice ${e.code || 'sconosciuto'})`);
+          process.exit(1);
+        }
         console.log(`Formattato: ${file}`);
       } else {
         process.stdout.write(formattato);
@@ -6643,6 +7316,9 @@ function comandoNuovo(fs, path, nome) {
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(nome))
     erroreUso(`nome di progetto non valido: "${nome}" (lettere, numeri, - e _)`);
   const dir = path.resolve(nome);
+  // D-10: nome già occupato da un file: errore italiano, niente ENOTDIR
+  if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory())
+    erroreUso(`${nome} esiste già e non è una cartella: scegli un altro nome per il progetto`);
   if (fs.existsSync(dir) && fs.readdirSync(dir).length)
     erroreUso(`la cartella ${nome} esiste già e non è vuota`);
   fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
@@ -6676,12 +7352,22 @@ function comandoInstalla(fs, path, cartella) {
   }
 }
 
-function comandoTesta(fs, path, argomento, flag) {
+function comandoTesta(fs, path, argomento) {
   let fileTest = [];
   if (argomento && argomento.endsWith('.dante')) {
     fileTest = [path.resolve(argomento)];
   } else {
     const dir = argomento ? path.resolve(argomento) : process.cwd();
+    // D-20: cartella esplicita inesistente (o file): errore, mai i test
+    // del progetto antenato trovati salendo
+    if (argomento && !fs.existsSync(dir)) {
+      console.error(`Errore: cartella non trovata: ${argomento} (dante testa vuole un file .dante o una cartella di progetto esistente)`);
+      process.exit(2);
+    }
+    if (argomento && !fs.statSync(dir).isDirectory()) {
+      console.error(`Errore: ${argomento} non è una cartella né un file .dante`);
+      process.exit(2);
+    }
     const trovato = trovaManifesto(dir);
     const radice = trovato ? trovato.dir : dir;
     const cartellaTest = path.join(radice, 'test');
@@ -6741,7 +7427,7 @@ const {
 const {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
-const { creaServerLSP, avviaLSP } = require('./lsp.js');
+const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
 const { avviaCLI, VERSIONE, VERSIONE_NUMERICA } = require('./cli.js');
 
 module.exports = {
@@ -6752,7 +7438,7 @@ module.exports = {
   formattaDante, analizzaDante, analizzaAST,
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
-  creaServerLSP, avviaLSP,
+  creaServerLSP, avviaLSP, percorsoDaUri,
 };
 
 });

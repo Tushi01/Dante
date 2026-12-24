@@ -1,0 +1,5 @@
+1 vero 1 [NaN]
+1 {NaN: 2}
+vero 0 falso
+7 1
+falso vero falso falso falso falso falso falso

@@ -1,0 +1,23 @@
+# Regressione audit C-02/C-03: letterali interi oltre 2^64 e nomi
+# accentati che non devono collidere con la loro codifica C
+scrivi 100000000000000000000
+scrivi 18446744073709552000
+scrivi 999999999999999900000
+scrivi -999999999999999900000
+aè = 1
+a_ue8_ = 2
+città = "Roma"
+citt_ue0_ = "altra"
+scrivi aè, a_ue8_, città, citt_ue0_
+funzione cafè() -> numero {
+    restituisci 1
+}
+funzione caf_ue8_() -> numero {
+    restituisci 2
+}
+funzione locali() -> numero {
+    bè = 10
+    b_ue8_ = 20
+    restituisci bè + b_ue8_
+}
+scrivi cafè(), caf_ue8_(), locali()
