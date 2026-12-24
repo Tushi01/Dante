@@ -26,6 +26,8 @@ const RUNTIME_C = String.raw`
 #include <shellapi.h> /* CommandLineToArgvW (shell32, linkata da MinGW) */
 #include <direct.h>
 #include <wchar.h>
+#include <io.h> /* _setmode: stdout/stderr binari, niente CRLF */
+#include <fcntl.h> /* _O_BINARY */
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -2374,6 +2376,13 @@ ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    /* Output identico su ogni piattaforma: la modalita' testo CRT
+       tradurrebbe \n in \r\n, rompendo la conformita' con
+       l'interprete. stdout/stderr binari (UTF-8 grezzo). */
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     dante_argc = argc;
     dante_argv = argv;
     srand((unsigned)time(NULL));

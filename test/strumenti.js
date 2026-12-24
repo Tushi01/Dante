@@ -638,33 +638,39 @@ function eseguiStrumenti() {
   });
 
   prova('compilatore C: selezione DANTE_CC/CC, POSIX cc, Windows cc/gcc/clang', () => {
-    // ambiente esplicito vince sempre, senza sonda
+    // ogni candidato è sondato: DANTE_CC non funzionante è scartato
+    // (campo scartati, avviso in compilaNativo) e si ripiega sul vero
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: { DANTE_CC: '/x/cc', CC: 'gcc' },
-        piattaforma: 'win32', prova: () => false }),
-      { compilatore: '/x/cc', tentati: ['/x/cc'] });
+        piattaforma: 'win32', prova: (nome) => nome === 'gcc' }),
+      { compilatore: 'gcc', tentati: ['/x/cc', 'gcc'], scartati: ['/x/cc'] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: { DANTE_CC: '/x/cc' },
+        piattaforma: 'win32', prova: (nome) => nome === '/x/cc' }),
+      { compilatore: '/x/cc', tentati: ['/x/cc'], scartati: [] });
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: { CC: 'clang' }, piattaforma: 'win32',
-        prova: () => false }),
-      { compilatore: 'clang', tentati: ['clang'] });
-    // POSIX invariato: cc senza sonda
+        prova: (nome) => nome === 'clang' }),
+      { compilatore: 'clang', tentati: ['clang'], scartati: [] });
+    // ordine cc, gcc, clang con sonda --version, su ogni piattaforma
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: {}, piattaforma: 'linux',
-        prova: () => false }),
-      { compilatore: 'cc', tentati: ['cc'] });
-    // Windows: ordine cc, gcc, clang con sonda --version
+        prova: (nome) => nome === 'cc' }),
+      { compilatore: 'cc', tentati: ['cc'], scartati: [] });
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
         prova: (nome) => nome === 'gcc' }),
-      { compilatore: 'gcc', tentati: ['cc', 'gcc'] });
+      { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
         prova: (nome) => nome === 'clang' }),
-      { compilatore: 'clang', tentati: ['cc', 'gcc', 'clang'] });
+      { compilatore: 'clang', tentati: ['cc', 'gcc', 'clang'],
+        scartati: ['cc', 'gcc'] });
     assert.deepStrictEqual(
       scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
         prova: () => false }),
-      { compilatore: null, tentati: ['cc', 'gcc', 'clang'] });
+      { compilatore: null, tentati: ['cc', 'gcc', 'clang'],
+        scartati: ['cc', 'gcc', 'clang'] });
   });
 
   prova('compilatore C: sonda vera richiede stato 0 e timeout', () => {
@@ -685,14 +691,14 @@ function eseguiStrumenti() {
       process.env.PATH = dir + path.delimiter + percorsoPrima;
       assert.deepStrictEqual(
         scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32' }),
-        { compilatore: 'gcc', tentati: ['cc', 'gcc'] });
+        { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
       // cc che si blocca: timeout della sonda, si passa oltre
       fs.writeFileSync(path.join(dir, 'cc'), '#!/bin/sh\nsleep 5\n');
       const inizio = Date.now();
       assert.deepStrictEqual(
         scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
           timeoutSonda: 200 }),
-        { compilatore: 'gcc', tentati: ['cc', 'gcc'] });
+        { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
       assert.ok(Date.now() - inizio < 4000, 'sonda senza timeout');
     } finally {
       process.env.PATH = percorsoPrima;
