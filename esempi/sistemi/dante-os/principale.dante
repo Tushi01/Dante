@@ -391,6 +391,7 @@ funzione task_shell() {
                     prompt()
                 }
             } altrimenti se c == u8(8) o c == u8(127) {
+                salta_lf = falso
                 se eccesso > u64(0) {
                     eccesso = eccesso - u64(1)
                 } altrimenti se invalida {
@@ -416,6 +417,7 @@ funzione task_shell() {
             } altrimenti {
                 # byte di controllo o non-ASCII: errore esplicito a
                 # fine riga, mai perdita silenziosa nel testo
+                salta_lf = falso
                 invalida = vero
             }
         }
@@ -474,7 +476,14 @@ funzione controlla_canarino(slot: u64) {
         pericoloso {
             base: usize = leggi_campo(slot, usize(24))
             se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
+                # K01: stack corrotto, stampa e ferma
                 ok = falso
+                stampa4('P', 'A', 'N', 'I')
+                stampa4('C', '-', 'C', 'A')
+                stampa4('N', 'A', 'R', 'I')
+                stampa4('N', 'O', '\n', u8(0))
+                disabilita_interrupt()
+                mentre vero { }
             }
         }
     }
@@ -492,6 +501,10 @@ funzione cedi() {
     prima: booleano = falso
     pericoloso {
         se in_handler() {
+            stampa4('P', 'A', 'N', 'I')
+            stampa4('C', '-', 'H', 'A')
+            stampa4('N', 'D', 'L', 'E')
+            stampa4('R', '\n', u8(0), u8(0))
             disabilita_interrupt()
             mentre vero { }
         }
@@ -514,9 +527,14 @@ funzione cedi() {
 }
 
 funzione dormi(tick_attesa: u64) {
-    # Solo da task (corrente != 0): dallo scheduler ritorna subito.
+    # K04: solo da task, mai da handler (EOI pendente)
     se corrente == u64(0) {
         restituisci
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci
+        }
     }
     prima: booleano = falso
     pericoloso {
@@ -586,6 +604,11 @@ funzione avvio() {
     pericoloso {
         tabella = inizio_heap()
         riga = inizio_heap() + usize(98560)
+        # K02 layout assert partizioni: scheduler 0..96KiB, RX+riga
+        # 96..128KiB, ramfs da 128KiB (ramfs_inizializza verifica)
+        se tabella + usize(98304) > fine_heap() o riga + usize(64) > inizio_heap() + usize(131072) {
+            ok = falso
+        }
         carica_idt()
         rimappa_pic()
         scrivi_porta_u8(u16(67), u8(54))

@@ -308,6 +308,8 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
   }
+  if (risultato.status === 0 && risultato.stderr && risultato.stderr.trim())
+    console.error(`Avviso: il compilatore C ha segnalato:\n${risultato.stderr.trimEnd()}`);
   if (risultato.status !== 0) {
     console.error(`Errore: compilazione C fallita (codice ${risultato.status}). Il sorgente C generato è in ${fileC}`);
     if (risultato.stderr) console.error(risultato.stderr.trimEnd());
@@ -320,12 +322,65 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
 
 // Profilo freestanding systems: ELF64 x86-64 senza libc/runtime +
 // immagine di boot Multiboot1 per QEMU (<uscita>.boot.elf).
+// F1 Systems 2.0: gli ancillari freestanding (.boot.S/.ld/.o/
+// .payload.bin/.wrapper.*/.boot.elf) hanno la stessa protezione D-03
+// dell'eseguibile: mai sovrascrivere sorgente (anche via symlink),
+// symlink, non-file o file preziosi. Un ancillare testuale esistente
+// è riusabile solo se identico a quello generato; un ancillare
+// binario solo in ricostruzione (fileC generato da Dante presente).
+function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
+  const path = require('path');
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    try { assoluto = fs.realpathSync(assoluto); } catch { /* non esiste */ }
+    return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
+  };
+  const sorgente = canonico(file);
+  let cGenerato = false;
+  try {
+    const fd = fs.openSync(fileC, 'r');
+    const buf = Buffer.alloc(200);
+    const letti = fs.readSync(fd, buf, 0, 200, 0);
+    fs.closeSync(fd);
+    cGenerato = buf.slice(0, letti).toString('utf8')
+      .includes('Generato dal compilatore Dante');
+  } catch { cGenerato = false; }
+  for (const { percorso, contenuto } of ancillari) {
+    if (canonico(percorso) === sorgente) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere il sorgente ${file} tramite il file ancillare ${percorso}: scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    let st = null;
+    try { st = fs.lstatSync(percorso); } catch { st = null; }
+    if (!st) continue;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      console.error(
+        `Errore: rifiuto di scrivere su ${percorso}: è ${st.isSymbolicLink() ? 'un collegamento simbolico' : 'già esistente e non è un file'}; rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    if (contenuto !== null) {
+      let attuale = null;
+      try { attuale = fs.readFileSync(percorso, 'utf8'); } catch { attuale = null; }
+      if (attuale !== contenuto) {
+        console.error(
+          `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è il file ancillare generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+        process.exit(2);
+      }
+    } else if (!cGenerato) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è un precedente ancillare Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
+}
+
 function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
   const path = require('path');
   const { spawnSync } = require('child_process');
   const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
   const fileC = eseguibile + '.c';
-  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
   const ir = generaIRSystems(sorgente, file);
   const dir = path.dirname(path.resolve(eseguibile));
   const base = path.basename(eseguibile);
@@ -338,10 +393,26 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
   const wrapperLd = path.join(dir, base + '.wrapper.ld');
   const wrapperO = path.join(dir, base + '.wrapper.o');
   const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
+  const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+  verificaAncillariFreestanding(fs, file, [
+    { percorso: bootS, contenuto: BOOT_ASM },
+    { percorso: linker, contenuto: LINKER_SCRIPT },
+    { percorso: oggetto, contenuto: null },
+    { percorso: bootOggetto, contenuto: null },
+    { percorso: payload, contenuto: null },
+    { percorso: wrapperS, contenuto: wrapperSTesto },
+    { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
+    { percorso: wrapperO, contenuto: null },
+    { percorso: bootElf, contenuto: null },
+  ], fileC);
   fs.writeFileSync(fileC, generaCFreestanding(ir));
   fs.writeFileSync(bootS, BOOT_ASM);
   fs.writeFileSync(linker, LINKER_SCRIPT);
-  fs.writeFileSync(wrapperS, WRAPPER_ASM.replace('payload.bin', base + '.payload.bin'));
+  fs.writeFileSync(wrapperS, wrapperSTesto);
   fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
   const esegui = (cmd, args, cwd) => {
     const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
@@ -351,14 +422,34 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
       if (r.error) console.error(r.error.message);
       process.exit(1);
     }
+    // F14: warning del compilatore visibili anche a successo
+    if (r.stderr && r.stderr.trim())
+      console.error(`Avviso: ${cmd} ha segnalato:\n${r.stderr.trimEnd()}`);
     return r;
   };
-  const haClang = !spawnSync('clang', ['--version'], { encoding: 'utf8' }).error;
+  const strumentoOk = (nome) => {
+    const r = spawnSync(nome, ['--version'], { encoding: 'utf8' });
+    return !r.error && r.status === 0;
+  };
+  const haClang = strumentoOk('clang');
+  if (!haClang && !strumentoOk('gcc')) {
+    console.error('Errore: compilatore C freestanding non trovato (provati: clang, gcc): installa clang o gcc per --target x86_64-none');
+    process.exit(1);
+  }
+  for (const strumento of ['ld', 'objcopy']) {
+    if (!strumentoOk(strumento)) {
+      console.error(`Errore: strumento ${strumento} non trovato: installa binutils per --target x86_64-none`);
+      process.exit(1);
+    }
+  }
   const cc64 = haClang
     ? ['clang', ['--target=x86_64-none-elf']]
     : ['gcc', ['-m64']];
+  // F15: puntatori raw/volatile: niente assunzioni strict-aliasing
+  // né cancellazione controlli null da parte del compilatore C
   const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
-    '-mno-red-zone', '-mcmodel=small', '-std=c11', '-O2', '-Wall', '-Wextra'];
+    '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
+    '-fno-delete-null-pointer-checks', '-std=c11', '-O2', '-Wall', '-Wextra'];
   esegui(cc64[0], [...cc64[1], ...flag, '-c', fileC, '-o', oggetto]);
   esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only', '-c', bootS, '-o', bootOggetto]);
   esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
@@ -455,7 +546,11 @@ function avviaCLI(argv) {
       console.error('Errore: ' + e.message);
       process.exit(1);
     }
-    throw e;
+    // F14: errori imprevisti in italiano pulito, mai stack trace
+    // grezzo (DANTE_DEBUG=1 lo mostra per chi sviluppa Dante)
+    if (process.env.DANTE_DEBUG) throw e;
+    console.error(`Errore: problema imprevisto (${(e && e.code) || 'interno'}): ${e && e.message ? e.message : e}. Se persiste, segnalalo con il programma che lo provoca (DANTE_DEBUG=1 mostra i dettagli).`);
+    process.exit(1);
   }
 }
 

@@ -124,11 +124,32 @@ prova('CLI target sconosciuto: errore uso, niente supportato a parole', () => {
   assert.match(r.stderr, /target non supportato.*pianificati, non implementati/);
 });
 
-const strumenti = ['clang', 'ld', 'objcopy', 'readelf', 'nm'];
-const mancanti = strumenti.filter((s) => !haStrumento(s));
+// SKIP disaggregati (M1): ogni prova build/boot saltata conta da sola,
+// mai collassata. Toolchain allineata alla CLI: clang O gcc (fallback),
+// più binutils GNU; build freestanding provata solo su Linux (ld/objcopy
+// GNU), altre piattaforme SKIP dichiarati per prova.
+const PROVE_QEMU = [
+  'boot QEMU: seriale COM1 esatta, exit pulito',
+  'boot QEMU M11a: page fault catturato da handler Dante',
+  'boot QEMU M11b: timer PIT, 5 tick contati in Dante',
+  'boot QEMU M12: scheduler cooperativo, interleaving esatto',
+  'boot QEMU M14: Dante OS shell seriale IRQ, scheduler+ramfs+tastiera',
+  'boot QEMU M11c: allocatore fisico, esaurimento e riuso',
+  'boot QEMU M11b: tastiera PS/2 via sendkey',
+  'boot QEMU K01: panic seriale default senza handler',
+  'boot QEMU K02: heap azzerato al boot',
+];
+const mancanti = ['ld', 'objcopy', 'readelf', 'nm']
+  .filter((s) => !haStrumento(s));
+if (!haStrumento('clang') && !haStrumento('gcc'))
+  mancanti.push('clang/gcc');
+if (process.platform !== 'linux')
+  mancanti.push(`piattaforma ${process.platform} (build freestanding provata su Linux)`);
 if (mancanti.length) {
-  salta('build freestanding ELF', `mancano: ${mancanti.join(', ')}`);
-  salta('boot QEMU seriale', `mancano: ${mancanti.join(', ')}`);
+  salta('build freestanding ELF64 senza dipendenze dinamiche',
+    `mancano: ${mancanti.join(', ')}`);
+  for (const nome of PROVE_QEMU)
+    salta(nome, `mancano: ${mancanti.join(', ')}`);
 } else {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-systems-'));
   const uscita = path.join(dir, 'kernel.elf');
@@ -152,7 +173,8 @@ if (mancanti.length) {
     assert.ok(fs.existsSync(path.join(dir, 'kernel.boot.elf')));
   });
   if (!haStrumento('qemu-system-x86_64')) {
-    salta('boot QEMU seriale', 'qemu-system-x86_64 assente');
+    for (const nome of PROVE_QEMU)
+      salta(nome, 'qemu-system-x86_64 assente');
   } else {
     prova('boot QEMU: seriale COM1 esatta, exit pulito', () => {
       const r = spawnSync('qemu-system-x86_64',
@@ -209,7 +231,10 @@ if (mancanti.length) {
       assert.strictEqual(r.stdout, 'A1\nB1\nA2\nB2\nB3\nA3\nSCHED-OK\n');
       assert.strictEqual(r.status, 1);
     });
-    prova('boot QEMU M14: Dante OS shell seriale IRQ, scheduler+ramfs+tastiera', () => {
+    if (!haStrumento('python3')) {
+      salta('boot QEMU M14: Dante OS shell seriale IRQ, scheduler+ramfs+tastiera',
+        'python3 assente per socket seriale/monitor QEMU');
+    } else prova('boot QEMU M14: Dante OS shell seriale IRQ, scheduler+ramfs+tastiera', () => {
       const uscitaOs = path.join(dir, 'principale.elf');
       const b = spawnSync(process.execPath,
         [path.join(__dirname, '..', 'dante.js'), 'costruisci',
@@ -302,7 +327,8 @@ if (mancanti.length) {
       assert.strictEqual(r.status, 1);
     });
     if (!haStrumento('python3')) {
-      salta('boot QEMU M11b tastiera PS/2', 'python3 assente per monitor QEMU');
+      salta('boot QEMU M11b: tastiera PS/2 via sendkey',
+        'python3 assente per monitor QEMU');
     } else {
       prova('boot QEMU M11b: tastiera PS/2 via sendkey', () => {
         const boot = costruisciEsempio('tastiera');
@@ -327,6 +353,74 @@ if (mancanti.length) {
         assert.match(r.stdout, /^1\n'TASTO-30\\n'$/m);
       });
     }
+    const costruisciSorgente = (nome, sorgente) => {
+      const file = path.join(dir, nome + '.dante');
+      fs.writeFileSync(file, sorgente);
+      const b = spawnSync(process.execPath,
+        [path.join(__dirname, '..', 'dante.js'), 'costruisci', file,
+         '--target', 'x86_64-none', '--uscita', path.join(dir, nome + '.elf')],
+        { encoding: 'utf8' });
+      assert.strictEqual(b.status, 0, b.stderr);
+      return path.join(dir, nome + '.boot.elf');
+    };
+    prova('boot QEMU K01: panic seriale default senza handler', () => {
+      // page fault senza gestore_eccezione: PANIC-14-0 su COM1, poi halt
+      // (timeout uccide QEMU: l'halt è il comportamento atteso)
+      const boot = costruisciSorgente('panico', [
+        'funzione avvio() {',
+        '    pericoloso {',
+        '        carica_idt()',
+        '        x: u8 = leggi_volatile(puntatore[u8](usize(2147483648)))',
+        '        scrivi_porta_u8(u16(1016), x)',
+        '    }',
+        '}',
+      ].join('\n'));
+      const r = spawnSync('qemu-system-x86_64',
+        ['-kernel', boot, '-serial', 'stdio', '-display', 'none',
+         '-monitor', 'none',
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 8000 });
+      assert.strictEqual(r.stdout, 'PANIC-14-0\n');
+    });
+    prova('boot QEMU K02: heap azzerato al boot', () => {
+      const boot = costruisciSorgente('heapzero', [
+        'funzione scrivi_byte(valore: u8) {',
+        '    pericoloso {',
+        '        attesa: u64 = u64(0)',
+        '        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {',
+        '            attesa = attesa + u64(1)',
+        '        }',
+        '        scrivi_porta_u8(u16(1016), valore)',
+        '    }',
+        '}',
+        'funzione avvio() {',
+        '    somma: u64 = u64(0)',
+        '    pericoloso {',
+        '        i: usize = usize(0)',
+        '        mentre i < usize(1048576) {',
+        '            somma = somma + u64(leggi_volatile(puntatore[u8](inizio_heap() + i)))',
+        '            i = i + usize(4096)',
+        '        }',
+        '    }',
+        '    se somma == u64(0) {',
+        "        scrivi_byte('H')",
+        "        scrivi_byte('E')",
+        "        scrivi_byte('A')",
+        "        scrivi_byte('P')",
+        "        scrivi_byte('-')",
+        "        scrivi_byte('0')",
+        "        scrivi_byte('\\n')",
+        '    }',
+        '}',
+      ].join('\n'));
+      const r = spawnSync('qemu-system-x86_64',
+        ['-kernel', boot, '-serial', 'stdio', '-display', 'none',
+         '-monitor', 'none',
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 15000 });
+      assert.strictEqual(r.stdout, 'HEAP-0\n');
+      assert.strictEqual(r.status, 1);
+    });
   }
 }
 
@@ -361,7 +455,7 @@ funzione avvio() { mentre tick < u64(5) {} }`;
   const ir2 = generaIRSystems(
     'funzione avvio() { pericoloso { scrivi_porta_u32(u16(1280), u32(0)) } }');
   ir2.funzioni[0].corpo[0].corpo[0].expr.argomenti[1].tipo = 'booleano';
-  assert.throws(() => verificaIRSystems(ir2), /scrivi_porta_u32 argomento 2/);
+  assert.throws(() => verificaIRSystems(ir2), /scrivi_porta_u32 argomento 2|conversione a tipo non fisso/);
 });
 
 prova('M11b PIC: intrinseci pericolosi e tipi', () => {
@@ -510,6 +604,120 @@ prova('M14 moduli: indirizzo_funzione con importa non è variabile', () => {
   ].join('\n'));
   const ir = generaIRSystems(fs.readFileSync(principale, 'utf8'), principale);
   assert.ok(JSON.stringify(ir).includes('"op":"indirizzo_funzione","nome":"task_a"'));
+});
+
+prova('P0 F2/F3: verificatore IR coerenza tipi completa, niente iniezione C', () => {
+  const muta = (src, fn) => {
+    const ir = generaIRSystems(src);
+    fn(ir);
+    assert.throws(() => verificaIRSystems(ir), /IR systems non valida/);
+  };
+  // F3: operatore scrivi_puntatore fuori whitelist = iniezione C
+  muta('funzione avvio() { pericoloso { p: puntatore[u8] = puntatore[u8](usize(4096))\n *p += u8(1) } }',
+    (ir) => { ir.funzioni[0].corpo[0].corpo[1].operatore = '; evil();//'; });
+  muta('funzione avvio() { pericoloso { p: puntatore[u8] = puntatore[u8](usize(4096))\n *p = u8(1) } }',
+    (ir) => { ir.funzioni[0].corpo[0].corpo[1].expr.tipo = 'u64'; });
+  // F2: binaria operandi incoerenti, letterale/globale fuori range
+  muta('funzione avvio() { x: u8 = u8(1) + u8(2) }',
+    (ir) => { ir.funzioni[0].corpo[0].expr.dx.tipo = 'u64'; });
+  muta('funzione avvio() { x: u8 = u8(1) }',
+    (ir) => { ir.funzioni[0].corpo[0].expr = { op: 'letterale', valore: 999, tipo: 'u8' }; });
+  muta('g: u8 = u8(1)\nfunzione avvio() {}',
+    (ir) => { ir.globali[0].valore = 999; });
+  muta('funzione avvio() { x: u8 = u8(1)\n y: u64 = u64(x) }',
+    (ir) => { ir.funzioni[0].corpo[1].expr.expr.tipo = 'u16'; }); // nome usato != dichiarato
+  muta('funzione avvio() { mentre vero { fermati } }',
+    (ir) => { ir.funzioni[0].corpo = ir.funzioni[0].corpo[0].corpo; }); // break fuori ciclo
+  muta('funzione f() -> u8 { restituisci u8(1) }\nfunzione avvio() {}',
+    (ir) => { ir.funzioni[0].corpo[0].expr.tipo = 'u64'; }); // ritorno incoerente
+  muta('funzione f(a: u8) -> u8 { restituisci a }\nfunzione avvio() { x: u8 = f(u8(1)) }',
+    (ir) => { ir.funzioni[1].corpo[0].expr.argomenti[0].tipo = 'u64'; }); // argomento chiamata
+  muta('funzione task_fine() {}\nfunzione avvio() {}',
+    (ir) => { ir.funzioni[0].parametri = [{ nome: 'a', tipo: 'u8' }]; }); // firma task_fine
+  muta('funzione avvio() { x: booleano = vero }',
+    (ir) => { ir.funzioni[0].corpo[0].expr = { op: 'binaria', operatore: '+', tipo: 'booleano',
+      sx: { op: 'letterale', valore: true, tipo: 'booleano' },
+      dx: { op: 'letterale', valore: true, tipo: 'booleano' } }; });
+  muta('funzione avvio() { pericoloso { p: puntatore[u8] = puntatore[u8](usize(4096))\n x: u8 = leggi_volatile(p) } }',
+    (ir) => { ir.funzioni[0].corpo[0].corpo[1].expr.tipo = 'u64'; });
+});
+
+prova('P0 F1: CLI --target protegge ancillari e symlink al sorgente', () => {
+  const dirF = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-f1-'));
+  const sorgente = path.join(dirF, 'kernel.dante');
+  const testo = 'funzione avvio() {}\n';
+  fs.writeFileSync(sorgente, testo);
+  const costruisci = () => spawnSync(process.execPath,
+    [path.join(__dirname, '..', 'dante.js'), 'costruisci', sorgente,
+     '--target', 'x86_64-none', '--uscita', path.join(dirF, 'kernel.elf')],
+    { encoding: 'utf8' });
+  // symlink ancillare -> sorgente: rifiuto, sorgente intatto
+  fs.symlinkSync(sorgente, path.join(dirF, 'kernel.elf.boot.S'));
+  let r = costruisci();
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.match(r.stderr, /sorgente|collegamento simbolico/);
+  assert.strictEqual(fs.readFileSync(sorgente, 'utf8'), testo);
+  fs.unlinkSync(path.join(dirF, 'kernel.elf.boot.S'));
+  // ancillare prezioso scritto a mano: rifiuto, contenuto intatto
+  fs.writeFileSync(path.join(dirF, 'kernel.elf.ld'), 'PREZIOSO');
+  r = costruisci();
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.strictEqual(fs.readFileSync(path.join(dirF, 'kernel.elf.ld'), 'utf8'), 'PREZIOSO');
+  fs.unlinkSync(path.join(dirF, 'kernel.elf.ld'));
+  fs.writeFileSync(path.join(dirF, 'kernel.boot.elf'), 'PREZIOSO');
+  r = costruisci();
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.strictEqual(fs.readFileSync(path.join(dirF, 'kernel.boot.elf'), 'utf8'), 'PREZIOSO');
+  assert.strictEqual(fs.readFileSync(sorgente, 'utf8'), testo);
+});
+
+prova('P1 F4-F8/F10: dimensione struttura/puntatore, default, ombra, __p, wrap, globali', () => {
+  // F4
+  assert.deepStrictEqual(eseguiDante(
+    'struttura P { a: u8, b: u64, c: u8 }\nscrivi dimensione_di(P), allineamento_di(P), dimensione_di(puntatore[u8])'),
+    ['24 8 8']);
+  assert.ok(generaIRSystems(
+    'struttura P { a: u8, b: u64 }\nfunzione avvio() { x: usize = dimensione_di(P) }'));
+  assert.throws(() => controllaTipi(
+    'struttura P { a: testo }\nscrivi dimensione_di(P)'), /dimensione_di/);
+  // F5 default + ombra dopo lettura
+  assert.deepStrictEqual(eseguiDante(
+    'funzione f() -> u8 { se falso { x: u8 = u8(1) }\n restituisci x }\nscrivi f()'), ['0']);
+  assert.throws(() => eseguiDante(
+    'tick: u64 = u64(9)\nfunzione f() -> u64 { y: u64 = tick\n tick: u64 = u64(5)\n restituisci y }\nscrivi f()'),
+    /già stata letta/);
+  // F6 __p utente non collide col temporaneo
+  const cP = generaCFreestanding(generaIRSystems(
+    'funzione avvio() { __p: u8 = u8(7)\n pericoloso { p: puntatore[u8] = puntatore[u8](usize(4096))\n *p += __p } }'));
+  assert.ok(cP.includes('dv_____p = (uint8_t)(7)'));
+  assert.ok(!cP.includes('uint8_t* dv_____p'));
+  // F7/F8 wrap interprete e negazione unsigned nel C
+  assert.deepStrictEqual(eseguiDante('scrivi ~u8(0), -i8(-128), ~i8(0)'),
+    ['255 -128 -1']);
+  const cNeg = generaCFreestanding(generaIRSystems(
+    'funzione f(x: i64) -> i64 { restituisci -x }\nfunzione avvio() {}'));
+  assert.ok(cNeg.includes('return (int64_t)(-(uint64_t)(dv_x));'));
+  // F10 globali costanti complete
+  assert.deepStrictEqual(
+    generaIRSystems('g: i8 = i8(-5)\nfunzione avvio() {}').globali[0].valore, -5);
+  assert.deepStrictEqual(
+    generaIRSystems('a: u64 = u64(7)\nb: u64 = a + u64(1)\nfunzione avvio() {}')
+      .globali.map((g) => g.valore), [7, 8]);
+  assert.deepStrictEqual(
+    generaIRSystems('g: puntatore[u8] = puntatore[u8](usize(4096))\nfunzione avvio() {}')
+      .globali[0].valore, 4096);
+  assert.deepStrictEqual(
+    generaIRSystems('g: usize = dimensione_di(u64)\nfunzione avvio() {}')
+      .globali[0].valore, 8);
+});
+
+prova('K01/K03: panic, IST1/TSS, allineamenti stub/trampolino nel generato', () => {
+  const c = generaCFreestanding(generaIRSystems('funzione avvio() {}'));
+  assert.ok(c.includes('PANIC-'));
+  assert.ok(c.includes('dante_panic(vettore, codice)'));
+  assert.ok(c.includes('(i == 8) ? 1 : 0'));
+  assert.ok(c.includes('ltr'));
+  assert.ok(c.includes('dante_ist1_top'));
 });
 
 console.log(`\nsistemi: ${passati} PASS, 0 FAIL, ${saltati} SKIP`);

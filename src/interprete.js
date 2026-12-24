@@ -5,7 +5,7 @@
 // toccano le globali. Valori: numero/testo/booleano/forse per copia,
 // lista per riferimento condiviso (aggiungi si vede da ogni alias).
 const { ErroreDante } = require('./errori.js');
-const { controllaTipi } = require('./tipi.js');
+const { controllaTipi, layoutTipo } = require('./tipi.js');
 
 class Restituisci { constructor(valore) { this.valore = valore; } }
 class Salta {}
@@ -120,6 +120,10 @@ function uguali(sx, dx) {
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
   if (tipo === 'numero') return 0;
+  // F5: tipi fissi/puntatore default 0 come nel C freestanding
+  // (prima: niente nell'interprete, 0 nel kernel: divergenza)
+  if (['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'].includes(tipo) ||
+      tipo.startsWith('puntatore[')) return 0;
   if (tipo === 'testo') return '';
   if (tipo === 'booleano') return false;
   if (tipo.startsWith('lista[')) return [];
@@ -716,6 +720,12 @@ class Interprete {
         if (expr.op === '*')
           throw new ErroreDante('dereferenziare un puntatore richiede il profilo freestanding: compila con --target x86_64-none', expr.span);
         const v = this.valuta(expr.expr, ambiente);
+        // F7: ~ e - su tipi fissi con wrap definito, come freestanding
+        const BASSI = ['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'];
+        if ((expr.op === '~' || expr.op === '-') && BASSI.includes(expr.tipoInferito)) {
+          const b = typeof v === 'bigint' ? v : BigInt(Math.trunc(v));
+          return avvolgiBasso(expr.tipoInferito, expr.op === '~' ? ~b : -b);
+        }
         if (expr.op === '~') return ~v;
         return expr.op === 'non' ? v !== true : -v;
       }
@@ -758,10 +768,10 @@ class Interprete {
   'trampolino_fine'].includes(expr.nome))
       throw new ErroreDante(`"${expr.nome}" è un intrinseco hardware: richiede il profilo freestanding (--target x86_64-none), non l'interprete`, expr.span);
     if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
-      const BASSI = { u8: 1, u16: 2, u32: 4, u64: 8, i8: 1, i16: 2, i32: 4, i64: 8, usize: 8, isize: 8, booleano: 1 };
-      if (!(expr.tipoArgomento in BASSI))
-        throw new ErroreDante(`${expr.nome}(${expr.tipoArgomento}) nell'interprete è definito solo per tipi fissi e booleano`, expr.span);
-      return BASSI[expr.tipoArgomento];
+      const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
+      if (!layout)
+        throw new ErroreDante(`${expr.nome}(${expr.tipoArgomento}) non ha layout systems definito`, expr.span);
+      return expr.nome === 'dimensione_di' ? layout.dimensione : layout.allineamento;
     }
     if (expr.conversioneBassa) {
       const v = this.valuta(expr.argomenti[0], ambiente);

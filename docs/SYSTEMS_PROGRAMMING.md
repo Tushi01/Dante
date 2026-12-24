@@ -37,7 +37,12 @@ funzione avvio() {
   `pericoloso` con `puntatore[T](indirizzo)`; dereferenziazione `*p`
   e scrittura `*p = v` solo in `pericoloso`.
 - `dimensione_di(T)` e `allineamento_di(T)` restituiscono `usize` e
-  sono costanti di compilazione per il target.
+  sono costanti di compilazione per il target: tipi fissi, `booleano`,
+  `puntatore[T]`, strutture di campi fissi (layout SysV, padding
+  incluso), uguali in interprete e freestanding.
+- Globali systems: inizializzatori costanti completi (espressioni con
+  wrap, `i8(-5)`, `dimensione_di(...)`, puntatore costante
+  `puntatore[u8](usize(4096))`, riferimento a globale precedente).
 - Intrinseci (solo in `pericoloso`): `leggi_porta_u8(u16) -> u8`,
   `scrivi_porta_u8(u16, u8)`, `leggi_porta_u32(u16) -> u32`,
   `scrivi_porta_u32(u16, u32)`, `leggi_volatile(puntatore[T]) -> T`,
@@ -83,8 +88,14 @@ funzione gestore_interrupt(vettore: u64) { ... }
 ```
 
 Vettori 0-31 vanno a `gestore_eccezione` (codice errore CPU, 0 se il
-vettore non ne ha); senza handler dichiarato il default è fermare la
-CPU (`cli; hlt`), mai continuare in silenzio. Se l'handler ritorna,
+vettore non ne ha); senza handler dichiarato il default è **panic
+seriale** `PANIC-<vettore>-<codice>` su COM1 e halt (K01, provato in
+QEMU: page fault senza handler = `PANIC-14-0`), mai `cli; hlt` muto.
+Double fault (vettore 8) gira su stack IST1 dedicato via TSS
+(selettore 0x18, `ltr` in `carica_idt`). IRQ spurio PIC 7/15
+riconosciuto via ISR. Canarino stack rotto = `PANIC-CANARINO` e
+halt, `cedi()` in handler = `PANIC-HANDLER`, `dormi()` in handler
+ritorna subito (EOI mai congelato). Se l'handler ritorna,
 `iretq` riesegue l'istruzione che ha faultato: per un page fault non
 risolto è un loop di eccezioni, responsabilità del kernel. Vettori
 32-255 vanno a `gestore_interrupt` se dichiarato; per IRQ PIC
@@ -93,7 +104,7 @@ Ordine dichiarato: `carica_idt()` poi `abilita_interrupt()`
 (quest'ultimo carica l'IDT se manca, mai `sti` a vuoto). Le globali
 systems sono `volatile` e riassegnabili in funzione: sono lo stato
 condiviso con gli handler (tick, contatori). Divisione per zero nel
-subset systems è un trap software (`cli; hlt`), non raggiunge
+subset systems è un trap software (`PANIC-DIV0`), non raggiunge
 `gestore_eccezione` vettore 0: dichiarato. Esempio provato in
 QEMU: `esempi/sistemi/eccezioni.dante` (page fault deliberato,
 seriale `ECCEZIONE-14-0`).
@@ -121,9 +132,11 @@ Lo stub di boot conserva magic e puntatore info Multiboot1
 (`magic_multiboot()`, `info_multiboot()`); il linker riserva 1 MiB
 di heap dopo `.bss` (`inizio_heap()`/`fine_heap()`).
 `esempi/sistemi/allocatore.dante` è un frame allocator in Dante:
-bitmap 1 bit/frame (max 1 GiB identity-map) all'inizio dell'heap,
-RAM utilizzabile dalla mappa Multiboot, frame sotto `fine_heap()`
-riservati. Provato in QEMU `-m 64`: allocazioni distinte allineate,
+bitmap 1 bit/frame (max 1 GiB identity-map) a `inizio_heap()+256 KiB`
+(componibile con scheduler/ramfs, K02), RAM utilizzabile dalla mappa
+Multiboot, frame sotto `fine_heap()` riservati. Heap azzerato al
+boot (provato `HEAP-0` in QEMU); `inizializzato` solo dopo
+validazione magic/info/mappa; allocazioni mai da handler. Provato in QEMU `-m 64`: allocazioni distinte allineate,
 riuso dopo free, esaurimento completo, `ALLOC-OK`. Allocatore
 heap generale (malloc) e memoria virtuale: non implementati.
 
@@ -173,9 +186,12 @@ crea/scrivi/leggi/dimensione/cancella/conta con errori come
 valori; prima di `ramfs_inizializza()` tutto è rifiutato e
 inizializzare due volte non formatta), `principale.dante`
 (kernel che li importa e cabla IRQ1). Layout heap a partizioni
-fisse dichiarato: bitmap allocatore e tabella/stack scheduler
-nei primi 96 KiB, ramfs a `inizio_heap()+128 KiB`. Provato in
-QEMU con sendkey: `RAMFS-OK` + `TASTO-30` esatti. Directory
+fisse dichiarato con assert: tabella/stack scheduler 0..96 KiB,
+ring RX/riga shell 96..128 KiB, ramfs a `inizio_heap()+128 KiB`
+(128..193 KiB), bitmap allocatore a `inizio_heap()+256 KiB`:
+componibili senza collisioni (K02). Provato in QEMU come parte del kernel composto M14 (transcript
+shell esatta, sendkey PS/2 incluso; il vecchio output `RAMFS-OK`
+M13 non esiste più). Directory
 annidate, persistenza, permessi e nomi lunghi: non implementati.
 `gestore_*`/`task_fine` dichiarati in un modulo sono rifiutati con
 diagnostica: vanno nel file principale.
@@ -194,8 +210,10 @@ seriale: `aiuto`, `elenco`, `crea NOME`, `scrivi NOME TESTO`,
 [a-z0-9]); errori come messaggi (argomenti extra e byte non validi inclusi),
 riga massima 63 byte con scarto oltre il limite e backspace che
 corregge anche l'eccesso, `task` mostra anche i byte RX persi. Layout
-heap a partizioni fisse: tabella/stack scheduler 0..96 KiB, ring
-RX e riga shell a 96 KiB, ramfs a 128 KiB. Provato in QEMU con
+heap a partizioni fisse con assert: tabella/stack scheduler
+0..96 KiB, ring RX e riga shell a 96 KiB, ramfs a 128 KiB, bitmap
+allocatore a 256 KiB. TX seriale con timeout limitato, drain RX
+limitato per IRQ, mutazioni ramfs/allocatore mai da handler. Provato in QEMU con
 input seriale via socket e sendkey PS/2: transcript esatta
 (tick/battiti asseriti per formato/minimo, sono valori temporali),
 input ostile e ramfs pieno inclusi, uscita pulita `DANTE-OS-OK`.

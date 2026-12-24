@@ -18,8 +18,13 @@ ok: booleano = vero
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
-        scrivi_porta_u8(u16(1016), valore)
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
     }
 }
 
@@ -74,12 +79,36 @@ funzione prossimo_pronto() -> u64 {
     restituisci u64(0)
 }
 
+funzione panic_canarino() {
+    # K01: canarino rotto = stack corrotto: stampa e ferma, mai continuare
+    ok = falso
+    scrivi_byte('P')
+    scrivi_byte('A')
+    scrivi_byte('N')
+    scrivi_byte('I')
+    scrivi_byte('C')
+    scrivi_byte('-')
+    scrivi_byte('C')
+    scrivi_byte('A')
+    scrivi_byte('N')
+    scrivi_byte('A')
+    scrivi_byte('R')
+    scrivi_byte('I')
+    scrivi_byte('N')
+    scrivi_byte('O')
+    scrivi_byte('\n')
+    pericoloso {
+        disabilita_interrupt()
+    }
+    mentre vero { }
+}
+
 funzione controlla_canarino(slot: u64) {
     se slot != u64(0) {
         pericoloso {
             base: usize = leggi_campo(slot, usize(24))
             se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
-                ok = falso
+                panic_canarino()
             }
         }
     }
@@ -97,6 +126,21 @@ funzione cedi() {
     prima: booleano = falso
     pericoloso {
         se in_handler() {
+            # K04: cedi in handler congelerebbe EOI/tick: panic dichiarato
+            scrivi_byte('P')
+            scrivi_byte('A')
+            scrivi_byte('N')
+            scrivi_byte('I')
+            scrivi_byte('C')
+            scrivi_byte('-')
+            scrivi_byte('H')
+            scrivi_byte('A')
+            scrivi_byte('N')
+            scrivi_byte('D')
+            scrivi_byte('L')
+            scrivi_byte('E')
+            scrivi_byte('R')
+            scrivi_byte('\n')
             disabilita_interrupt()
             mentre vero { }
         }
@@ -119,9 +163,14 @@ funzione cedi() {
 }
 
 funzione dormi(tick_attesa: u64) {
-    # Solo da task (corrente != 0): dallo scheduler ritorna subito.
+    # K04: solo da task, mai da handler (EOI pendente): ritorna subito.
     se corrente == u64(0) {
         restituisci
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci
+        }
     }
     prima: booleano = falso
     pericoloso {
@@ -213,6 +262,10 @@ funzione task_b() {
 funzione avvio() {
     pericoloso {
         tabella = inizio_heap()
+        # K02 layout assert: tabella+2 stack entro i primi 96 KiB heap
+        se tabella + usize(98304) > fine_heap() {
+            ok = falso
+        }
         carica_idt()
         rimappa_pic()
         scrivi_porta_u8(u16(67), u8(54))

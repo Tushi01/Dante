@@ -5,8 +5,8 @@ major 1**: possono crescere in modo compatibile (nuovi comandi, nuove
 funzioni di libreria, nuovi codici), ma non cambiare significato né
 essere rimosse senza una nuova major. La policy completa è in
 `docs/COMPATIBILITA.md`; la semantica del linguaggio in `SPECIFICA.md`
-(**versione specifica 1.1**, versione linguaggio/strumenti **1.1.0**,
-`dante versione` stampa `Dante 1.1.0`).
+(**versione specifica 1.2**, versione linguaggio/strumenti **1.2.0**,
+`dante versione` stampa `Dante 1.2.0`).
 
 ## CLI
 
@@ -20,7 +20,7 @@ rilasciata: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
 |---|---|
 | `dante esegui [file] [--traccia] [--json] [-- argomenti...]` | Interprete; senza file usa l'ingresso di `dante.toml`. `--traccia` su stderr, `--json` diagnostica JSON su stderr in caso di errore. Dopo `--` tutto è del programma (`argomenti()` di `std/processo.dante`), anche le flag Dante; senza `--` `argomenti()` è `[]`. `--` è valido solo per `esegui` (file diretto incluso), non per `testa` |
 | `dante controlla [file] [--json]` | Sintassi + tipi; `--json` stampa `{"ok": bool, "diagnostiche": [...]}` |
-| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante |
+| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante. `--target x86_64-none` è il profilo freestanding sperimentale Dante Systems (branch, **non congelato**, vedi `docs/SYSTEMS_PROGRAMMING.md`); target sconosciuto = errore d'uso |
 | `dante testa [file\|cartella]` | Esegue `test/*.dante` del progetto (o un file) con `verifica(condizione, messaggio)`; 1 se un test fallisce, 2 se nessun test. Niente argomenti del programma (`--` rifiutato); `esci(0)` in un test è una fine pulita, `esci(n>0)` un fallimento |
 | `dante formatta [file] [--scrivi\|--verifica]` | Formatter canonico idempotente; `--verifica` esce 1 se il file è da riformattare |
 | `dante analizza [file] [--json]` | Linter italiano; 0 pulito, 1 con avvisi o errori |
@@ -28,7 +28,7 @@ rilasciata: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
 | `dante nuovo <nome>` | Crea progetto: `dante.toml`, `principale.dante`, `test/prova.dante` |
 | `dante installa [cartella]` | Risolve le dipendenze e scrive `dante.blocco` |
 | `dante lsp` | Server LSP su stdio (sottoinsieme sotto) |
-| `dante versione` | Stampa `Dante 1.1.0` |
+| `dante versione` | Stampa `Dante 1.2.0` |
 | `dante aiuto` / `dante --aiuto` | Aiuto CLI |
 
 Compatibilità congelata: `dante programma.dante` (esegui) e le flag
@@ -51,7 +51,9 @@ Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.1 (la 1.1 dic
 - Nomi riservati (non dichiarabili): `lunghezza aggiungi numero testo
   casuale arrotonda oppure booleano lista successo errore chiavi
   contiene rimuovi dizionario esito verifica` e le primitive interne
-  con prefisso `_` (non API).
+  con prefisso `_` (non API). Dante Systems (sperimentale, non
+  congelato) riserva inoltre tipi fissi/intrinseci/`pericoloso`:
+  breaking minore dichiarato sul branch.
 - Tipi: `numero`, `testo`, `booleano`, `niente`, `lista[T]`, `forse T`,
   `dizionario[K, V]`, `esito[T]`, strutture ed enumerazioni definite dal
   programma. Niente null: un valore che può mancare è `forse T`.

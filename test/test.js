@@ -1236,6 +1236,19 @@ const conteggioMemoria = /memoria: (\d+) PASS, \d+ FAIL, (\d+) SKIP/.exec(memori
 passati += conteggioMemoria ? Number(conteggioMemoria[1]) : 0;
 saltati += conteggioMemoria ? Number(conteggioMemoria[2]) : 0;
 
+// ---------- Dante Systems: freestanding x86_64-none (M1) ----------
+// Spawn come memoria: conteggi PASS/SKIP sommati alla suite. Senza
+// qemu/toolchain le prove boot sono SKIP disaggregati e dichiarati,
+// mai PASS; il job CI sistemi (ubuntu+qemu) ha gate 0 SKIP.
+const sistemi = spawnSync('node', [path.join(__dirname, 'sistemi.js')], { encoding: 'utf8' });
+process.stdout.write(sistemi.stdout || '');
+if (sistemi.stderr) process.stderr.write(sistemi.stderr);
+assert.strictEqual(sistemi.status, 0, 'test Dante Systems freestanding');
+const conteggioSistemi = /sistemi: (\d+) PASS, \d+ FAIL, (\d+) SKIP/.exec(sistemi.stdout || '');
+assert.ok(conteggioSistemi, 'conteggio sistemi presente nell\'output');
+passati += Number(conteggioSistemi[1]);
+saltati += Number(conteggioSistemi[2]);
+
 // ---------- 0.7: esperienza sviluppatore (CLI/formatter/linter/LSP/debug) ----------
 const strumenti = require('./strumenti.js').eseguiStrumenti();
 passati += strumenti.passati; saltati += strumenti.saltati;

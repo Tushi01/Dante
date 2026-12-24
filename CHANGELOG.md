@@ -8,6 +8,15 @@ state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
 ## [Non rilasciato] - Dante Systems (branch feat/systems-bare-metal)
+Systems 2.0 M0-M2 (audit `docs/SYSTEMS_AUDIT.md`): M1 sistemi in
+suite principale + job CI QEMU gate 0 SKIP (workflow locale, push
+dichiarato bloccato senza permesso workflows); M2 P0 protezione
+ancillari CLI e verificatore IR coerenza tipi, P1 dimensione
+struttura/puntatore, default/ombra, temporaneo __p, wrap
+interprete, negazione unsigned, globali costanti, warning/errori
+CLI, flag anti-aliasing; kernel base panic seriale, IST1/TSS,
+heap azzerato, layout assert, bitmap componibile, guardie
+handler, TX timeout/drain limitato, salta_lf, IRQ spurio.
 Profilo freestanding sperimentale x86_64-none: tipi fissi, puntatori
 raw, blocco `pericoloso`, intrinseci porta/volatile, IR systems
 verificata, emitter C senza libc, boot Multiboot1 in QEMU con seriale
@@ -19,7 +28,7 @@ indirizzo_funzione riservati), task su stack separati, dormi su
 tick, output QEMU esatto in test/sistemi.js. M13: moduli Dante nel
 freestanding (nomi modulo codificati in C, globali systems di modulo
 riassegnabili), Dante OS modulare con driver seriale/tastiera e
-ramfs in RAM, RAMFS-OK in QEMU. M14: Dante OS composto con shell
+ramfs in RAM. M14: Dante OS composto con shell
 seriale IRQ (aiuto/elenco/crea/scrivi/leggi/tick/task/esci),
 scheduler+timer+tastiera+ramfs in un kernel, transcript QEMU
 esatta; globale systems riassegnata uguale in interprete/IR/

@@ -1,14 +1,21 @@
 # Dante Systems M11c: allocatore fisico di frame da mappa Multiboot.
-# Bitmap 1 bit/frame (max 1 GiB identity-map) all'inizio dell'heap.
-# Frame riservati: sotto fine_heap (kernel, stack, bitmap stessa).
+# Bitmap 1 bit/frame (max 1 GiB identity-map) a inizio_heap+256 KiB
+# (K02: componibile con scheduler 0..96KiB, RX/riga 96..128KiB,
+# ramfs 128..193KiB; prima a inizio_heap collideva con la tabella
+# scheduler). Frame riservati: sotto fine_heap (kernel, stack, bitmap).
 liberi: u64 = u64(0)
 inizializzato: booleano = falso
 suggerimento: u64 = u64(0)
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
-        scrivi_porta_u8(u16(1016), valore)
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
     }
 }
 
@@ -27,7 +34,7 @@ funzione leggi_u64(indirizzo: usize) -> u64 {
 
 funzione bitmap() -> usize {
     pericoloso {
-        restituisci inizio_heap()
+        restituisci inizio_heap() + usize(262144)
     }
     restituisci usize(0)
 }
@@ -70,8 +77,8 @@ funzione inizializza_allocatore() {
     se inizializzato {
         restituisci
     }
-    inizializzato = vero
-    liberi = u64(0)
+    # K02: inizializzato solo DOPO validazione magic/info/mappa:
+    # init fallita resta ritentabile, mai allocazioni su bitmap invalida
     pericoloso {
         se magic_multiboot() != u32(732803074) {
             restituisci
@@ -80,20 +87,22 @@ funzione inizializza_allocatore() {
         se info == usize(0) {
             restituisci
         }
-        i: usize = usize(0)
-        mentre i < usize(32768) {
-            scrivi_volatile(puntatore[u8](bitmap() + i), u8(255))
-            i = i + usize(1)
-        }
         se leggi_u32(info) & u32(64) == u32(0) {
             restituisci
         }
         lunghezza_mappa: u64 = u64(leggi_u32(info + usize(44)))
         mappa: usize = usize(leggi_u32(info + usize(48)))
-        se mappa == usize(0) {
+        se mappa == usize(0) o bitmap() + usize(32768) > fine_heap() {
             restituisci
         }
         fine: usize = mappa + usize(lunghezza_mappa)
+        i: usize = usize(0)
+        mentre i < usize(32768) {
+            scrivi_volatile(puntatore[u8](bitmap() + i), u8(255))
+            i = i + usize(1)
+        }
+        liberi = u64(0)
+        inizializzato = vero
         # passata 1: libera RAM utilizzabile (clamp 1 GiB, no overflow)
         voce: usize = mappa
         mentre voce + usize(24) <= fine {
@@ -141,6 +150,15 @@ funzione inizializza_allocatore() {
 }
 
 funzione alloca_frame() -> usize {
+    # K05: mai da handler, mai prima di init valida
+    se inizializzato == falso {
+        restituisci usize(0)
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci usize(0)
+        }
+    }
     risultato: usize = usize(0)
     pericoloso {
         i: usize = usize(suggerimento)
@@ -177,7 +195,13 @@ funzione libera_frame(indirizzo: usize) {
     # Rifiuta in silenzio dichiarato: nullo, non allineato, fuori
     # identity-map, riservato (kernel/heap) o già libero (segna conta
     # solo transizioni, quindi doppia free non falsa liberi).
+    se inizializzato == falso {
+        restituisci
+    }
     pericoloso {
+        se in_handler() {
+            restituisci
+        }
         riservati: usize = (fine_heap() + usize(4095)) / usize(4096) * usize(4096)
         se indirizzo >= riservati e indirizzo < usize(1073741824) e indirizzo & usize(4095) == usize(0) {
             segna(u64(indirizzo) / u64(4096), falso)

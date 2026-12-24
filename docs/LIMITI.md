@@ -206,7 +206,8 @@ supportata senza implementazione, documentazione e test
   `test/sistemi.js`. NON supportati e rifiutati con diagnostica:
   tipi heap/`numero`/`testo` nel freestanding, allocazione, strutture
   come valori systems completi, malloc/memoria virtuale, APIC, layout tastiera, scheduler preemptive/processi ring 3,
-  IST per double fault, CR2/registri CPU come intrinseci,
+  CR2/registri CPU come intrinseci (IST1/TSS per double fault e
+  panic seriale default implementati in Systems 2.0 M2),
   AArch64/RISC-V (pianificati), LLVM. Identity-map 1 GiB, stack
   64 KiB fisso, mappa Multiboot letta dall'allocatore esempio: adatto a QEMU,
   non ancora a hardware reale. Letterali interi oltre 2^53-1 rifiutati in conversione (niente letterali 64-bit pieni). Niente `&variabile`, `p[i]`. Ownership/borrowing: proposta

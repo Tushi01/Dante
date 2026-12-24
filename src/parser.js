@@ -525,6 +525,18 @@ class Parser {
       case 'FALSO': return this.nodo({ tipo: 'letterale', valore: false }, t);
       case 'NIENTE': return this.nodo({ tipo: 'letterale', valore: null }, t);
       case 'NOME': {
+        // dimensione_di(T)/allineamento_di(T): l'argomento è un tipo,
+        // anche puntatore[T] (F4: non è una conversione a puntatore)
+        if ((t.valore === 'dimensione_di' || t.valore === 'allineamento_di') &&
+            this.guarda().tipo === '(') {
+          this.avanza();
+          const tipoArg = this.tipo();
+          this.aspetta(')', 'manca la parentesi chiusa');
+          return this.nodo({ tipo: 'chiamata', nome: t.valore, oggetto: null,
+            variante: null,
+            argomenti: [this.nodo({ tipo: 'nome', nome: tipoArg }, t)],
+            argomentiNominati: [] }, t);
+        }
         // puntatore[T](indirizzo): conversione esplicita systems
         if (t.valore === 'puntatore' && this.guarda().tipo === '[') {
           this.avanza();

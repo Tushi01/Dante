@@ -52,7 +52,6 @@ pubblica funzione ramfs_inizializza() {
             restituisci
         }
     }
-    inizializzato = vero
     i: u64 = u64(0)
     mentre i < u64(16) {
         scrivi_u64(voce(i), u64(0))
@@ -60,10 +59,20 @@ pubblica funzione ramfs_inizializza() {
         scrivi_u64(voce(i) + usize(16), u64(0))
         i = i + u64(1)
     }
+    # K02: pronto solo dopo directory azzerata
+    inizializzato = vero
+}
+
+funzione in_handler_ramfs() -> booleano {
+    # K05: mutazioni ramfs mai da handler (race con shell dichiarata)
+    pericoloso {
+        restituisci in_handler()
+    }
+    restituisci falso
 }
 
 pubblica funzione ramfs_crea(nome: u64) -> booleano {
-    se inizializzato == falso o nome == u64(0) o trova(nome) != u64(16) {
+    se inizializzato == falso o in_handler_ramfs() o nome == u64(0) o trova(nome) != u64(16) {
         restituisci falso
     }
     i: u64 = u64(0)
@@ -88,7 +97,7 @@ pubblica funzione ramfs_crea(nome: u64) -> booleano {
 }
 
 pubblica funzione ramfs_scrivi(nome: u64, offset: u64, valore: u8) -> booleano {
-    se inizializzato == falso {
+    se inizializzato == falso o in_handler_ramfs() {
         restituisci falso
     }
     indice: u64 = trova(nome)
@@ -130,7 +139,7 @@ pubblica funzione ramfs_dimensione(nome: u64) -> u64 {
 }
 
 pubblica funzione ramfs_cancella(nome: u64) -> booleano {
-    se inizializzato == falso {
+    se inizializzato == falso o in_handler_ramfs() {
         restituisci falso
     }
     indice: u64 = trova(nome)
@@ -172,7 +181,7 @@ pubblica funzione ramfs_voce_dimensione(indice: u64) -> u64 {
 }
 
 pubblica funzione ramfs_tronca(nome: u64, dimensione: u64) -> booleano {
-    se inizializzato == falso o dimensione > u64(4096) {
+    se inizializzato == falso o in_handler_ramfs() o dimensione > u64(4096) {
         restituisci falso
     }
     indice: u64 = trova(nome)

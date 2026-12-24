@@ -17,6 +17,8 @@ separati, cedi/dormi su tick; M13 Dante OS modulare
 moduli Dante importati); M14 Dante OS composto: shell su seriale
 COM1 (RX a IRQ4 con ring buffer) che compone scheduler, timer,
 tastiera e ramfs, transcript QEMU esatta in `test/sistemi.js`.
-Prossimo: M15 stabilizzazione/rapporto.
+Systems 2.0: audit M0 in `docs/SYSTEMS_AUDIT.md`, poi M1 (CI/test con
+QEMU) e M2 (hardening compilatore/kernel base). Test:
+`node test/sistemi.js` (vedi `docs/QEMU_TESTING.md`).
 Bootloader dedicato (Limine o proprio) solo dopo la base stabile:
 oggi boot Multiboot1 via QEMU, dichiarato.

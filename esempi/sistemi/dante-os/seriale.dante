@@ -11,9 +11,16 @@ persi_rx: u64 = u64(0)
 pronto_rx: booleano = falso
 
 pubblica funzione seriale_scrivi_byte(valore: u8) {
+    # K05: TX polling con timeout limitato: UART guasta = byte perso
+    # dichiarato, mai hang infinito del kernel
     pericoloso {
-        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
-        scrivi_porta_u8(u16(1016), valore)
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
     }
 }
 
@@ -34,7 +41,8 @@ pubblica funzione seriale_inizializza() {
     }
     pericoloso {
         base_rx = inizio_heap() + usize(98304)
-        se base_rx + usize(256) > fine_heap() {
+        # K02 layout assert: ring entro partizione 96..128 KiB
+        se base_rx + usize(256) > inizio_heap() + usize(131072) o base_rx + usize(256) > fine_heap() {
             restituisci
         }
         # UART 16550: 115200 8N1, FIFO on, IRQ RX, OUT2 per IRQ su bus ISA
@@ -56,7 +64,11 @@ pubblica funzione seriale_gestisci() {
         restituisci
     }
     pericoloso {
-        mentre leggi_porta_u8(u16(1021)) & u8(1) != u8(0) {
+        # K05: drain limitato per IRQ (FIFO 16): flood non tiene
+        # l'handler infinito, EOI parte e il resto arriva al prossimo IRQ
+        drenati: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(1) != u8(0) e drenati < u64(64) {
+            drenati = drenati + u64(1)
             byte: u8 = leggi_porta_u8(u16(1016))
             prossimo: u64 = (testa_rx + u64(1)) % u64(256)
             se prossimo == coda_rx {

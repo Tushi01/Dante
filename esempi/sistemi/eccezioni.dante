@@ -3,8 +3,13 @@
 # gestore_eccezione stampa vettore/codice su COM1 ed esce da QEMU.
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
-        scrivi_porta_u8(u16(1016), valore)
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
     }
 }
 

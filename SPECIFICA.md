@@ -821,11 +821,18 @@ zero nel profilo freestanding: trap (halt), mai UB. Conversione da
 `numero`: troncamento verso zero poi wrap. Operatori bitwise
 `& | ^ << >>` e unario `~`, letterali esadecimali `0x...`, carattere
 `'A'` di tipo `u8`. `dimensione_di(T)`/`allineamento_di(T)` per tipi
-fissi, `booleano`, puntatori e strutture di campi fissi: layout C
-SysV x86-64. Blocco `pericoloso { ... }`: solo lì dereferenziazione
-`*p`, assegnazione `*p = v`, conversione `puntatore[T](indirizzo)` e
-intrinseci `leggi_porta_u8`/`scrivi_porta_u8`/`leggi_volatile`/
-`scrivi_volatile`; fuori, diagnostica italiana. Dereferenziabili solo
+fissi, `booleano`, `puntatore[T]` e strutture di campi fissi:
+layout C SysV x86-64, uguale in interprete e freestanding.
+Globali systems: inizializzatori costanti completi (espressioni,
+negativi, `dimensione_di`, puntatore costante, riferimento a
+globale costante precedente). `~` e negazione con wrap definito
+anche nell'interprete; ombra locale annotata dopo una lettura del
+nome = errore statico; default tipi fissi = 0 ovunque. Blocco
+`pericoloso { ... }`: solo lì dereferenziazione `*p`, assegnazione
+`*p = v`, conversione `puntatore[T](indirizzo)`, conversione
+puntatore→`usize`/`isize` e intrinseci hardware (porta/volatile,
+IDT/PIC, Multiboot/heap, contesto: elenco in
+`docs/SYSTEMS_PROGRAMMING.md`); fuori, diagnostica italiana. Dereferenziabili solo
 tipi fissi e puntatori. Entry freestanding: `funzione avvio()` senza
 parametri né ritorno; primo livello solo funzioni, globali systems
 costanti e definizioni di tipo. CLI:

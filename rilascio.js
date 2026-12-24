@@ -31,6 +31,7 @@ const ELENCO_RELEASE = [
   "docs/ARCHITETTURA_COMPILATORE.md", "docs/COMPATIBILITA.md", "docs/LIMITI.md",
   "docs/BARE_METAL_ARCHITECTURE.md", "docs/KERNEL_DEVELOPMENT.md",
   "docs/MEMORIA.md", "docs/MEMORY_MODEL.md", "docs/PERFORMANCE.md", "docs/RILASCIO.md", "docs/ROADMAP_TECNICA.md",
+  "docs/QEMU_TESTING.md", "docs/SYSTEMS_AUDIT.md",
   "docs/SYSTEMS_PROGRAMMING.md", "docs/TARGET_ARCHITECTURE.md",
   "docs/TUTORIAL.md", "docs/UNSAFE_MODEL.md", "esempi/sistemi/seriale.dante", "esempi/sistemi/eccezioni.dante", "esempi/sistemi/timer.dante", "esempi/sistemi/tastiera.dante", "esempi/sistemi/allocatore.dante", "esempi/sistemi/scheduler.dante", "esempi/sistemi/dante-os/seriale.dante", "esempi/sistemi/dante-os/tastiera.dante", "esempi/sistemi/dante-os/ramfs.dante", "esempi/sistemi/dante-os/principale.dante", "esempi/ciao-mondo.dante", "esempi/dizionario.dante",
   "esempi/esito.dante", "esempi/fibonacci.dante", "esempi/forse.dante",

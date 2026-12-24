@@ -34,17 +34,20 @@ node test/conformita.js                 # solo conformità (salta senza cc)
 node test/memoria.js                    # solo sanitizer/memoria (skip grazioso)
 node test/strumenti.js                  # solo 0.7 (CLI/formatter/linter/LSP)
 node test/ecosistema.js                 # solo 0.8 (libreria/pacchetti/tutorial)
+node test/sistemi.js                    # Dante Systems freestanding (QEMU se presente, SKIP dichiarati)
 python3 costruisci-playground.py        # rigenera playground.html
 ```
 
-Moduli (15, elenco verificato da `costruisci.js` contro `src/`):
+Moduli (16, elenco verificato da `costruisci.js` contro `src/`):
 `src/errori.js`, `src/diagnostica.js`, `src/lexer.js`, `src/parser.js`
 (AST con span), `src/progetto.js` (manifesto/dipendenze/blocco),
 `src/moduli.js` (import e visibilità), `src/tipi.js` (controllo tipi
 = semantica supportata), `src/interprete.js`, `src/ir.js` (IR
 tipizzata, verificatore, stampante), `src/backend-c.js` (runtime C a
 conteggio dei riferimenti, `docs/MEMORIA.md`), `src/formatta.js`,
-`src/analizza.js` (linter), `src/lsp.js`, `src/cli.js`,
+`src/analizza.js` (linter), `src/lsp.js`, `src/sistemi.js`
+(profilo freestanding x86_64-none: IR systems, verificatore, C senza
+libc, boot/IDT/switch assembly), `src/cli.js`,
 `src/index.js`.
 
 Ogni modifica al linguaggio deve arrivare con test in `test/test.js`
@@ -76,4 +79,5 @@ compatibilità/deprecazione in `docs/COMPATIBILITA.md`, API congelate in
 `docs/API.md` (da 1.0 niente cambiamenti incompatibili in 1.x), limiti
 in `docs/LIMITI.md`, rilascio in `docs/RILASCIO.md`, tutorial in
 `docs/TUTORIAL.md` (gli snippet `dante` sono eseguiti dai test: se li
-tocchi, devono continuare a girare). Gate unico: `node test/test.js`.
+tocchi, devono continuare a girare). Gate unico: `node test/test.js` (include `test/sistemi.js`: vedi
+`docs/QEMU_TESTING.md` e audit `docs/SYSTEMS_AUDIT.md`).

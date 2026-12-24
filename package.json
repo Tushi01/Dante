@@ -31,7 +31,9 @@
     "conformita": "node test/conformita.js",
     "progetti": "node test/progetti.js",
     "fuzz": "node test/fuzz.js",
-    "rilascio": "node rilascio.js"
+    "rilascio": "node rilascio.js",
+    "sistemi": "node test/sistemi.js",
+    "test-sistemi": "node test/sistemi.js"
   },
   "keywords": [
     "dante",

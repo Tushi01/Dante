@@ -23,6 +23,27 @@ const TIPI_BASSI = {
 const eBasso = (t) => Object.prototype.hasOwnProperty.call(TIPI_BASSI, t);
 const ePuntatore = (t) => typeof t === 'string' && t.startsWith('puntatore[');
 const dentroPuntatore = (t) => t.slice(10, -1);
+// Layout C SysV x86-64 dei tipi systems: dimensione/allineamento per
+// tipi fissi, booleano, puntatore[T] e strutture di campi con layout
+// (ricorsione solo via puntatore). null = nessun layout stabile.
+function layoutTipo(tipo, definizioni, visti = new Set()) {
+  if (eBasso(tipo)) { const b = TIPI_BASSI[tipo].bit / 8; return { dimensione: b, allineamento: b }; }
+  if (tipo === 'booleano') return { dimensione: 1, allineamento: 1 };
+  if (ePuntatore(tipo)) return { dimensione: 8, allineamento: 8 };
+  const def = definizioni && definizioni.strutture.get(tipo);
+  if (def && !visti.has(tipo)) {
+    visti.add(tipo);
+    let offset = 0, allineamento = 1;
+    for (const campo of def.campi) {
+      const l = layoutTipo(campo.tipo, definizioni, visti);
+      if (!l) return null;
+      offset = Math.ceil(offset / l.allineamento) * l.allineamento + l.dimensione;
+      allineamento = Math.max(allineamento, l.allineamento);
+    }
+    return { dimensione: Math.ceil(offset / allineamento) * allineamento, allineamento };
+  }
+  return null;
+}
 function intervalloBasso(t) {
   const { bit, segno } = TIPI_BASSI[t];
   return segno ? [-(2 ** (bit - 1)), 2 ** (bit - 1) - 1] : [0, 2 ** bit - 1];
@@ -739,7 +760,9 @@ class ControlloreTipi {
           }
           break;
         }
-        const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
+        const ottenuto = this.tipoDi(istr.valore, ambiente,
+          primoLivello && !contesto.inFunzione
+            ? { ...contesto, inizializzatoreGlobale: true } : contesto);
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
         // Globale systems (tipo fisso/puntatore/booleano) riassegnata in
@@ -755,6 +778,12 @@ class ControlloreTipi {
           if (istr.tipoDichiarato && contesto.globaliSystems.has(istr.nome))
             this.errore(`"${istr.nome}" è già usata come globale systems in questa funzione: non puoi ridichiararla locale annotata, usa un altro nome`, istr);
           if (istr.tipoDichiarato) {
+            // F5 Systems 2.0: ombra annotata DOPO una lettura del nome
+            // farebbe leggere allo slot locale (default) anche le
+            // letture precedenti, non la globale: errore statico.
+            if (contesto.letti && contesto.letti.has(istr.nome) &&
+                !contesto.localiDichiarate.has(istr.nome))
+              this.errore(`"${istr.nome}" è già stata letta in questa funzione: dichiarare ora una locale annotata omonima cambierebbe il significato delle letture precedenti (slot locale invece della globale), dichiara l'ombra prima di usarla o usa un altro nome`, istr);
             // dichiarazione locale esplicita annotata: ombra lecita,
             // la globale non viene toccata (F3 revisione M14)
             contesto.localiDichiarate.add(istr.nome);
@@ -917,6 +946,7 @@ class ControlloreTipi {
           costanti: new Set(),
           costantiGlobali: new Set(contesto.costanti || []),
           globaliSystems: new Set(), localiDichiarate: new Set(),
+          letti: new Set(),
           parametri: new Set(istr.parametri.map((p) => p.nome)),
         };
         this.blocco(istr.corpo, locale, ctx);
@@ -1218,7 +1248,10 @@ class ControlloreTipi {
           : typeof expr.valore === 'string' ? 'testo' : 'booleano';
       case 'nome': {
         const t = ambiente.get(expr.nome);
-        if (t) return t;
+        if (t) {
+          if (contesto.inFunzione && contesto.letti) contesto.letti.add(expr.nome);
+          return t;
+        }
         if (this.funzioni.has(expr.nome) || INCORPORATE.includes(expr.nome))
           this.errore(`"${expr.nome}" è una funzione: chiamala con le parentesi, esempio ${expr.nome}(...)`, expr);
         if (this.strutture.has(expr.nome))
@@ -1430,7 +1463,9 @@ class ControlloreTipi {
         return this.tipoBinaria(expr.op, sx, dx, expr);
       }
       case 'conversione_puntatore': {
-        if (!contesto.pericoloso)
+        // F10: puntatore costante come inizializzatore di globale a
+        // primo livello è ammesso (nessuna dereferenziazione implicita)
+        if (!contesto.pericoloso && !contesto.inizializzatoreGlobale)
           this.errore('creare un puntatore da un indirizzo è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', expr);
         this.validaTipo(expr.tipoPuntatore, expr);
         const t = this.tipoDi(expr.expr, ambiente, contesto);
@@ -1595,8 +1630,8 @@ class ControlloreTipi {
       if (expr.argomenti.length !== 1 || expr.argomenti[0].tipo !== 'nome')
         this.errore(`${expr.nome}(T) vuole un tipo, esempio ${expr.nome}(u64)`, expr);
       const nomeTipo = expr.argomenti[0].nome === 'bool' ? 'booleano' : expr.argomenti[0].nome;
-      if (!eBasso(nomeTipo) && nomeTipo !== 'booleano' && !this.strutture.has(nomeTipo))
-        this.errore(`${expr.nome} è definito per tipi fissi, booleano e strutture, non per ${nomeTipo} (i tipi heap non hanno dimensione stabile)`, expr);
+      if (!layoutTipo(nomeTipo, { strutture: this.strutture }))
+        this.errore(`${expr.nome} è definito per tipi fissi, booleano, puntatore[T] e strutture di campi fissi, non per ${nomeTipo} (i tipi heap non hanno dimensione stabile)`, expr);
       expr.tipoArgomento = nomeTipo;
       return 'usize';
     }
@@ -1893,7 +1928,7 @@ function controllaTipi(sorgente, nomeFile, opzioni = {}) {
 
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
-  TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, intervalloBasso,
+  TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, intervalloBasso, layoutTipo,
   eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
   eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI, PRIMITIVE,
 };

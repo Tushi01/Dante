@@ -7,34 +7,13 @@
 // Tutto il resto è rifiutato con diagnostica, mai simulato.
 const { ErroreDante } = require('./errori.js');
 const {
-  controllaTipi, TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore,
+  controllaTipi, TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, layoutTipo,
 } = require('./tipi.js');
 
 const TARGET = {
   nome: 'x86_64-none', architettura: 'x86-64', abi: 'SysV',
   endian: 'little', bitPuntatore: 64, formatoOggetto: 'ELF64',
 };
-
-function layoutTipo(tipo, definizioni) {
-  if (eBasso(tipo)) { const b = TIPI_BASSI[tipo].bit / 8; return { dimensione: b, allineamento: b }; }
-  if (tipo === 'booleano') return { dimensione: 1, allineamento: 1 };
-  if (ePuntatore(tipo)) return { dimensione: 8, allineamento: 8 };
-  const def = definizioni && definizioni.strutture.get(tipo);
-  if (def) {
-    let offset = 0, allineamento = 1;
-    for (const campo of def.campi) {
-      const l = layoutTipo(campo.tipo, definizioni);
-      if (!l) return null;
-      offset = Math.ceil(offset / l.allineamento) * l.allineamento + l.dimensione;
-      allineamento = Math.max(allineamento, l.allineamento);
-    }
-    return {
-      dimensione: Math.ceil(offset / allineamento) * allineamento,
-      allineamento,
-    };
-  }
-  return null;
-}
 
 const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32',
   'scrivi_porta_u32', 'leggi_volatile', 'scrivi_volatile', 'carica_idt',
@@ -55,6 +34,7 @@ class Abbassatore {
     this.definizioni = definizioni;
     this.funzioni = new Map();
     this.globali = new Map();
+    this.struttureUsate = new Set();
   }
   errore(messaggio, nodo) { throw new ErroreDante(messaggio, nodo && nodo.span); }
   tipoSupportato(tipo, nodo) {
@@ -106,30 +86,98 @@ class Abbassatore {
       this.errore('entry freestanding mancante: dichiara funzione avvio() senza parametri', null);
     if (avvio.parametri.length || avvio.firma.restituisce !== 'niente')
       this.errore('funzione avvio() deve non avere parametri e non restituire valori', avvio);
+    const funzioniIR = funzioni.map((f) => ({
+      nome: f.nome,
+      parametri: f.parametri.map((p) => ({ nome: p.nome, tipo: p.tipoRisolto })),
+      restituisce: f.firma.restituisce,
+      corpo: this.blocco(f.corpo, new Map(f.parametri.map((p) => [p.nome, p.tipoRisolto])), 0),
+    }));
     return {
       target: TARGET.nome,
       globali: globali.map((g) => ({
         nome: g.nome, tipo: g.tipoVariabile,
         valore: this.costanteGlobale(g),
       })),
-      funzioni: funzioni.map((f) => ({
-        nome: f.nome,
-        parametri: f.parametri.map((p) => ({ nome: p.nome, tipo: p.tipoRisolto })),
-        restituisce: f.firma.restituisce,
-        corpo: this.blocco(f.corpo, new Map(f.parametri.map((p) => [p.nome, p.tipoRisolto])), 0),
+      // definizioni per ricalcolare dimensione_di(struttura) nel
+      // verificatore: solo strutture usate (e loro campi struttura)
+      strutture: [...this.struttureUsate].map((nome) => ({
+        nome,
+        campi: this.definizioni.strutture.get(nome).campi
+          .map((c) => ({ nome: c.nome, tipo: c.tipo })),
       })),
+      funzioni: funzioniIR,
     };
   }
   costanteGlobale(g) {
-    const v = g.valore;
-    if (v.tipo === 'letterale' && (typeof v.valore === 'number' || typeof v.valore === 'boolean'))
-      return v.valore;
-    if (v.tipo === 'unaria' && v.op === '-' && v.expr.tipo === 'letterale')
-      return -v.expr.valore;
-    if (v.tipo === 'chiamata' && v.conversioneBassa &&
-        v.argomenti[0].tipo === 'letterale')
-      return v.argomenti[0].valore;
-    this.errore(`la globale "${g.nome}" nel profilo freestanding vuole un inizializzatore costante (letterale o conversione di letterale)`, g);
+    // F10: espressioni costanti complete con wrap definito: letterali,
+    // unarie/binari, conversioni, dimensione_di, puntatore costante,
+    // riferimento a globale costante precedente. Niente chiamate utente.
+    if (!this.valoriGlobali) this.valoriGlobali = new Map();
+    const avvolgi = (tipo, v) => {
+      if (!eBasso(tipo)) return v;
+      const bit = BigInt(TIPI_BASSI[tipo].bit);
+      let r = typeof v === 'bigint' ? v : BigInt(Math.trunc(v === true ? 1 : v === false ? 0 : v));
+      const modulo = 1n << bit;
+      r = ((r % modulo) + modulo) % modulo;
+      if (TIPI_BASSI[tipo].segno && r >= (1n << (bit - 1n))) r -= modulo;
+      return r <= BigInt(Number.MAX_SAFE_INTEGER) &&
+        r >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(r) : r;
+    };
+    const valuta = (e) => {
+      switch (e.tipo) {
+        case 'letterale':
+          if (typeof e.valore === 'number' || typeof e.valore === 'boolean')
+            return e.valore;
+          break;
+        case 'nome':
+          if (this.valoriGlobali.has(e.nome)) return this.valoriGlobali.get(e.nome);
+          break;
+        case 'unaria': {
+          const v = valuta(e.expr);
+          if (e.op === 'non') return !v;
+          if (e.op === '~') return avvolgi(e.tipoInferito, ~BigInt(v));
+          if (e.op === '-') return eBasso(e.tipoInferito)
+            ? avvolgi(e.tipoInferito, -BigInt(v)) : -v;
+          break;
+        }
+        case 'binaria': {
+          if (e.op === 'e') return !!valuta(e.sx) && !!valuta(e.dx);
+          if (e.op === 'o') return !!valuta(e.sx) || !!valuta(e.dx);
+          const a = valuta(e.sx), b = valuta(e.dx);
+          if (['==', '!=', '>', '<', '>=', '<='].includes(e.op))
+            return { '==': a === b, '!=': a !== b, '>': a > b,
+              '<': a < b, '>=': a >= b, '<=': a <= b }[e.op];
+          const aa = BigInt(a), bb = BigInt(b);
+          if ((e.op === '/' || e.op === '%') && bb === 0n) break;
+          const bit = eBasso(e.tipoInferito) ? BigInt(TIPI_BASSI[e.tipoInferito].bit) : 64n;
+          const conteggio = bb & (bit - 1n);
+          const r = { '+': aa + bb, '-': aa - bb, '*': aa * bb,
+            '/': aa / bb, '%': aa % bb, '&': aa & bb, '|': aa | bb,
+            '^': aa ^ bb, '<<': aa << conteggio, '>>': aa >> conteggio }[e.op];
+          if (r === undefined) break;
+          return eBasso(e.tipoInferito) ? avvolgi(e.tipoInferito, r) : Number(r);
+        }
+        case 'conversione_puntatore': {
+          const v = valuta(e.expr);
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return v;
+          break;
+        }
+        case 'chiamata': {
+          if (e.nome === 'dimensione_di' || e.nome === 'allineamento_di') {
+            const layout = layoutTipo(e.tipoArgomento, this.definizioni);
+            if (layout) return e.nome === 'dimensione_di'
+              ? layout.dimensione : layout.allineamento;
+          }
+          if (e.conversioneBassa) return avvolgi(e.conversioneBassa, valuta(e.argomenti[0]));
+          break;
+        }
+      }
+      this.errore(`la globale "${g.nome}" nel profilo freestanding vuole un inizializzatore costante (letterale, espressione costante, conversione, dimensione_di o puntatore costante), non questa espressione`, g);
+    };
+    const valore = valuta(g.valore);
+    const finale = eBasso(g.tipoVariabile) ? avvolgi(g.tipoVariabile, valore) : valore;
+    this.valoriGlobali.set(g.nome, finale);
+    return finale;
   }
   blocco(istruzioni, locali, pericoloso) {
     return istruzioni.map((i) => this.istruzione(i, locali, pericoloso));
@@ -238,6 +286,13 @@ class Abbassatore {
         };
       case 'chiamata': {
         if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+          const raccogli = (nome) => {
+            const def = this.definizioni && this.definizioni.strutture.get(nome);
+            if (!def || this.struttureUsate.has(nome)) return;
+            this.struttureUsate.add(nome);
+            def.campi.forEach((c) => raccogli(c.tipo));
+          };
+          raccogli(expr.tipoArgomento);
           const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
           if (!layout)
             this.errore(`${expr.nome}(${expr.tipoArgomento}) non ha layout systems definito`, expr);
@@ -279,8 +334,13 @@ function generaIRSystems(sorgente, nomeFile) {
   return ir;
 }
 
-// Verificatore indipendente: tipi concreti, entry, pericoloso sugli
-// intrinseci/deref, dimensione ricalcolata. IR a mano invalida = rifiuto.
+// Verificatore indipendente (F2/F3 Systems 2.0): coerenza tipi
+// completa, non solo forme. Dichiarati vs usati (locali, parametri,
+// globali, firme), range letterali/globali, operatori in whitelist
+// ovunque (anche scrivi_puntatore: niente iniezione C), salta/fermati
+// solo in ciclo, ritorni coerenti, firme handler/task_fine, pericoloso
+// sugli intrinseci/deref, dimensione ricalcolata. IR a mano incoerente
+// = rifiuto, sempre.
 function verificaIRSystems(ir) {
   const errore = (m) => { throw new ErroreDante(`IR systems non valida: ${m}`); };
   if (!ir || ir.target !== TARGET.nome) errore('target mancante o sconosciuto');
@@ -289,6 +349,42 @@ function verificaIRSystems(ir) {
   const NOME_OK = /^[\p{L}_][\p{L}\p{M}\p{N}_]*(\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*$/u;
   const tipoOk = (t) => eBasso(t) || t === 'booleano' || t === 'niente' ||
     (ePuntatore(t) && tipoOk(dentroPuntatore(t)));
+  const inRange = (tipo, valore) => {
+    if (!Number.isInteger(valore)) return false;
+    const { bit, segno } = TIPI_BASSI[tipo];
+    const v = BigInt(valore);
+    return segno
+      ? v >= -(1n << BigInt(bit - 1)) && v < (1n << BigInt(bit - 1))
+      : v >= 0n && v < (1n << BigInt(bit));
+  };
+  // strutture per dimensione_di: definizioni nell'IR, layout ricalcolato
+  const strutture = new Map();
+  for (const s of ir.strutture || []) {
+    if (!s || !NOME_OK.test(s.nome || '') || strutture.has(s.nome) ||
+        !Array.isArray(s.campi) || !s.campi.length)
+      errore(`struttura malformata: ${s && s.nome}`);
+    for (const c of s.campi)
+      if (!c || !NOME_OK.test(c.nome || '') ||
+          !(eBasso(c.tipo) || c.tipo === 'booleano' || ePuntatore(c.tipo) ||
+            strutture.has(c.tipo) || (ir.strutture || []).some((x) => x.nome === c.tipo)))
+        errore(`campo struttura malformato: ${s.nome}.${c && c.nome}`);
+    strutture.set(s.nome, s);
+  }
+  const layoutDi = (tipo, visti = new Set()) => {
+    const base = layoutTipo(tipo, null);
+    if (base) return base;
+    const def = strutture.get(tipo);
+    if (!def || visti.has(tipo)) return null;
+    visti.add(tipo);
+    let offset = 0, allineamento = 1;
+    for (const campo of def.campi) {
+      const l = layoutDi(campo.tipo, visti);
+      if (!l) return null;
+      offset = Math.ceil(offset / l.allineamento) * l.allineamento + l.dimensione;
+      allineamento = Math.max(allineamento, l.allineamento);
+    }
+    return { dimensione: Math.ceil(offset / allineamento) * allineamento, allineamento };
+  };
   const avii = ir.funzioni.filter((f) => f && f.nome === 'avvio');
   if (avii.length !== 1 || !Array.isArray(avii[0].parametri) ||
       avii[0].parametri.length || avii[0].restituisce !== 'niente')
@@ -296,171 +392,270 @@ function verificaIRSystems(ir) {
   const firme = new Map();
   for (const f of ir.funzioni) {
     if (!f || !NOME_OK.test(f.nome || '') || firme.has(f.nome) ||
-        !Array.isArray(f.parametri) || !Array.isArray(f.corpo))
+        !Array.isArray(f.parametri) || !Array.isArray(f.corpo) ||
+        !tipoOk(f.restituisce))
       errore(`funzione malformata o duplicata: ${f && f.nome}`);
     firme.set(f.nome, f);
   }
   const globali = new Map();
   for (const g of ir.globali) {
-    if (!g || !NOME_OK.test(g.nome || '') || globali.has(g.nome) || !tipoOk(g.tipo) ||
-        g.tipo === 'niente' ||
-        !(typeof g.valore === 'boolean' ||
-          (typeof g.valore === 'number' && Number.isFinite(g.valore))))
+    if (!g || !NOME_OK.test(g.nome || '') || globali.has(g.nome) ||
+        firme.has(g.nome) || !tipoOk(g.tipo) || g.tipo === 'niente')
       errore(`globale malformata: ${g && g.nome}`);
+    if (g.tipo === 'booleano' && typeof g.valore !== 'boolean')
+      errore(`globale ${g.nome}: valore non booleano`);
+    else if (eBasso(g.tipo) && !inRange(g.tipo, g.valore))
+      errore(`globale ${g.nome}: valore ${g.valore} fuori range ${g.tipo}`);
+    else if (ePuntatore(g.tipo) &&
+        !(Number.isInteger(g.valore) && g.valore >= 0))
+      errore(`globale ${g.nome}: indirizzo puntatore non valido ${g.valore}`);
     globali.set(g.nome, g.tipo);
   }
   const OP_BINARIE = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>',
     '==', '!=', '>', '<', '>=', '<=', 'e', 'o'];
+  const OP_ASSEGNA = ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=',
+    '^=', '<<=', '>>='];
   const visitaExpr = (e, pericoloso, locali) => {
     if (!e || typeof e !== 'object') errore('espressione malformata');
     if (e.op === 'letterale') {
-      if (!(typeof e.valore === 'boolean' ||
-            (typeof e.valore === 'number' && Number.isFinite(e.valore))))
-        errore('letterale non finito');
-      if (e.tipo !== 'numero' && !tipoOk(e.tipo)) errore(`letterale tipo ${e.tipo}`);
-      return;
+      if (e.tipo === 'booleano') {
+        if (typeof e.valore !== 'boolean') errore('letterale booleano con valore non booleano');
+      } else if (e.tipo === 'numero') {
+        if (!(typeof e.valore === 'number' && Number.isFinite(e.valore)))
+          errore('letterale numero non finito');
+      } else if (eBasso(e.tipo)) {
+        if (!inRange(e.tipo, e.valore))
+          errore(`letterale ${e.valore} fuori range ${e.tipo}`);
+      } else errore(`letterale tipo ${e.tipo}`);
+      return e.tipo;
     }
     if (!tipoOk(e.tipo)) errore(`tipo non concreto ${e.tipo}`);
     if (e.op === 'nome') {
-      if (!NOME_OK.test(e.nome || '') ||
-          (!locali.has(e.nome) && !globali.has(e.nome)))
+      const dichiarato = locali.has(e.nome) ? locali.get(e.nome)
+        : globali.get(e.nome);
+      if (!NOME_OK.test(e.nome || '') || dichiarato === undefined)
         errore(`nome non dichiarato ${e.nome}`);
-      return;
+      if (dichiarato !== e.tipo)
+        errore(`nome ${e.nome}: dichiarato ${dichiarato}, usato come ${e.tipo}`);
+      return e.tipo;
     }
     if (e.op === 'dimensione') {
-      const layout = layoutTipo(e.tipoArgomento, null);
+      if (!['dimensione_di', 'allineamento_di'].includes(e.operazione))
+        errore(`operazione dimensione sconosciuta ${e.operazione}`);
+      if (e.tipo !== 'usize') errore(`dimensione_di restituisce usize, non ${e.tipo}`);
+      const layout = layoutDi(e.tipoArgomento);
       if (!layout) errore(`dimensione di tipo senza layout noto: ${e.tipoArgomento}`);
       const atteso = e.operazione === 'dimensione_di' ? layout.dimensione : layout.allineamento;
       if (e.valore !== atteso)
-        errore(`dimensione_di(${e.tipoArgomento}) dichiara ${e.valore}, layout ${atteso}`);
-      return;
+        errore(`${e.operazione}(${e.tipoArgomento}) dichiara ${e.valore}, layout ${atteso}`);
+      return e.tipo;
     }
-    if (e.op === 'binaria' && !OP_BINARIE.includes(e.operatore))
-      errore(`operatore binario sconosciuto ${e.operatore}`);
-    if (e.op === 'unaria' && !['*', '~', '-', 'non'].includes(e.operatore))
-      errore(`operatore unario sconosciuto ${e.operatore}`);
     if (e.op === 'indirizzo_funzione') {
       if (!pericoloso) errore('indirizzo_funzione fuori da pericoloso');
       const f = firme.get(e.nome);
       if (!f || f.parametri.length || f.restituisce !== 'niente' ||
           e.nome === 'avvio' || e.tipo !== 'usize')
         errore(`indirizzo_funzione: ${e.nome} non è una funzione () -> niente`);
-      return;
+      return e.tipo;
     }
     if (!['binaria', 'unaria', 'chiamata', 'conversione', 'conversione_puntatore'].includes(e.op))
       errore(`op espressione sconosciuta ${e.op}`);
-    if (e.op === 'chiamata') {
-      if (!NOME_OK.test(e.nome || '') || !Array.isArray(e.argomenti))
-        errore(`chiamata malformata ${e.nome}`);
-      const intrinseco = INTRINSECI.includes(e.nome);
-      if (intrinseco && !pericoloso) errore(`intrinseco ${e.nome} fuori da pericoloso`);
-      if (!intrinseco && !firme.has(e.nome))
-        errore(`chiamata a funzione sconosciuta ${e.nome}`);
-      const arita = intrinseco ? ARITA_INTRINSECI[e.nome]
-        : firme.get(e.nome).parametri.length;
-      if (e.argomenti.length !== arita) errore(`arità sbagliata per ${e.nome}`);
-      if (intrinseco) {
-        const attesi = { leggi_porta_u8: ['u16'], scrivi_porta_u8: ['u16', 'u8'],
-          leggi_porta_u32: ['u16'], scrivi_porta_u32: ['u16', 'u32'],
-          carica_idt: [], abilita_interrupt: [], disabilita_interrupt: [],
-          rimappa_pic: [], smaschera_irq: ['u8'], maschera_irq: ['u8'],
-          info_multiboot: [], magic_multiboot: [], inizio_heap: [],
-          fine_heap: [], cambia_contesto: ['puntatore[usize]', 'usize'],
-          leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [] }[e.nome];
-        const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u32: 'u32',
-          info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
-          inizio_heap: 'usize', fine_heap: 'usize',
-          leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
-          trampolino_fine: 'usize' }[e.nome] || 'niente';
-        if (!e.nome.endsWith('_volatile') && e.tipo !== ritorno)
-          errore(`${e.nome} restituisce ${ritorno}, non ${e.tipo}`);
-        if (attesi) attesi.forEach((t, i) => {
-          if (e.argomenti[i].tipo !== t)
-            errore(`${e.nome} argomento ${i + 1}: tipo ${e.argomenti[i].tipo} != ${t}`);
-        });
-        if (e.nome === 'leggi_volatile' || e.nome === 'scrivi_volatile') {
-          const p = e.argomenti[0].tipo;
-          if (!ePuntatore(p)) errore(`${e.nome} vuole puntatore[T], non ${p}`);
-          if (e.nome === 'leggi_volatile' && e.tipo !== dentroPuntatore(p))
-            errore(`leggi_volatile restituisce ${dentroPuntatore(p)}, non ${e.tipo}`);
-          if (e.nome === 'scrivi_volatile' && e.argomenti[1].tipo !== dentroPuntatore(p))
-            errore(`scrivi_volatile valore ${e.argomenti[1].tipo} != ${dentroPuntatore(p)}`);
-        }
-      }
+    if (e.op === 'binaria') {
+      if (!OP_BINARIE.includes(e.operatore))
+        errore(`operatore binario sconosciuto ${e.operatore}`);
+      const sx = visitaExpr(e.sx, pericoloso, locali);
+      const dx = visitaExpr(e.dx, pericoloso, locali);
+      const op = e.operatore;
+      const incoerente = () => errore(
+        `binaria ${op}: operandi ${sx} e ${dx} incoerenti col risultato ${e.tipo}`);
+      if (op === 'e' || op === 'o') {
+        if (sx !== 'booleano' || dx !== 'booleano' || e.tipo !== 'booleano') incoerente();
+      } else if (['==', '!='].includes(op)) {
+        if (sx !== dx || e.tipo !== 'booleano' || sx === 'niente') incoerente();
+      } else if (['>', '<', '>=', '<='].includes(op)) {
+        if (sx !== dx || !eBasso(sx) || e.tipo !== 'booleano') incoerente();
+      } else if (['<<', '>>'].includes(op)) {
+        if (!eBasso(sx) || !eBasso(dx) || e.tipo !== sx) incoerente();
+      } else if (ePuntatore(sx) || ePuntatore(dx)) {
+        const ok = ((op === '+' || op === '-') && ePuntatore(sx) &&
+            dx === 'isize' && e.tipo === sx) ||
+          (op === '-' && sx === dx && e.tipo === 'isize');
+        if (!ok) incoerente();
+      } else if (!eBasso(sx) || sx !== dx || e.tipo !== sx) incoerente();
+      return e.tipo;
     }
-    if (e.op === 'unaria' && e.operatore === '*' && !pericoloso)
-      errore('dereferenziazione fuori da pericoloso');
-    if (e.op === 'conversione_puntatore' && !pericoloso)
-      errore('conversione a puntatore fuori da pericoloso');
+    if (e.op === 'unaria') {
+      if (!['*', '~', '-', 'non'].includes(e.operatore))
+        errore(`operatore unario sconosciuto ${e.operatore}`);
+      const dentro = visitaExpr(e.expr, pericoloso, locali);
+      if (e.operatore === '*') {
+        if (!pericoloso) errore('dereferenziazione fuori da pericoloso');
+        if (!ePuntatore(dentro) || e.tipo !== dentroPuntatore(dentro) ||
+            !(eBasso(e.tipo) || ePuntatore(e.tipo)))
+          errore(`deref di ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (e.operatore === '~') {
+        if (!eBasso(dentro) || e.tipo !== dentro)
+          errore(`~ su ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (e.operatore === '-') {
+        if (!eBasso(dentro) || !TIPI_BASSI[dentro].segno || e.tipo !== dentro)
+          errore(`negazione di ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (dentro !== 'booleano' || e.tipo !== 'booleano')
+        errore(`non su ${dentro} incoerente col tipo ${e.tipo}`);
+      return e.tipo;
+    }
     if (e.op === 'conversione') {
-      const da = e.expr && e.expr.tipo;
-      if (ePuntatore(da || '') &&
-          (!pericoloso || (e.tipo !== 'usize' && e.tipo !== 'isize')))
-        errore('conversione puntatore->intero solo usize/isize in pericoloso');
-      if (ePuntatore(e.tipo))
-        errore('conversione a puntatore solo via conversione_puntatore');
+      if (!eBasso(e.tipo)) errore(`conversione a tipo non fisso ${e.tipo}`);
+      const da = visitaExpr(e.expr, pericoloso, locali);
+      if (ePuntatore(da)) {
+        if (!pericoloso || (e.tipo !== 'usize' && e.tipo !== 'isize'))
+          errore('conversione puntatore->intero solo usize/isize in pericoloso');
+      } else if (!eBasso(da) && da !== 'numero' && da !== 'booleano')
+        errore(`conversione da ${da} a ${e.tipo} non ammessa`);
+      if (e.expr.op === 'letterale' && da === 'numero' &&
+          !inRange(e.tipo, e.expr.valore))
+        errore(`conversione costante ${e.expr.valore} fuori range ${e.tipo}`);
+      return e.tipo;
     }
-    for (const k of ['sx', 'dx', 'expr']) if (e[k]) visitaExpr(e[k], pericoloso, locali);
-    (e.argomenti || []).forEach((a) => visitaExpr(a, pericoloso, locali));
+    if (e.op === 'conversione_puntatore') {
+      if (!pericoloso) errore('conversione a puntatore fuori da pericoloso');
+      if (!ePuntatore(e.tipo)) errore(`conversione_puntatore a ${e.tipo}`);
+      const da = visitaExpr(e.expr, pericoloso, locali);
+      if (da !== 'usize' && da !== 'numero')
+        errore(`indirizzo per ${e.tipo} deve essere usize, non ${da}`);
+      return e.tipo;
+    }
+    // chiamata
+    if (!NOME_OK.test(e.nome || '') || !Array.isArray(e.argomenti))
+      errore(`chiamata malformata ${e.nome}`);
+    const intrinseco = INTRINSECI.includes(e.nome);
+    if (intrinseco && !pericoloso) errore(`intrinseco ${e.nome} fuori da pericoloso`);
+    if (!intrinseco && !firme.has(e.nome))
+      errore(`chiamata a funzione sconosciuta ${e.nome}`);
+    const arita = intrinseco ? ARITA_INTRINSECI[e.nome]
+      : firme.get(e.nome).parametri.length;
+    if (e.argomenti.length !== arita) errore(`arità sbagliata per ${e.nome}`);
+    const tipiArg = e.argomenti.map((a) => visitaExpr(a, pericoloso, locali));
+    if (!intrinseco) {
+      const firma = firme.get(e.nome);
+      firma.parametri.forEach((p, i) => {
+        if (tipiArg[i] !== p.tipo)
+          errore(`chiamata ${e.nome} argomento ${i + 1}: tipo ${tipiArg[i]} != ${p.tipo}`);
+      });
+      if (e.tipo !== firma.restituisce)
+        errore(`chiamata ${e.nome} restituisce ${firma.restituisce}, non ${e.tipo}`);
+      return e.tipo;
+    }
+    const attesi = { leggi_porta_u8: ['u16'], scrivi_porta_u8: ['u16', 'u8'],
+      leggi_porta_u32: ['u16'], scrivi_porta_u32: ['u16', 'u32'],
+      carica_idt: [], abilita_interrupt: [], disabilita_interrupt: [],
+      rimappa_pic: [], smaschera_irq: ['u8'], maschera_irq: ['u8'],
+      info_multiboot: [], magic_multiboot: [], inizio_heap: [],
+      fine_heap: [], cambia_contesto: ['puntatore[usize]', 'usize'],
+      leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [] }[e.nome];
+    const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u32: 'u32',
+      info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
+      inizio_heap: 'usize', fine_heap: 'usize',
+      leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
+      trampolino_fine: 'usize', scrivi_volatile: 'niente' }[e.nome] || 'niente';
+    if (e.nome === 'leggi_volatile' || e.nome === 'scrivi_volatile') {
+      const p = tipiArg[0];
+      if (!ePuntatore(p) || !(eBasso(dentroPuntatore(p)) || ePuntatore(dentroPuntatore(p))))
+        errore(`${e.nome} vuole puntatore[T] con T fisso/puntatore, non ${p}`);
+      if (e.nome === 'leggi_volatile' && e.tipo !== dentroPuntatore(p))
+        errore(`leggi_volatile restituisce ${dentroPuntatore(p)}, non ${e.tipo}`);
+      if (e.nome === 'scrivi_volatile' &&
+          (e.tipo !== 'niente' || tipiArg[1] !== dentroPuntatore(p)))
+        errore(`scrivi_volatile valore ${tipiArg[1]} != ${dentroPuntatore(p)}`);
+    } else {
+      if (e.tipo !== ritorno)
+        errore(`${e.nome} restituisce ${ritorno}, non ${e.tipo}`);
+      if (attesi) attesi.forEach((t, i) => {
+        if (tipiArg[i] !== t)
+          errore(`${e.nome} argomento ${i + 1}: tipo ${tipiArg[i]} != ${t}`);
+      });
+    }
+    return e.tipo;
   };
-  const visitaBlocco = (corpo, pericoloso, locali, f) => {
+  const visitaBlocco = (corpo, pericoloso, locali, f, cicli) => {
     if (!Array.isArray(corpo)) errore('corpo non è una lista');
     for (const i of corpo) {
       if (!i || typeof i !== 'object') errore('istruzione malformata');
-      if (i.op === 'pericoloso') visitaBlocco(i.corpo, true, locali, f);
+      if (i.op === 'pericoloso') visitaBlocco(i.corpo, true, locali, f, cicli);
       else if (i.op === 'se') {
-        if (!Array.isArray(i.rami)) errore('se senza rami');
+        if (!Array.isArray(i.rami) || !i.rami.length) errore('se senza rami');
         i.rami.forEach((r) => {
-          visitaExpr(r.condizione, pericoloso, locali);
-          if (r.condizione.tipo !== 'booleano') errore('condizione se non booleana');
-          visitaBlocco(r.corpo, pericoloso, locali, f);
+          if (visitaExpr(r.condizione, pericoloso, locali) !== 'booleano')
+            errore('condizione se non booleana');
+          visitaBlocco(r.corpo, pericoloso, locali, f, cicli);
         });
-        if (i.altrimenti) visitaBlocco(i.altrimenti, pericoloso, locali, f);
+        if (i.altrimenti) visitaBlocco(i.altrimenti, pericoloso, locali, f, cicli);
       } else if (i.op === 'mentre') {
-        visitaExpr(i.condizione, pericoloso, locali);
-        if (i.condizione.tipo !== 'booleano') errore('condizione mentre non booleana');
-        visitaBlocco(i.corpo, pericoloso, locali, f);
+        if (visitaExpr(i.condizione, pericoloso, locali) !== 'booleano')
+          errore('condizione mentre non booleana');
+        visitaBlocco(i.corpo, pericoloso, locali, f, cicli + 1);
       } else if (i.op === 'assegna') {
-        if (!NOME_OK.test(i.nome || '') || !tipoOk(i.tipo)) errore(`assegna malformata ${i.nome}`);
+        if (!NOME_OK.test(i.nome || '') || !tipoOk(i.tipo) || i.tipo === 'niente')
+          errore(`assegna malformata ${i.nome}`);
         if (i.globale !== undefined && typeof i.globale !== 'boolean')
           errore(`assegna ${i.nome}: globale non booleano`);
-        if (i.globale && (!globali.has(i.nome) || globali.get(i.nome) !== i.tipo))
+        if (i.globale && globali.get(i.nome) !== i.tipo)
           errore(`assegna globale ${i.nome}: non è una globale di tipo ${i.tipo}`);
-        visitaExpr(i.expr, pericoloso, locali);
-        if (i.expr.tipo !== i.tipo && !(eBasso(i.tipo) && i.expr.tipo === 'numero'))
-          errore(`assegna ${i.nome}: tipo ${i.expr.tipo} != ${i.tipo}`);
-        if (!i.globale) locali.add(i.nome);
+        if (!i.globale && locali.has(i.nome) && locali.get(i.nome) !== i.tipo)
+          errore(`assegna ${i.nome}: locale già dichiarata ${locali.get(i.nome)}, riassegnata come ${i.tipo}`);
+        const tipoExpr = visitaExpr(i.expr, pericoloso, locali);
+        const numeroOk = tipoExpr === 'numero' && i.expr.op === 'letterale' &&
+          eBasso(i.tipo) && inRange(i.tipo, i.expr.valore);
+        if (tipoExpr !== i.tipo && !numeroOk)
+          errore(`assegna ${i.nome}: tipo ${tipoExpr} != ${i.tipo}`);
+        if (!i.globale) locali.set(i.nome, i.tipo);
       } else if (i.op === 'scrivi_puntatore') {
         if (!pericoloso) errore('scrittura via puntatore fuori da pericoloso');
-        visitaExpr(i.puntatore, pericoloso, locali);
-        visitaExpr(i.expr, pericoloso, locali);
+        if (!OP_ASSEGNA.includes(i.operatore))
+          errore(`operatore scrivi_puntatore sconosciuto ${i.operatore}`);
+        const tipoPtr = visitaExpr(i.puntatore, pericoloso, locali);
+        const tipoValore = visitaExpr(i.expr, pericoloso, locali);
+        if (!ePuntatore(tipoPtr))
+          errore(`scrivi_puntatore su non-puntatore ${tipoPtr}`);
+        const dentro = dentroPuntatore(tipoPtr);
+        if (!(eBasso(dentro) || ePuntatore(dentro)))
+          errore(`scrivi_puntatore su puntatore[${dentro}] non ammesso`);
+        const shift = i.operatore === '<<=' || i.operatore === '>>=';
+        const ptrArit = ePuntatore(dentro) &&
+          (i.operatore === '+=' || i.operatore === '-=');
+        const numeroOk = tipoValore === 'numero' && i.expr.op === 'letterale' &&
+          eBasso(dentro) && inRange(dentro, i.expr.valore);
+        if (shift ? !eBasso(tipoValore)
+            : ptrArit ? tipoValore !== 'isize'
+            : tipoValore !== dentro && !numeroOk)
+          errore(`scrivi_puntatore ${i.operatore}: valore ${tipoValore} incoerente con ${dentro}`);
       } else if (i.op === 'restituisci') {
-        if (i.expr) visitaExpr(i.expr, pericoloso, locali);
         if ((f.restituisce === 'niente') !== !i.expr)
           errore(`restituisci incoerente in ${f.nome}`);
+        if (i.expr && visitaExpr(i.expr, pericoloso, locali) !== f.restituisce)
+          errore(`restituisci in ${f.nome}: tipo ${i.expr.tipo} != ${f.restituisce}`);
       } else if (i.op === 'espressione') visitaExpr(i.expr, pericoloso, locali);
-      else if (i.op !== 'salta' && i.op !== 'fermati')
-        errore(`istruzione sconosciuta ${i.op}`);
+      else if (i.op === 'salta' || i.op === 'fermati') {
+        if (!cicli) errore(`${i.op} fuori da un ciclo in ${f.nome}`);
+      } else errore(`istruzione sconosciuta ${i.op}`);
     }
   };
   for (const [nome, tipi] of [['gestore_eccezione', ['u64', 'u64']],
-      ['gestore_interrupt', ['u64']]]) {
+      ['gestore_interrupt', ['u64']], ['task_fine', []]]) {
     const g = firme.get(nome);
     if (g && (g.parametri.map((x) => x.tipo).join() !== tipi.join() ||
         g.restituisce !== 'niente'))
       errore(`firma ${nome} deve essere (${tipi.join(', ')}) -> niente`);
   }
   for (const f of ir.funzioni) {
-    const locali = new Set();
+    const locali = new Map();
     if (new Set(f.parametri.map((p) => p && p.nome)).size !== f.parametri.length)
       errore(`parametri duplicati in ${f.nome}`);
     f.parametri.forEach((p) => {
       if (!p || !NOME_OK.test(p.nome || '') || !tipoOk(p.tipo) || p.tipo === 'niente')
         errore(`parametro malformato ${p && p.nome}`);
-      locali.add(p.nome);
+      locali.set(p.nome, p.tipo);
     });
-    if (!tipoOk(f.restituisce)) errore(`ritorno ${f.nome}: ${f.restituisce}`);
-    visitaBlocco(f.corpo, false, locali, f);
+    visitaBlocco(f.corpo, false, locali, f, 0);
   }
   return ir;
 }
@@ -508,7 +703,8 @@ function generaCFreestanding(ir) {
         if (e.operatore === '*') return `(*(${exprC(e.expr)}))`;
         if (e.operatore === '~') return `(${tipoC(e.tipo)})(~(${exprC(e.expr)}))`;
         if (e.operatore === 'non') return `(!(${exprC(e.expr)}))`;
-        return `(${tipoC(e.tipo)})(-${exprC(e.expr)})`;
+        // F8: negazione via unsigned, INT64_MIN wrap definito, mai UB
+        return `(${tipoC(e.tipo)})(-(${senzaSegnoC(e.tipo)})(${exprC(e.expr)}))`;
       }
       case 'binaria': {
         const a = exprC(e.sx), b = exprC(e.dx), op = e.operatore;
@@ -577,16 +773,18 @@ function generaCFreestanding(ir) {
         if (i.operatore === '=')
           righe.push(`${pad}*(${exprC(i.puntatore)}) = ${exprC(i.expr)};`);
         else {
-          // puntatore valutato una volta sola (statement expression GNU)
+          // puntatore valutato una volta sola (statement expression GNU);
+          // F6: temporaneo con nome impossibile per l'utente (NUL),
+          // mai collide con una variabile __p del programma
           const tipoPtr = tipoC(i.puntatore.tipo);
-          const nomeP = nomeC('dv_', '__p');
-          locali.add('__p');
+          const nomeP = nomeC('dv_', '\0p');
+          locali.add('\0p');
           const valoreP = exprC({ op: 'binaria', operatore: i.operatore.slice(0, -1),
-            tipo: i.expr.tipo,
-            sx: { op: 'unaria', operatore: '*', tipo: i.expr.tipo,
-              expr: { op: 'nome', nome: '__p', tipo: i.puntatore.tipo } },
+            tipo: dentroPuntatore(i.puntatore.tipo),
+            sx: { op: 'unaria', operatore: '*', tipo: dentroPuntatore(i.puntatore.tipo),
+              expr: { op: 'nome', nome: '\0p', tipo: i.puntatore.tipo } },
             dx: i.expr });
-          locali.delete('__p');
+          locali.delete('\0p');
           righe.push(`${pad}({ ${tipoPtr} ${nomeP} = (${exprC(i.puntatore)}); *${nomeP} = ${valoreP}; });`);
         }
       } else if (i.op === 'se') {
@@ -645,6 +843,10 @@ function generaCFreestanding(ir) {
     'extern uint32_t dante_mb_info;',
     'extern char __heap_start[];',
     'extern char __heap_end[];',
+    'extern char dante_gdt64[];',
+    'extern char dante_tss[];',
+    'extern char dante_ist1_top[];',
+    'static int dante_tss_caricato;',
     '/* M12: switch cooperativo, assembly in BOOT_ASM (registri callee-saved + rflags). */',
     'extern void dante_cambia_contesto(uintptr_t* salva_rsp, uintptr_t nuovo_rsp);',
     'extern void dante_trampolino_fine(void);',
@@ -653,6 +855,31 @@ function generaCFreestanding(ir) {
     '    uint64_t flag;',
     '    __asm__ volatile ("pushfq; pop %0" : "=r"(flag) :: "memory");',
     '    return (flag & 0x200) != 0;',
+    '}',
+    '/* K01: panic seriale default. Mai cli;hlt muto: PANIC-<vettore>-<codice>',
+    '   su COM1 (polling limitato), poi halt. Handler Dante se dichiarato. */',
+    'static void dante_panic_byte(uint8_t v) {',
+    '    int attesa = 100000;',
+    '    while (attesa-- > 0 && !(dante_leggi_porta_u8(0x3FD) & 0x20)) { }',
+    '    dante_scrivi_porta_u8(0x3F8, v);',
+    '}',
+    'static void dante_panic_testo(const char* s) { while (*s) dante_panic_byte((uint8_t)*s++); }',
+    'static void dante_panic_numero(uint64_t n) {',
+    '    char cifre[20]; int i = 0;',
+    '    if (!n) { dante_panic_byte(48); return; }',
+    '    while (n) { cifre[i++] = (char)(48 + n % 10); n /= 10; }',
+    '    while (i) dante_panic_byte((uint8_t)cifre[--i]);',
+    '}',
+    'static void dante_panic(uint64_t vettore, uint64_t codice) {',
+    '    __asm__ volatile ("cli" ::: "memory");',
+    '    dante_panic_testo("PANIC-"); dante_panic_numero(vettore);',
+    '    dante_panic_byte(45); dante_panic_numero(codice); dante_panic_byte(10);',
+    '    for (;;) __asm__ volatile ("cli; hlt");',
+    '}',
+    'static void dante_panic_msg(const char* m) {',
+    '    __asm__ volatile ("cli" ::: "memory");',
+    '    dante_panic_testo("PANIC-"); dante_panic_testo(m); dante_panic_byte(10);',
+    '    for (;;) __asm__ volatile ("cli; hlt");',
     '}',
     'struct dante_voce_idt { uint16_t offset_basso; uint16_t selettore;',
     '    uint8_t ist; uint8_t tipo; uint16_t offset_medio;',
@@ -666,7 +893,7 @@ function generaCFreestanding(ir) {
     '        uint64_t stub = dante_stub_tabella[i];',
     '        dante_idt[i].offset_basso = (uint16_t)stub;',
     '        dante_idt[i].selettore = 0x08;',
-    '        dante_idt[i].ist = 0;',
+    '        dante_idt[i].ist = (i == 8) ? 1 : 0; /* K01: #DF su IST1 */',
     '        dante_idt[i].tipo = 0x8E; /* interrupt gate, ring 0 */',
     '        dante_idt[i].offset_medio = (uint16_t)(stub >> 16);',
     '        dante_idt[i].offset_alto = (uint32_t)(stub >> 32);',
@@ -681,6 +908,21 @@ function generaCFreestanding(ir) {
     '        dante_scrivi_porta_u8(0xA1, 0xFF);',
     '    }',
     '    __asm__ volatile ("lidt %0" : : "m"(dante_idt_ptr) : "memory");',
+    '    /* K01 IST/TSS: descrittore TSS (selettore 0x18) + IST1 = stack',
+    '       dedicato double fault, cosi #DF non diventa triple fault. */',
+    '    if (!dante_tss_caricato) {',
+    '        uint64_t base = (uint64_t)(uintptr_t)dante_tss;',
+    '        uint8_t* d = (uint8_t*)dante_gdt64 + 24;',
+    '        d[0] = 103; d[1] = 0;',
+    '        d[2] = (uint8_t)base; d[3] = (uint8_t)(base >> 8);',
+    '        d[4] = (uint8_t)(base >> 16); d[5] = 0x89; d[6] = 0;',
+    '        d[7] = (uint8_t)(base >> 24);',
+    '        *(uint32_t*)(d + 8) = (uint32_t)(base >> 32);',
+    '        *(uint32_t*)(d + 12) = 0;',
+    '        *(uint64_t*)(dante_tss + 36) = (uint64_t)(uintptr_t)dante_ist1_top;',
+    '        __asm__ volatile ("ltr %0" : : "r"((uint16_t)0x18) : "memory");',
+    '        dante_tss_caricato = 1;',
+    '    }',
     '    dante_idt_caricata = 1;',
     '    __asm__ volatile ("push %0; popfq" : : "r"(flag) : "memory", "cc");',
     '}',
@@ -706,7 +948,7 @@ function generaCFreestanding(ir) {
     '    __asm__ volatile ("push %0; popfq" : : "r"(flag) : "memory", "cc");',
     '}',
     'static inline void dante_smaschera_irq(uint8_t irq) {',
-    '    if (irq >= 16) { for (;;) __asm__ volatile ("cli; hlt"); }',
+    '    if (irq >= 16) dante_panic_msg("IRQ");',
     '    if (!dante_pic_rimappato) dante_rimappa_pic();',
     '    if (irq < 8) dante_scrivi_porta_u8(0x21,',
     '        (uint8_t)(dante_leggi_porta_u8(0x21) & ~(1u << irq)));',
@@ -718,7 +960,7 @@ function generaCFreestanding(ir) {
     '    }',
     '}',
     'static inline void dante_maschera_irq(uint8_t irq) {',
-    '    if (irq >= 16) { for (;;) __asm__ volatile ("cli; hlt"); }',
+    '    if (irq >= 16) dante_panic_msg("IRQ");',
     '    if (!dante_pic_rimappato) dante_rimappa_pic();',
     '    if (irq < 8) dante_scrivi_porta_u8(0x21,',
     '        (uint8_t)(dante_leggi_porta_u8(0x21) | (1u << irq)));',
@@ -726,7 +968,7 @@ function generaCFreestanding(ir) {
     '        (uint8_t)(dante_leggi_porta_u8(0xA1) | (1u << (irq - 8))));',
     '}',
     'static inline void dante_trap_se_zero(int64_t divisore) {',
-    '    if (divisore == 0) { for (;;) __asm__ volatile ("cli; hlt"); }',
+    '    if (divisore == 0) dante_panic_msg("DIV0");',
     '}',
     ...['u8','u16','u32','u64','usize'].map((t) => {
       const c = tipoC(t);
@@ -776,13 +1018,25 @@ function generaCFreestanding(ir) {
   const haInterrupt = ir.funzioni.some((f) => f.nome === 'gestore_interrupt');
   parti.push(
     'void dante_gestore(uint64_t vettore, uint64_t codice) {',
+    '    /* K07 IRQ spurio PIC: IRQ7 senza ISR = niente EOI/handler;',
+    '       IRQ15 spurio = EOI solo master. */',
+    '    if (vettore == 39) {',
+    '        dante_scrivi_porta_u8(0x20, 0x0B);',
+    '        if (!(dante_leggi_porta_u8(0x20) & 0x80)) return;',
+    '    }',
+    '    if (vettore == 47) {',
+    '        dante_scrivi_porta_u8(0xA0, 0x0B);',
+    '        if (!(dante_leggi_porta_u8(0xA0) & 0x80)) {',
+    '            dante_scrivi_porta_u8(0x20, 0x20); return;',
+    '        }',
+    '    }',
     '    dante_in_handler++;',
     haEccezioni
       ? '    if (vettore < 32) { df_gestore__eccezione(vettore, codice); dante_in_handler--; return; }'
-      : '    if (vettore < 32) { for (;;) __asm__ volatile ("cli; hlt"); }',
+      : '    if (vettore < 32) dante_panic(vettore, codice);',
     haInterrupt
       ? '    df_gestore__interrupt(vettore);'
-      : '    (void)codice;',
+      : '    if (vettore >= 48) dante_panic(vettore, codice);',
     '    dante_in_handler--;',
     '    /* EOI PIC automatico per IRQ rimappati 32-47, dichiarato. */',
     '    if (vettore >= 40 && vettore < 48) dante_scrivi_porta_u8(0xA0, 0x20);',
@@ -809,18 +1063,29 @@ pd: .skip 4096
 .align 16
 stack_bottom: .skip 65536
 stack_top:
+.align 16
+.global dante_tss
+dante_tss: .skip 104
+.align 16
+dante_ist1_bottom: .skip 16384
+.global dante_ist1_top
+dante_ist1_top:
 .section .data
 .align 4
 .global dante_mb_magic
 dante_mb_magic: .long 0
 .global dante_mb_info
 dante_mb_info: .long 0
-.section .rodata
+.section .data
 .align 8
+.global dante_gdt64
+dante_gdt64:
 gdt64:
 .quad 0
 .quad 0x00AF9A000000FFFF
 .quad 0x00AF92000000FFFF
+.quad 0
+.quad 0
 gdt64_ptr:
 .word gdt64_ptr - gdt64 - 1
 .long gdt64
@@ -834,6 +1099,12 @@ _start:
     mov $stack_top, %esp
     mov $__bss_start, %edi
     mov $__bss_end, %ecx
+    sub %edi, %ecx
+    xor %eax, %eax
+    cld
+    rep stosb
+    mov $__heap_start, %edi
+    mov $__heap_end, %ecx
     sub %edi, %ecx
     xor %eax, %eax
     cld
@@ -905,13 +1176,13 @@ dante_cambia_contesto:
     pop %rbp
     popfq
     ret
-/* Trampolino fine task: il ret dell'ingresso lascia rsp %16==0,
-   l'ABI vuole 8 all'entry. Riallinea e chiama df_task__fine (weak:
-   senza task_fine nel programma, trap dichiarato). */
+/* Trampolino fine task (K03): il ret dell'ingresso lascia rsp%16==0,
+   quindi call lascia rsp%16==8 all'entry di df_task__fine (ABI).
+   Niente sub: sottrarre 8 rompeva l'allineamento. Weak: senza
+   task_fine nel programma, trap dichiarato. */
 .weak df_task__fine
 .global dante_trampolino_fine
 dante_trampolino_fine:
-    sub $8, %rsp
     mov $df_task__fine, %rax
     test %rax, %rax
     je 1f
@@ -1205,7 +1476,12 @@ dante_stub_comune:
     mov 120(%rsp), %rdi
     mov 128(%rsp), %rsi
     cld
+    push %rbp
+    mov %rsp, %rbp
+    and $-16, %rsp
     call dante_gestore
+    mov %rbp, %rsp
+    pop %rbp
     pop %r15
     pop %r14
     pop %r13
@@ -1505,6 +1781,9 @@ SECTIONS {
     . += 0x100000;
     __heap_end = .;
   }
+  ASSERT(__heap_start % 4096 == 0, "heap deve iniziare allineato a pagina")
+  ASSERT(__heap_end - __heap_start == 0x100000, "heap deve essere 1 MiB")
+  ASSERT(__bss_end <= __heap_start, "heap dopo BSS")
   /DISCARD/ : { *(.note*) *(.eh_frame*) *(.comment) }
 }
 `;
