@@ -688,7 +688,7 @@ function leggiValore(testo, riga, nomeFile) {
       if (typeof valore !== 'string') throw new Error('non testo');
       return valore;
     } catch {
-      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie)`, riga, nomeFile);
+      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio")`, riga, nomeFile);
     }
   }
   if (testo.startsWith('{') && testo.endsWith('}')) {
@@ -6219,7 +6219,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.1' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.2' },
         });
         break;
       case 'initialized': break;
@@ -6358,8 +6358,8 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.0.1';
-const VERSIONE_NUMERICA = '1.0.1'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.0.2';
+const VERSIONE_NUMERICA = '1.0.2'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:

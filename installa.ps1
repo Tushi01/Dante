@@ -11,13 +11,14 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Error "Node.js non trovato: installa Node.js >= 18 da https://nodejs.org"
   exit 1
 }
-$VersioneNode = [int](node -p 'process.versions.node.split(".")[0]')
+$VersioneNode = [int]((node --version) -replace '^v(\d+).*', '$1')
 if ($VersioneNode -lt 18) {
   Write-Error "Serve Node.js >= 18 (trovato $(node --version))"
   exit 1
 }
-if (-not (Test-Path (Join-Path $Sorgente "dante.js"))) {
-  Write-Error "dante.js non trovato accanto a installa.ps1 ($Sorgente)"
+if (-not (Test-Path (Join-Path $Sorgente "dante.js")) -or
+    -not (Test-Path (Join-Path $Sorgente "libreria"))) {
+  Write-Error "dante.js/libreria non trovati accanto a installa.ps1 ($Sorgente)"
   exit 1
 }
 
@@ -31,6 +32,10 @@ $Wrapper = Join-Path $Prefisso "dante.cmd"
 "@echo off`r`nnode `"%~dp0dante.js`" %*" | Set-Content -Path $Wrapper -Encoding ascii
 
 $Versione = & $Wrapper versione
+if ($LASTEXITCODE -ne 0) {
+  Write-Error "Installazione non riuscita: $Wrapper versione e' uscito con codice $LASTEXITCODE"
+  exit 1
+}
 Write-Host "Installato: $Versione in $Prefisso"
 if (($env:PATH -split ";") -contains $Prefisso) {
   Write-Host "Provalo: dante versione"

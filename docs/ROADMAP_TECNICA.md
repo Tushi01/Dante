@@ -136,10 +136,11 @@ libreria standard, codici diagnostici, formati `dante.toml`/
 multipiattaforma definita localmente `.github/workflows/ci.yml`
 (ubuntu/macos/windows × Node 20/22: suite completa, formattazione,
 esempi, installatori, determinismo release; YAML validato localmente,
-ma **workflow non presente su GitHub** — il push non ha il permesso
-Workflows — e **mai eseguita**: macOS/Windows nativi restano
-NOT TESTED, Windows in CI testerebbe interprete/strumenti con nativo
-SKIP dichiarato).
+workflow aggiunto su GitHub manualmente da Tushi — il push non ha il
+permesso Workflows — e **prima run il 2026-12-24**: suite verde su
+ubuntu/macOS, installazione Unix e suite Windows fallite, fix in
+1.0.2; macOS/Windows nativi restano NOT TESTED fino a run verde,
+Windows in CI testa interprete/strumenti con nativo SKIP dichiarato).
 Suite di regressione con gate unico `node test/test.js`, conformità
 con casi golden a output congelato in `test/conformita/` (interprete
 verificato contro i golden anche senza compilatore C). Installazione
@@ -158,10 +159,12 @@ caso di regressione in conformità.
 - Documentazione completa dei limiti e delle funzionalità supportate.
 
 **Completata quando:** specifica/API congelate e documentate, CI
-definita localmente per le tre piattaforme, installazione e artefatti
-riproducibili verificati dalla suite, limiti dichiarati. La verifica
-della CI su GitHub e delle piattaforme macOS/Windows resta NOT TESTED
-finché il workflow non viene aggiunto manualmente su GitHub e gira.
+definita per le tre piattaforme, installazione e artefatti
+riproducibili verificati dalla suite, limiti dichiarati. Workflow
+aggiunto su GitHub manualmente da Tushi e prima run eseguita il
+2026-12-24 (suite verde ubuntu/macOS, install Unix e suite Windows
+falliti, fix in 1.0.2): macOS/Windows restano NOT TESTED come
+dichiarazione definitiva fino a una run verde completa.
 
 ## Regole di progetto
 
@@ -176,7 +179,8 @@ finché il workflow non viene aggiunto manualmente su GitHub e gira.
 Fasi 0.2–1.0 completate (v1.0.0) mantenendo la suite verde ed
 estendendola (conformità interprete ↔ nativo con golden, sanitizer,
 strumenti, ecosistema, stabilità/installazione/release inclusi).
-Prossimo: aggiunta manuale del workflow su GitHub da parte di Tushi
-e prima esecuzione CI per chiudere i NOT TESTED macOS/Windows; poi rivalutare i generics definiti dall'utente
+Prossimo: run CI verde completa (dopo i fix 1.0.2 e l'aggiornamento
+manuale del workflow da parte di Tushi) per chiudere i NOT TESTED
+macOS/Windows; poi rivalutare i generics definiti dall'utente
 e il runtime Win32 (`elenca_cartella`/`crea_cartella` nativi) con
 l'uso reale, dentro le garanzie di compatibilità 1.x.

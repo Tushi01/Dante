@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installa Dante (Linux/macOS) dal repository o dal tarball di release.
-# Uso: ./installa.sh [--prefisso CARTELLA]
+# Uso: sh installa.sh [--prefisso CARTELLA]  (o ./installa.sh se eseguibile)
 # Prefisso predefinito: $DANTE_PREFIX oppure ~/.local
 # Installa in <prefisso>/lib/dante e crea il comando <prefisso>/bin/dante.
 # Richiede Node.js >= 18. Per compilare in nativo serve anche un
@@ -16,7 +16,8 @@ elif [ -n "${1:-}" ]; then
   exit 2
 fi
 
-SORGENTE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# Niente "--": dirname BSD/macOS non lo accetta come opzione.
+SORGENTE="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 if ! command -v node >/dev/null 2>&1; then
   echo "Errore: Node.js non trovato: installa Node.js >= 18 da https://nodejs.org" >&2
   exit 1
@@ -31,6 +32,9 @@ fi
   exit 1
 }
 
+# Prefisso assoluto: il wrapper bin/dante deve funzionare da ogni cwd.
+mkdir -p "$PREFISSO"
+PREFISSO="$(cd "$PREFISSO" && pwd)"
 DESTINAZIONE="$PREFISSO/lib/dante"
 mkdir -p "$DESTINAZIONE" "$PREFISSO/bin"
 cp "$SORGENTE/dante.js" "$DESTINAZIONE/dante.js"
@@ -40,7 +44,7 @@ cat > "$PREFISSO/bin/dante" <<EOF
 #!/bin/sh
 exec node "$DESTINAZIONE/dante.js" "\$@"
 EOF
-chmod +x "$PREFISSO/bin/dante"
+chmod 755 "$PREFISSO/bin/dante"
 
 echo "Installato: $("$PREFISSO/bin/dante" versione) in $DESTINAZIONE"
 case ":$PATH:" in

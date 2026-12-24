@@ -15,7 +15,7 @@ se voto >= 18 {
 }
 ```
 
-**Versione 1.0.1** (specifica v1.0): API pubbliche congelate dentro la
+**Versione 1.0.2** (specifica v1.0): API pubbliche congelate dentro la
 major 1 ([docs/API.md](docs/API.md)), policy in
 [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
 TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
@@ -38,8 +38,8 @@ NOT TESTED, interprete e strumenti funzionano).
 
 ```sh
 # Linux/macOS, dal repository o dal tarball di release:
-./installa.sh                 # in ~/.local (o --prefisso CARTELLA)
-dante versione                # Dante 1.0.1
+sh installa.sh                # in ~/.local (o --prefisso CARTELLA)
+dante versione                # Dante 1.0.2
 
 # Windows (PowerShell), dal repository o dallo zip di release:
 # .\installa.ps1              # in %LOCALAPPDATA%\Dante
@@ -91,7 +91,7 @@ memoria automatica a conteggio dei riferimenti verificata con sanitizer.
 
 ## Stato e limiti
 
-**v1.0.1** (patch correttiva della 1.0.0, vedi CHANGELOG): tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
+**v1.0.2** (patch correttive dopo audit esterno e prima run CI, vedi CHANGELOG): tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
 frontend modulare + IR, backend C, runtime/memoria a conteggio dei
 riferimenti, funzionalità general purpose, esperienza sviluppatore,
 ecosistema, stabilità con specifica/API congelate, CI multipiattaforma
@@ -107,10 +107,12 @@ generics definiti dall'utente rimandati, niente classi/metodi/rete/
 thread, cicli di riferimenti non raccolti, ownership esplicita solo
 design futuro, LSP minimo, niente debugger interattivo, niente registro
 pacchetti. Piattaforma nativa verificata localmente: **Linux**; CI
-ubuntu/macos/windows definita localmente in `.github/workflows/ci.yml`,
-ma il workflow **non è presente su GitHub** (il push non ha il permesso
-Workflows) e non è mai stata eseguita, quindi macOS/Windows nativi
-**NOT TESTED**
+ubuntu/macos/windows in `.github/workflows/ci.yml` (aggiunto su GitHub
+manualmente da Tushi, il push non ha il permesso Workflows): prima run
+il 2026-12-24 con suite completa verde su ubuntu e macOS (nativo clang
+incluso), step installazione Unix e suite Windows falliti, fix in
+corso in 1.0.2; dichiarazione definitiva dopo una run verde, fino ad
+allora macOS/Windows nativi **NOT TESTED**
 (su Windows `elenca_cartella`/`crea_cartella` nativi sono stub).
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.

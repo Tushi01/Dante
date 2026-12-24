@@ -14,23 +14,26 @@ const { VERSIONE, VERSIONE_NUMERICA } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
 let passati = 0;
-function prova(nome, fn) { fn(); passati++; console.log('PASS', nome); }
+function prova(nome, fn) {
+  try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  passati++; console.log('PASS', nome);
+}
 function leggi(rel) { return fs.readFileSync(path.join(RADICE, rel), 'utf8'); }
 
 function eseguiStabilita() {
   passati = 0;
 
-  prova('stabilita: versioni allineate a 1.0.1', () => {
-    assert.strictEqual(VERSIONE, 'Dante 1.0.1');
-    assert.strictEqual(VERSIONE_NUMERICA, '1.0.1');
-    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.1');
+  prova('stabilita: versioni allineate a 1.0.2', () => {
+    assert.strictEqual(VERSIONE, 'Dante 1.0.2');
+    assert.strictEqual(VERSIONE_NUMERICA, '1.0.2');
+    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.2');
     assert.ok(leggi('SPECIFICA.md').startsWith('# Specifica di Dante (v1.0)'),
       'SPECIFICA.md deve dichiarare v1.0');
-    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.1]'),
-      'CHANGELOG.md deve avere la sezione 1.0.1');
+    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.2]'),
+      'CHANGELOG.md deve avere la sezione 1.0.2');
     const bin = spawnSync('node', [path.join(RADICE, 'bin', 'dante.js'), 'versione'],
       { encoding: 'utf8' });
-    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.1');
+    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.2');
   });
 
   prova('stabilita: API congelate documentate in docs/API.md', () => {
@@ -68,13 +71,13 @@ function eseguiStabilita() {
           crypto.createHash('sha256').update(contenuto).digest('hex'), impronta, nome);
       }
       const tar = zlib.gunzipSync(
-        fs.readFileSync(path.join(uscite[0], 'dante-1.0.1.tar.gz')));
-      assert.ok(tar.includes('dante-1.0.1/dante.js'), 'tarball senza dante.js');
-      assert.ok(tar.includes('dante-1.0.1/libreria/testo.dante'),
+        fs.readFileSync(path.join(uscite[0], 'dante-1.0.2.tar.gz')));
+      assert.ok(tar.includes('dante-1.0.2/dante.js'), 'tarball senza dante.js');
+      assert.ok(tar.includes('dante-1.0.2/libreria/testo.dante'),
         'tarball senza libreria standard');
-      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.1.zip'));
+      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.2.zip'));
       assert.strictEqual(zip.readUInt32LE(0), 0x04034b50, 'zip: firma locale');
-      assert.ok(zip.includes('dante-1.0.1/installa.ps1'), 'zip senza installa.ps1');
+      assert.ok(zip.includes('dante-1.0.2/installa.ps1'), 'zip senza installa.ps1');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -101,7 +104,7 @@ function eseguiStabilita() {
       assert.strictEqual(r.status, 0, r.stderr);
       const dante = path.join(prefisso, 'bin', 'dante');
       const versione = spawnSync(dante, ['versione'], { encoding: 'utf8' });
-      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.1');
+      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.2');
       const programma = path.join(dir, 'prova.dante');
       fs.writeFileSync(programma,
         'importa "std/testo.dante"\nscrivi maiuscolo("installato")\n');

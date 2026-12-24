@@ -61,10 +61,11 @@ Poi rigenera bundle e playground.
   diagnostica JSON, LSP, debug)
 - [x] 0.8 Ecosistema (libreria standard, progetti/dipendenze bloccate,
   tutorial testato, policy di compatibilità)
-- [x] 1.0 Stabilità (specifica/API congelate, CI multipiattaforma
-  definita localmente, installazione/release riproducibili; workflow
-  non presente su GitHub e CI mai eseguita, macOS/Windows nativi
-  NOT TESTED, vedi docs/LIMITI.md)
+- [x] 1.0 Stabilità (specifica/API congelate, CI multipiattaforma,
+  installazione/release riproducibili; prima run CI 2026-12-24: suite
+  verde ubuntu/macOS, install Unix e suite Windows falliti, fix in
+  corso; macOS/Windows nativi NOT TESTED fino a run verde, vedi
+  docs/LIMITI.md)
 
 Dettagli in `docs/ROADMAP_TECNICA.md` e `docs/ARCHITETTURA_COMPILATORE.md`;
 ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`,

@@ -3,8 +3,8 @@
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.1**
-(`dante versione` stampa `Dante 1.0.1`). Da 1.0 le API pubbliche sono
+**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.2**
+(`dante versione` stampa `Dante 1.0.2`). Da 1.0 le API pubbliche sono
 congelate dentro la major 1: elenco in `docs/API.md`, policy in
 `docs/COMPATIBILITA.md`, limiti e NOT TESTED in `docs/LIMITI.md`.
 Questa specifica descrive **solo** ciò che è implementato e testato
@@ -22,9 +22,11 @@ congelate, CI multipiattaforma, installazione/release riproducibili)
 completate** (generics definiti dall'utente rimandati, vedi sotto;
 `docs/ROADMAP_TECNICA.md`).
 Piattaforma nativa verificata localmente: **Linux** (cc/gcc). CI
-multipiattaforma definita localmente (`.github/workflows/ci.yml`), ma
-il workflow non è presente su GitHub (permesso Workflows assente nel
-push) e non è mai stata eseguita: macOS e Windows **NOT TESTED**
+multipiattaforma (`.github/workflows/ci.yml`, aggiunto su GitHub
+manualmente da Tushi: permesso Workflows assente nel push): prima run
+2026-12-24, suite verde su ubuntu/macOS, installazione Unix e suite
+Windows fallite, fix in corso; fino a una run verde macOS e Windows
+restano **NOT TESTED**
 (vedi sotto e `docs/LIMITI.md`).
 
 ## Grammatica
@@ -454,10 +456,12 @@ dice in italiano, mostra l'output del compilatore ed esce con 1.
 
 Piattaforme: Linux verificata con la suite di conformità. macOS (clang) e
 Windows: il C generato è C11 portabile e l'eseguibile prende `.exe` su
-Windows, e la CI multipiattaforma è definita localmente in
-`.github/workflows/ci.yml` (ubuntu/macos/windows × Node 20/22), ma il
-workflow non è presente su GitHub (permesso Workflows) e non è mai
-stata eseguita: macOS e Windows nativi sono **NOT TESTED**. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
+Windows, e la CI multipiattaforma è in `.github/workflows/ci.yml`
+(ubuntu/macos/windows × Node 20/22, aggiunto su GitHub manualmente da
+Tushi: permesso Workflows assente nel push): prima run 2026-12-24 con
+suite verde su ubuntu/macOS e fallimenti su installazione Unix e
+suite Windows, fix in corso; fino a una run verde macOS e Windows
+nativi sono **NOT TESTED**. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
 stub che restituiscono errore. MSVC non è supportato.
 
 ## Strumenti di sviluppo (0.7)
@@ -477,7 +481,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.0.1` | 0 |
+| `dante versione` | `Dante 1.0.2` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti e righe vuote (massimo una).

@@ -14,12 +14,28 @@ const {
 const RADICE = path.join(__dirname, '..');
 const DANTE = path.join(RADICE, 'dante.js');
 let passati = 0;
-function prova(nome, fn) { fn(); passati++; console.log('PASS', nome); }
+function prova(nome, fn) {
+  try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  passati++; console.log('PASS', nome);
+}
 function cli(argomenti, opzioni = {}) {
   return spawnSync('node', [DANTE, ...argomenti],
     { encoding: 'utf8', timeout: 60000, ...opzioni });
 }
 function dirTemp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'dante-ecosistema-')); }
+// Su Windows i file in .git sono read-only e rmSync puo' fallire EPERM:
+// rendi scrivibile tutto prima di rimuovere (solo pulizia dei test).
+function rimuoviDir(dir) {
+  const rendiScrivibile = (p) => {
+    try { fs.chmodSync(p, 0o700); } catch { /* gia' rimosso */ }
+    let voci = [];
+    try { voci = fs.readdirSync(p, { withFileTypes: true }); } catch { return; }
+    for (const v of voci) if (v.isDirectory()) rendiScrivibile(path.join(p, v.name));
+    else try { fs.chmodSync(path.join(p, v.name), 0o600); } catch { /* idem */ }
+  };
+  rendiScrivibile(dir);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
 const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc',
   ['--version']).error;
 const EST_EXE = process.platform === 'win32' ? '.exe' : '';
@@ -235,7 +251,7 @@ function eseguiEcosistema() {
       fs.writeFileSync(path.join(progetto, 'dante.toml'), [
         '[progetto]', 'nome = "app"', 'ingresso = "principale.dante"', '',
         '[dipendenze]',
-        `numeri = { git = "${dep}", revisione = "${commit}" }`, '',
+        `numeri = { git = ${JSON.stringify(dep)}, revisione = "${commit}" }`, '',
       ].join('\n'));
       fs.writeFileSync(path.join(progetto, 'principale.dante'),
         'importa "numeri/numeri.dante"\nscrivi doppio(21)\n');
@@ -259,7 +275,7 @@ function eseguiEcosistema() {
       // risoluzione diretta (API) coerente col blocco
       const risoluzione = risolviDipendenze(progetto);
       assert.strictEqual(risoluzione.dipendenze[0].revisione, commit);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    } finally { rimuoviDir(dir); }
   });
   prova('pacchetti: costruisci dal manifesto usa nome progetto', () => {
     if (!haCC) return;

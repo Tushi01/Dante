@@ -7,6 +7,39 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.0.2] - 2026-12-24
+
+Patch correttiva dopo la prima run CI su GitHub (workflow aggiunto
+manualmente da Tushi): suite completa verde su ubuntu e macOS (nativo
+clang incluso), ma step installazione Unix fallito su entrambi
+(ubuntu exit 126, macOS exit 1) e suite fallita su Windows.
+
+### Corretto
+- Windows: il test di dipendenza git scriveva in `dante.toml` il
+  percorso temporaneo `C:\Users\...` senza escape: in TOML/JSON `\`
+  è un escape, quindi il manifesto era "testo non valido" e la suite
+  falliva. Il test ora usa `JSON.stringify` per il percorso, con
+  regressione dedicata; il messaggio di errore del manifesto spiega
+  ora di usare `/` o raddoppiare le `\` nei percorsi Windows. La
+  pulizia del test git rende scrivibili i file `.git` read-only prima
+  di rimuoverli (su Windows `rmSync` può fallire con EPERM).
+- Installazione Unix: `installa.sh` usava `dirname --`/`cd --`, che
+  `dirname` BSD/macOS non accetta come opzione; rimossi i `--`.
+  `chmod 755` esplicito per `bin/dante` invece di `chmod +x`
+  (indipendente da umask). La CI deve invocare `sh ./installa.sh`:
+  il push snapshot non preserva il bit eseguibile (ubuntu exit 126),
+  quindi `./installa.sh` da clone GitHub non è garantito; README
+  allineato a `sh installa.sh`. Prefisso relativo reso assoluto
+  (il wrapper deve funzionare da ogni cartella). `installa.ps1`
+  (mai eseguito in CI finora): versione Node letta senza virgolette
+  interne (PowerShell 5.1), `libreria` validata prima di cancellare
+  la precedente, exit code del wrapper controllato (niente falso
+  "Installato").
+- Documentazione allineata alla prima run CI: non più "mai eseguita",
+  ma risultati reali per piattaforma; macOS/Windows restano NOT
+  TESTED come dichiarazione definitiva fino a una run verde completa,
+  Windows nativo resta NOT TESTED (SKIP dichiarato in CI).
+
 ## [1.0.1] - 2026-12-24
 
 Patch correttiva dopo audit esterno sulla 1.0.0 pubblicata su GitHub.

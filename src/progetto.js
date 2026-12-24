@@ -24,7 +24,7 @@ function leggiValore(testo, riga, nomeFile) {
       if (typeof valore !== 'string') throw new Error('non testo');
       return valore;
     } catch {
-      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie)`, riga, nomeFile);
+      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio")`, riga, nomeFile);
     }
   }
   if (testo.startsWith('{') && testo.endsWith('}')) {

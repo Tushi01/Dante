@@ -5,8 +5,8 @@ major 1**: possono crescere in modo compatibile (nuovi comandi, nuove
 funzioni di libreria, nuovi codici), ma non cambiare significato né
 essere rimosse senza una nuova major. La policy completa è in
 `docs/COMPATIBILITA.md`; la semantica del linguaggio in `SPECIFICA.md`
-(**versione specifica 1.0**, versione linguaggio/strumenti **1.0.1**,
-`dante versione` stampa `Dante 1.0.1`).
+(**versione specifica 1.0**, versione linguaggio/strumenti **1.0.2**,
+`dante versione` stampa `Dante 1.0.2`).
 
 ## CLI
 
@@ -26,7 +26,7 @@ sbagliato o file sorgente non trovato.
 | `dante nuovo <nome>` | Crea progetto: `dante.toml`, `principale.dante`, `test/prova.dante` |
 | `dante installa [cartella]` | Risolve le dipendenze e scrive `dante.blocco` |
 | `dante lsp` | Server LSP su stdio (sottoinsieme sotto) |
-| `dante versione` | Stampa `Dante 1.0.1` |
+| `dante versione` | Stampa `Dante 1.0.2` |
 | `dante aiuto` / `dante --aiuto` | Aiuto CLI |
 
 Compatibilità congelata: `dante programma.dante` (esegui) e le flag

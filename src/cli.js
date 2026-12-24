@@ -20,8 +20,8 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.0.1';
-const VERSIONE_NUMERICA = '1.0.1'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.0.2';
+const VERSIONE_NUMERICA = '1.0.2'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:

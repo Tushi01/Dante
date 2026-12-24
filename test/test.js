@@ -7,7 +7,10 @@ const {
   eseguiDante, generaC, generaIR, stampaIR, verificaIR, tokenizza,
 } = require('../dante.js');
 let passati = 0;
-function prova(nome, fn) { fn(); passati++; console.log('PASS', nome); }
+function prova(nome, fn) {
+  try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  passati++; console.log('PASS', nome);
+}
 function esegui(codice, risposte = []) {
   let i = 0;
   return eseguiDante(codice, { chiedi: () => risposte[i++] ?? '' });
@@ -250,7 +253,9 @@ prova('CLI: --ir, --controlla, errori ed exit code', () => {
     });
     assert.strictEqual(senzaCc.status, 1);
     assert.ok(senzaCc.stderr.includes('compilatore C non trovato'));
-    assert.ok(fs.existsSync(path.join(dir, 'prova.c')), 'sorgente C conservato');
+    // su Windows l'eseguibile prende .exe e il sorgente C e' prova.exe.c
+    const nomeC = process.platform === 'win32' ? 'prova.exe.c' : 'prova.c';
+    assert.ok(fs.existsSync(path.join(dir, nomeC)), 'sorgente C conservato');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

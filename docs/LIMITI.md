@@ -20,10 +20,13 @@ supportata senza implementazione, documentazione e test
   progetti `dante.toml` con dipendenze percorso/git bloccate in
   `dante.blocco`, tutorial con snippet eseguiti dai test.
 - Piattaforma nativa verificata localmente: **Linux** (gcc/clang).
-  CI multipiattaforma definita localmente in `.github/workflows/ci.yml`
-  (ubuntu/macos/windows × Node 20/22), ma il workflow **non è presente
-  su GitHub** (il push non ha il permesso Workflows) e non è mai stata
-  eseguita: i suoi risultati sono **NOT TESTED** (vedi sotto).
+  CI multipiattaforma in `.github/workflows/ci.yml`
+  (ubuntu/macos/windows × Node 20/22, aggiunto su GitHub manualmente
+  da Tushi: il push non ha il permesso Workflows): prima run il
+  2026-12-24, suite completa verde su ubuntu e macOS (nativo clang
+  incluso), step installazione Unix e suite Windows falliti; fix in
+  1.0.2, dichiarazione definitiva solo dopo una run verde (vedi
+  sotto).
 
 ## Limiti del linguaggio
 
@@ -83,19 +86,21 @@ supportata senza implementazione, documentazione e test
 
 ## NOT TESTED (dichiarato, non nascosto)
 
-- **CI su GitHub**: workflow scritto e YAML validato localmente, ma
-  **non presente nel repository GitHub** (l'app che fa il push non ha
-  il permesso Workflows) e mai eseguito. Per attivarla Tushi deve
-  aggiungere `.github/workflows/ci.yml` manualmente su GitHub. Fino
-  ad allora macOS e Windows restano NOT TESTED.
-- **macOS nativo**: C11 portabile e CI locale con clang+ASan/UBSan
-  pronta (LSan non esiste su macOS), ma nessuna esecuzione verificata.
+- **CI su GitHub**: workflow aggiunto manualmente da Tushi (l'app che
+  fa il push non ha il permesso Workflows) ed eseguito la prima volta
+  il 2026-12-24: suite completa verde su ubuntu e macOS, step
+  installazione Unix fallito su entrambi e suite fallita su Windows.
+  I fix sono in 1.0.2; finché una run non è verde su tutti i job,
+  macOS e Windows restano NOT TESTED come dichiarazione definitiva.
+- **macOS nativo**: nella prima run CI la suite completa è passata su
+  macOS con nativo clang (evidenza reale), ma lo step di installazione
+  è fallito: dichiarazione definitiva dopo la run verde completa.
 - **Windows nativo**: interprete e strumenti girano con Node; la
   compilazione nativa è NOT TESTED e `elenca_cartella` /
   `crea_cartella` nel runtime C sono stub che restituiscono errore
   su Windows (`#ifdef _WIN32` in `src/backend-c.js`). La CI Windows
-  definita localmente, se attivata, testerebbe
-  interprete/strumenti/installatore saltando il nativo con SKIP
-  dichiarato finché il runtime Win32 non è implementato.
+  testa interprete/strumenti/installatore saltando il nativo con SKIP
+  dichiarato finché il runtime Win32 non è implementato; nella prima
+  run (2026-12-24) la suite Windows è fallita, fix in 1.0.2.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).

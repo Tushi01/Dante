@@ -1,6 +1,6 @@
 {
   "name": "dante-linguaggio",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Dante: linguaggio di programmazione con sintassi in italiano, tipi statici sicuri, niente null, compilazione nativa via C",
   "license": "MIT",
   "bin": {

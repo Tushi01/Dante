@@ -17,7 +17,10 @@ const DANTE = path.join(RADICE, 'dante.js');
 const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']).error;
 const EST_EXE = process.platform === 'win32' ? '.exe' : '';
 let passati = 0;
-function prova(nome, fn) { fn(); passati++; console.log('PASS', nome); }
+function prova(nome, fn) {
+  try { fn(); } catch (e) { console.error('FAIL', nome); throw e; }
+  passati++; console.log('PASS', nome);
+}
 function cli(argomenti, opzioni = {}) {
   return spawnSync('node', [DANTE, ...argomenti],
     { encoding: 'utf8', timeout: 30000, ...opzioni });
@@ -29,8 +32,8 @@ function eseguiStrumenti() {
 
   // ---------- CLI: sottocomandi e compatibilità 0.6 ----------
   prova('cli: versione e --versione', () => {
-    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.0.1');
-    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.0.1');
+    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.0.2');
+    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.0.2');
     assert.strictEqual(cli(['-v']).status, 0);
   });
   prova('cli: aiuto elenca i sottocomandi', () => {
