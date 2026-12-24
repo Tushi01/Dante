@@ -52,7 +52,7 @@ jobs:
       - name: Installazione riproducibile (Unix)
         if: runner.os != 'Windows'
         run: |
-          ./installa.sh --prefisso "$RUNNER_TEMP/dante-prefisso"
+          sh ./installa.sh --prefisso "$RUNNER_TEMP/dante-prefisso"
           "$RUNNER_TEMP/dante-prefisso/bin/dante" versione
           "$RUNNER_TEMP/dante-prefisso/bin/dante" esegui esempi/spesa.dante
       - name: Installazione riproducibile (Windows)
