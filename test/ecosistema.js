@@ -8,8 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const {
-  eseguiDante, generaC, leggiManifesto, risolviDipendenze,
-  scegliCompilatoreC,
+  eseguiDante, generaC, leggiManifesto, risolviDipendenze, scegliCompilatoreC,
 } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
@@ -76,6 +75,12 @@ function eseguiEcosistema() {
     assert.ok(out.some((r) => r.includes('ipotenusa: 5')));
     assert.ok(out.some((r) => r.includes('media: 24.75')));
   });
+  prova('stdlib B: esempio libreria json-csv', () => {
+    const file = path.join(RADICE, 'esempi', 'libreria', 'json-csv.dante');
+    const out = eseguiDante(fs.readFileSync(file, 'utf8'), { nomeFile: file });
+    assert.ok(out.some((r) => r.includes('nome: Ada')), out.join(' | '));
+    assert.ok(out.some((r) => r.includes('2023-11-14T22:13:20Z')));
+  });
   prova('stdlib: file/cartelle interprete e nativo identici', () => {
     const dir = dirTemp();
     try {
@@ -135,7 +140,7 @@ function eseguiEcosistema() {
   });
   prova('stdlib: modulo std sconosciuto e nomi riservati', () => {
     assert.throws(() => eseguiDante('importa "std/rete.dante"\nscrivi 1'),
-      /libreria standard non trovato/);
+      /libreria standard non trovato.*std\/json\.dante, std\/csv\.dante, std\/processo\.dante/);
     assert.throws(() => eseguiDante('verifica = 1'), /nome riservato/);
     assert.throws(() => eseguiDante('_leggi_file = 1'), /nome riservato/);
     assert.throws(

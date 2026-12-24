@@ -182,8 +182,9 @@ class Formattatore {
         const destinazione = istr.destinazione
           ? espressione(istr.destinazione)
           : istr.nome + (istr.tipoDichiarato ? `: ${istr.tipoDichiarato}` : '');
+        const costante = istr.costante ? 'costante ' : '';
         this.emetti(livello,
-          `${pubblica}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
+          `${pubblica}${costante}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
           istr.riga, rigaFine(istr));
         break;
       }
@@ -199,7 +200,10 @@ class Formattatore {
         this.emetti(livello, istr.tipo, istr.riga, istr.riga);
         break;
       case 'importa':
-        this.emetti(livello, `importa ${testoCitato(istr.percorso)}`, istr.riga, istr.riga);
+        this.emetti(livello,
+          `${pubblica}importa ${testoCitato(istr.percorso)}` +
+            (istr.alias ? ` come ${istr.alias}` : ''),
+          istr.riga, istr.riga);
         break;
       case 'se': {
         istr.rami.forEach((ramo, i) => {

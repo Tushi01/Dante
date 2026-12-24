@@ -1,0 +1,576 @@
+# Libreria standard Dante: JSON (RFC 8259), in puro Dante.
+# Uso: importa "std/json.dante"
+#
+# Un valore JSON è un'enumerazione Json: Json.Nullo, Json.Vero,
+# Json.Falso, Json.Numero(3.5), Json.Testo("ciao"),
+# Json.Lista([Json.Numero(1)]), Json.Oggetto({"nome": Json.Testo("Ada")}).
+# Le chiavi di Oggetto conservano l'ordine di inserimento.
+#
+# analizza_json è stretto: niente virgole finali, niente commenti,
+# numeri solo nella grammatica JSON (niente +1, .5, 01, inf, nan),
+# stringhe con escape completi e coppie surrogate \uXXXX, caratteri di
+# controllo sotto U+0020 rifiutati nelle stringhe, contenuto dopo il
+# valore rifiutato. Errori come esito, con riga e colonna (in punti di
+# codice) nel testo JSON. Limiti dichiarati: annidamento massimo 200
+# contenitori, numeri che traboccano il double (1e999) rifiutati,
+# \u0000 rifiutato perché il testo Dante non contiene NUL, chiavi
+# duplicate in un oggetto: vince l'ultima (posizione della prima).
+
+pubblica enumerazione Json {
+    Nullo
+    Vero
+    Falso
+    Numero(numero)
+    Testo(testo)
+    Lista(lista[Json])
+    Oggetto(dizionario[testo, Json])
+}
+
+# Stato del parser: caratteri (punti di codice) e posizione corrente.
+struttura AnalizzatoreJson {
+    caratteri: lista[testo]
+    indice: numero
+}
+
+funzione messaggio_errore_json(stato: AnalizzatoreJson, dettaglio: testo) -> testo {
+    riga = 1
+    colonna = 1
+    indice = 0
+    mentre indice < stato.indice e indice < lunghezza(stato.caratteri) {
+        se stato.caratteri[indice] == "\n" {
+            riga += 1
+            colonna = 1
+        } altrimenti {
+            colonna += 1
+        }
+        indice += 1
+    }
+    restituisci "JSON non valido a riga " + testo(riga) + ", colonna " + testo(colonna) + ": " + dettaglio
+}
+
+funzione corrente_json(stato: AnalizzatoreJson) -> forse testo {
+    se stato.indice < lunghezza(stato.caratteri) {
+        restituisci stato.caratteri[stato.indice]
+    }
+    restituisci niente
+}
+
+funzione salta_spazi_json(stato: AnalizzatoreJson) {
+    mentre vero {
+        carattere = corrente_json(stato)
+        se carattere == " " o carattere == "\t" o carattere == "\n" o carattere == "\r" {
+            stato.indice += 1
+        } altrimenti {
+            fermati
+        }
+    }
+}
+
+funzione e_cifra_json(carattere: forse testo) -> booleano {
+    se carattere != niente {
+        codice = _codice_carattere(carattere)
+        restituisci codice >= 48 e codice <= 57
+    }
+    restituisci falso
+}
+
+funzione analizza_parola_json(stato: AnalizzatoreJson, parola: testo, valore: Json) -> esito[Json] {
+    per carattere in parola {
+        se corrente_json(stato) != carattere {
+            restituisci errore(messaggio_errore_json(stato, "mi aspettavo " + parola))
+        }
+        stato.indice += 1
+    }
+    restituisci successo(valore)
+}
+
+funzione analizza_numero_json(stato: AnalizzatoreJson) -> esito[Json] {
+    pezzi: lista[testo] = []
+    se corrente_json(stato) == "-" {
+        aggiungi(pezzi, "-")
+        stato.indice += 1
+    }
+    se non e_cifra_json(corrente_json(stato)) {
+        restituisci errore(messaggio_errore_json(stato, "numero JSON senza cifre"))
+    }
+    se corrente_json(stato) == "0" {
+        aggiungi(pezzi, "0")
+        stato.indice += 1
+        se e_cifra_json(corrente_json(stato)) {
+            restituisci errore(messaggio_errore_json(stato, "zero iniziale in un numero JSON"))
+        }
+    } altrimenti {
+        mentre e_cifra_json(corrente_json(stato)) {
+            aggiungi(pezzi, stato.caratteri[stato.indice])
+            stato.indice += 1
+        }
+    }
+    se corrente_json(stato) == "." {
+        aggiungi(pezzi, ".")
+        stato.indice += 1
+        se non e_cifra_json(corrente_json(stato)) {
+            restituisci errore(messaggio_errore_json(stato, "cifre mancanti dopo il punto decimale"))
+        }
+        mentre e_cifra_json(corrente_json(stato)) {
+            aggiungi(pezzi, stato.caratteri[stato.indice])
+            stato.indice += 1
+        }
+    }
+    carattere = corrente_json(stato)
+    se carattere == "e" o carattere == "E" {
+        aggiungi(pezzi, "e")
+        stato.indice += 1
+        segno = corrente_json(stato)
+        se segno == "+" o segno == "-" {
+            aggiungi(pezzi, oppure(segno, ""))
+            stato.indice += 1
+        }
+        se non e_cifra_json(corrente_json(stato)) {
+            restituisci errore(messaggio_errore_json(stato, "cifre mancanti nell'esponente"))
+        }
+        mentre e_cifra_json(corrente_json(stato)) {
+            aggiungi(pezzi, stato.caratteri[stato.indice])
+            stato.indice += 1
+        }
+    }
+    valore = numero(_unisci(pezzi, ""))
+    se valore == numero("Infinity") o valore == numero("-Infinity") {
+        restituisci errore(messaggio_errore_json(stato, "numero JSON fuori intervallo"))
+    }
+    restituisci successo(Json.Numero(valore))
+}
+
+funzione valore_esadecimale_json(carattere: testo) -> numero {
+    codice = _codice_carattere(carattere)
+    se codice >= 48 e codice <= 57 {
+        restituisci codice - 48
+    }
+    se codice >= 97 e codice <= 102 {
+        restituisci codice - 87
+    }
+    se codice >= 65 e codice <= 70 {
+        restituisci codice - 55
+    }
+    restituisci -1
+}
+
+funzione leggi_quattro_esadecimali_json(stato: AnalizzatoreJson) -> esito[numero] {
+    valore = 0
+    conteggio = 0
+    mentre conteggio < 4 {
+        carattere = corrente_json(stato)
+        se carattere == niente {
+            restituisci errore(messaggio_errore_json(stato, "escape \\u incompleto"))
+        }
+        cifra = valore_esadecimale_json(oppure(carattere, ""))
+        se cifra < 0 {
+            restituisci errore(messaggio_errore_json(stato, "cifra esadecimale non valida in un escape \\u"))
+        }
+        valore = valore * 16 + cifra
+        stato.indice += 1
+        conteggio += 1
+    }
+    restituisci successo(valore)
+}
+
+# Legge una stringa JSON; il carattere corrente è la virgoletta iniziale.
+funzione analizza_testo_json(stato: AnalizzatoreJson) -> esito[testo] {
+    stato.indice += 1
+    pezzi: lista[testo] = []
+    mentre vero {
+        carattere = corrente_json(stato)
+        se carattere == niente {
+            restituisci errore(messaggio_errore_json(stato, "stringa JSON non chiusa"))
+        }
+        sicuro = oppure(carattere, "")
+        se carattere == "\"" {
+            stato.indice += 1
+            restituisci successo(_unisci(pezzi, ""))
+        }
+        se carattere == "\\" {
+            stato.indice += 1
+            escape = corrente_json(stato)
+            se escape == niente {
+                restituisci errore(messaggio_errore_json(stato, "escape incompleto in una stringa JSON"))
+            }
+            stato.indice += 1
+            se escape == "\"" {
+                aggiungi(pezzi, "\"")
+            } altrimenti se escape == "\\" {
+                aggiungi(pezzi, "\\")
+            } altrimenti se escape == "/" {
+                aggiungi(pezzi, "/")
+            } altrimenti se escape == "b" {
+                aggiungi(pezzi, prova _carattere_da_codice(8))
+            } altrimenti se escape == "f" {
+                aggiungi(pezzi, prova _carattere_da_codice(12))
+            } altrimenti se escape == "n" {
+                aggiungi(pezzi, "\n")
+            } altrimenti se escape == "r" {
+                aggiungi(pezzi, "\r")
+            } altrimenti se escape == "t" {
+                aggiungi(pezzi, "\t")
+            } altrimenti se escape == "u" {
+                codice = prova leggi_quattro_esadecimali_json(stato)
+                se codice >= 55296 e codice <= 56319 {
+                    # surrogato alto: deve seguire \uDC00-\uDFFF
+                    se corrente_json(stato) != "\\" {
+                        restituisci errore(messaggio_errore_json(stato, "surrogato alto senza il surrogato basso"))
+                    }
+                    stato.indice += 1
+                    se corrente_json(stato) != "u" {
+                        restituisci errore(messaggio_errore_json(stato, "surrogato alto senza il surrogato basso"))
+                    }
+                    stato.indice += 1
+                    basso = prova leggi_quattro_esadecimali_json(stato)
+                    se basso < 56320 o basso > 57343 {
+                        restituisci errore(messaggio_errore_json(stato, "surrogato basso non valido"))
+                    }
+                    codice = 65536 + (codice - 55296) * 1024 + (basso - 56320)
+                } altrimenti se codice >= 56320 e codice <= 57343 {
+                    restituisci errore(messaggio_errore_json(stato, "surrogato basso senza il surrogato alto"))
+                }
+                se codice == 0 {
+                    restituisci errore(messaggio_errore_json(stato, "\\u0000 non è ammesso: il testo Dante non contiene NUL"))
+                }
+                aggiungi(pezzi, prova _carattere_da_codice(codice))
+            } altrimenti {
+                restituisci errore(messaggio_errore_json(stato, "escape non valido in una stringa JSON"))
+            }
+        } altrimenti {
+            se _codice_carattere(sicuro) < 32 {
+                restituisci errore(messaggio_errore_json(stato, "carattere di controllo non ammesso in una stringa JSON"))
+            }
+            aggiungi(pezzi, sicuro)
+            stato.indice += 1
+        }
+    }
+    restituisci errore(messaggio_errore_json(stato, "stringa JSON non chiusa"))
+}
+
+funzione analizza_lista_json(stato: AnalizzatoreJson, livello: numero) -> esito[Json] {
+    stato.indice += 1
+    elementi: lista[Json] = []
+    salta_spazi_json(stato)
+    se corrente_json(stato) == "]" {
+        stato.indice += 1
+        restituisci successo(Json.Lista(elementi))
+    }
+    mentre vero {
+        aggiungi(elementi, prova analizza_valore_json(stato, livello + 1))
+        salta_spazi_json(stato)
+        carattere = corrente_json(stato)
+        se carattere == "," {
+            stato.indice += 1
+        } altrimenti se carattere == "]" {
+            stato.indice += 1
+            restituisci successo(Json.Lista(elementi))
+        } altrimenti {
+            restituisci errore(messaggio_errore_json(stato, "mi aspettavo , o ] in una lista JSON"))
+        }
+    }
+    restituisci errore(messaggio_errore_json(stato, "lista JSON non chiusa"))
+}
+
+funzione analizza_oggetto_json(stato: AnalizzatoreJson, livello: numero) -> esito[Json] {
+    stato.indice += 1
+    campi: dizionario[testo, Json] = {}
+    salta_spazi_json(stato)
+    se corrente_json(stato) == "}" {
+        stato.indice += 1
+        restituisci successo(Json.Oggetto(campi))
+    }
+    mentre vero {
+        salta_spazi_json(stato)
+        se corrente_json(stato) != "\"" {
+            restituisci errore(messaggio_errore_json(stato, "la chiave di un oggetto JSON deve essere una stringa"))
+        }
+        chiave = prova analizza_testo_json(stato)
+        salta_spazi_json(stato)
+        se corrente_json(stato) != ":" {
+            restituisci errore(messaggio_errore_json(stato, "mi aspettavo : dopo la chiave di un oggetto JSON"))
+        }
+        stato.indice += 1
+        # chiave duplicata: vince l'ultima, la posizione resta la prima
+        campi[chiave] = prova analizza_valore_json(stato, livello + 1)
+        salta_spazi_json(stato)
+        carattere = corrente_json(stato)
+        se carattere == "," {
+            stato.indice += 1
+        } altrimenti se carattere == "}" {
+            stato.indice += 1
+            restituisci successo(Json.Oggetto(campi))
+        } altrimenti {
+            restituisci errore(messaggio_errore_json(stato, "mi aspettavo , o } in un oggetto JSON"))
+        }
+    }
+    restituisci errore(messaggio_errore_json(stato, "oggetto JSON non chiuso"))
+}
+
+funzione analizza_valore_json(stato: AnalizzatoreJson, livello: numero) -> esito[Json] {
+    salta_spazi_json(stato)
+    carattere = corrente_json(stato)
+    se carattere == niente {
+        restituisci errore(messaggio_errore_json(stato, "mi aspettavo un valore JSON"))
+    }
+    se carattere == "{" o carattere == "[" {
+        se livello >= 200 {
+            restituisci errore(messaggio_errore_json(stato, "annidamento JSON oltre 200 contenitori"))
+        }
+        se carattere == "{" {
+            restituisci analizza_oggetto_json(stato, livello)
+        }
+        restituisci analizza_lista_json(stato, livello)
+    }
+    se carattere == "\"" {
+        restituisci successo(Json.Testo(prova analizza_testo_json(stato)))
+    }
+    se carattere == "t" {
+        restituisci analizza_parola_json(stato, "true", Json.Vero)
+    }
+    se carattere == "f" {
+        restituisci analizza_parola_json(stato, "false", Json.Falso)
+    }
+    se carattere == "n" {
+        restituisci analizza_parola_json(stato, "null", Json.Nullo)
+    }
+    se carattere == "-" o e_cifra_json(carattere) {
+        restituisci analizza_numero_json(stato)
+    }
+    restituisci errore(messaggio_errore_json(stato, "carattere inatteso in JSON: " + oppure(carattere, "")))
+}
+
+# Analizza un testo JSON completo: analizza_json("{\"a\": 1}") è
+# successo(Json.Oggetto({"a": Json.Numero(1)})). Vedi i limiti in testa
+# al file; gli errori sono esito con riga e colonna.
+pubblica funzione analizza_json(testo_da_analizzare: testo) -> esito[Json] {
+    caratteri: lista[testo] = []
+    per carattere in testo_da_analizzare {
+        aggiungi(caratteri, carattere)
+    }
+    stato = AnalizzatoreJson(caratteri: caratteri, indice: 0)
+    valore = prova analizza_valore_json(stato, 0)
+    salta_spazi_json(stato)
+    se stato.indice < lunghezza(caratteri) {
+        restituisci errore(messaggio_errore_json(stato, "contenuto inatteso dopo il valore JSON"))
+    }
+    restituisci successo(valore)
+}
+
+funzione scrivi_testo_json(testo_da_scrivere: testo, pezzi: lista[testo]) {
+    aggiungi(pezzi, "\"")
+    per carattere in testo_da_scrivere {
+        codice = _codice_carattere(carattere)
+        se carattere == "\"" {
+            aggiungi(pezzi, "\\\"")
+        } altrimenti se carattere == "\\" {
+            aggiungi(pezzi, "\\\\")
+        } altrimenti se codice == 8 {
+            aggiungi(pezzi, "\\b")
+        } altrimenti se codice == 12 {
+            aggiungi(pezzi, "\\f")
+        } altrimenti se codice == 10 {
+            aggiungi(pezzi, "\\n")
+        } altrimenti se codice == 13 {
+            aggiungi(pezzi, "\\r")
+        } altrimenti se codice == 9 {
+            aggiungi(pezzi, "\\t")
+        } altrimenti se codice < 32 {
+            cifre = "0123456789abcdef"
+            aggiungi(pezzi, "\\u00" + cifre[(codice - codice % 16) / 16] + cifre[codice % 16])
+        } altrimenti {
+            aggiungi(pezzi, carattere)
+        }
+    }
+    aggiungi(pezzi, "\"")
+}
+
+# Serializzazione iterativa con pila esplicita (revisione B/C): la
+# versione ricorsiva consumava una chiamata Dante per livello, quindi
+# il limite di chiamate annidate (1000) fermava l'interprete a ~450
+# livelli e il nativo a ~1000: stesso Json, esiti diversi. Con la pila
+# su heap la profondita' non usa chiamate in nessuno dei due motori
+# (900+ livelli in entrambi, test di conformita'); l'ordine di visita
+# resta in profondita' da sinistra a destra, quindi anche il primo
+# NaN/Infinity incontrato (e l'esito di errore) e' lo stesso.
+enumerazione CompitoJson {
+    Valore(Json)
+    Pezzo(testo)
+}
+
+struttura PilaJson {
+    compiti: lista[CompitoJson]
+    cima: numero
+}
+
+funzione spingi_json(pila: PilaJson, compito: CompitoJson) {
+    se pila.cima == lunghezza(pila.compiti) {
+        aggiungi(pila.compiti, compito)
+    } altrimenti {
+        pila.compiti[pila.cima] = compito
+    }
+    pila.cima += 1
+}
+
+funzione scrivi_valore_json(valore: Json, pezzi: lista[testo]) -> esito[booleano] {
+    pila = PilaJson(compiti: [], cima: 0)
+    spingi_json(pila, CompitoJson.Valore(valore))
+    mentre pila.cima > 0 {
+        pila.cima -= 1
+        compito = pila.compiti[pila.cima]
+        scegli compito {
+            caso CompitoJson.Pezzo(pezzo) {
+                aggiungi(pezzi, pezzo)
+            }
+            caso CompitoJson.Valore(corrente) {
+                scegli corrente {
+                    caso Json.Nullo {
+                        aggiungi(pezzi, "null")
+                    }
+                    caso Json.Vero {
+                        aggiungi(pezzi, "true")
+                    }
+                    caso Json.Falso {
+                        aggiungi(pezzi, "false")
+                    }
+                    caso Json.Numero(numero_json) {
+                        se numero_json != numero_json o numero_json == numero("Infinity") o numero_json == numero("-Infinity") {
+                            restituisci errore("JSON non può rappresentare NaN o Infinity")
+                        }
+                        aggiungi(pezzi, testo(numero_json))
+                    }
+                    caso Json.Testo(testo_json) {
+                        scrivi_testo_json(testo_json, pezzi)
+                    }
+                    caso Json.Lista(elementi) {
+                        aggiungi(pezzi, "[")
+                        spingi_json(pila, CompitoJson.Pezzo("]"))
+                        indice = lunghezza(elementi)
+                        mentre indice > 0 {
+                            indice -= 1
+                            spingi_json(pila, CompitoJson.Valore(elementi[indice]))
+                            se indice > 0 {
+                                spingi_json(pila, CompitoJson.Pezzo(","))
+                            }
+                        }
+                    }
+                    caso Json.Oggetto(campi) {
+                        aggiungi(pezzi, "{")
+                        spingi_json(pila, CompitoJson.Pezzo("}"))
+                        chiavi_campi: lista[testo] = []
+                        per chiave in campi {
+                            aggiungi(chiavi_campi, chiave)
+                        }
+                        indice = lunghezza(chiavi_campi)
+                        mentre indice > 0 {
+                            indice -= 1
+                            chiave = chiavi_campi[indice]
+                            campo = campi[chiave]
+                            se campo != niente {
+                                spingi_json(pila, CompitoJson.Valore(campo))
+                            }
+                            pezzi_chiave: lista[testo] = []
+                            scrivi_testo_json(chiave, pezzi_chiave)
+                            spingi_json(pila, CompitoJson.Pezzo(_unisci(pezzi_chiave, "") + ":"))
+                            se indice > 0 {
+                                spingi_json(pila, CompitoJson.Pezzo(","))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    restituisci successo(vero)
+}
+
+# Serializza un valore Json in testo JSON compatto (Unicode diretto,
+# escape solo dove serve). NaN e Infinity non sono JSON: esito di
+# errore. -0 si serializza come 0, come in JavaScript. Iterativa:
+# nessuna chiamata per livello di annidamento, quindi un Json
+# costruito profondo (oltre i 200 di analizza_json) si serializza
+# uguale in interprete e nativo finche' c'e' memoria.
+pubblica funzione serializza_json(valore: Json) -> esito[testo] {
+    pezzi: lista[testo] = []
+    prova scrivi_valore_json(valore, pezzi)
+    restituisci successo(_unisci(pezzi, ""))
+}
+
+# Campo di un oggetto JSON, o niente se il valore non è un oggetto o
+# la chiave manca: json_campo(valore, "nome").
+pubblica funzione json_campo(valore: Json, nome: testo) -> forse Json {
+    scegli valore {
+        caso Json.Oggetto(campi) {
+            restituisci campi[nome]
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}
+
+# Conversioni di comodo: il contenuto se la variante è quella giusta,
+# altrimenti niente. come_booleano(Json.Vero) è vero.
+pubblica funzione come_numero(valore: Json) -> forse numero {
+    scegli valore {
+        caso Json.Numero(numero_json) {
+            restituisci numero_json
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}
+
+pubblica funzione come_testo(valore: Json) -> forse testo {
+    scegli valore {
+        caso Json.Testo(testo_json) {
+            restituisci testo_json
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}
+
+pubblica funzione come_booleano(valore: Json) -> forse booleano {
+    scegli valore {
+        caso Json.Vero {
+            restituisci vero
+        }
+        caso Json.Falso {
+            restituisci falso
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}
+
+pubblica funzione come_lista(valore: Json) -> forse lista[Json] {
+    scegli valore {
+        caso Json.Lista(elementi) {
+            restituisci elementi
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}
+
+pubblica funzione come_oggetto(valore: Json) -> forse dizionario[testo, Json] {
+    scegli valore {
+        caso Json.Oggetto(campi) {
+            restituisci campi
+        }
+        altrimenti {
+
+            restituisci niente
+        }
+    }
+}

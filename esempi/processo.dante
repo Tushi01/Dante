@@ -1,0 +1,14 @@
+# Esempio CLI con std/processo.dante: argomenti, stderr, codice di uscita.
+# Uso: dante esegui esempi/processo.dante -- Ada Grace
+# Senza argomenti stampa l'uso su stderr ed esce con codice 2.
+importa "std/processo.dante"
+
+nomi = argomenti()
+se lunghezza(nomi) == 0 {
+    scrivi_errore("uso: processo <nome> [nome...]")
+    esci(2)
+}
+per nome in nomi {
+    scrivi "Ciao,", nome
+}
+scrivi "cartella corrente:", cartella_corrente()

@@ -32,7 +32,7 @@ esiste un null utilizzabile dal programmatore.
 |---|---|---|
 | `testo` | buffer UTF-8 NUL-terminato | immutabile (`+` crea un testo nuovo) |
 | `lista[T]` | array dinamico di `DanteValore`, crescita ×2 | condivisa tra alias, `aggiungi`/assegnazione a indice |
-| `dizionario[K, V]` | coppie chiave/valore in ordine di inserimento, ricerca lineare | condiviso tra alias |
+| `dizionario[K, V]` | coppie chiave/valore in ordine di inserimento; indice hash chiave→posizione oltre 16 chiavi (tabella aperta, rehash a carico 0.7, seme per dizionario) | condiviso tra alias |
 | `struttura` | array di campi + nomi statici | condivisa tra alias, campi riassegnabili |
 | `enumerazione` | indice variante + array dei valori portati | immutabile |
 | `forse T` | contenitore con il valore presente, o puntatore nullo | immutabile |
@@ -124,9 +124,14 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
   heap quando molti oggetti sono pendenti insieme (contenitori larghi).
 - **Nessuna concorrenza**: il conteggio non è atomico; Dante non ha
   thread in questa versione.
-- **Dizionario lineare**: ricerca O(n) sulle chiavi; va bene per i
-  programmi di questa versione, una tabella hash è un'ottimizzazione
-  futura da misurare, non da promettere.
+- **Dizionario**: ricerca/inserimento O(1) ammortizzati oltre 16 chiavi
+  (indice hash, B8; sotto la soglia ricerca lineare, nessuna allocazione
+  extra). `rimuovi` resta O(n): scorrimento per preservare l'ordine di
+  inserimento più ricostruzione dell'indice. `ordina_numeri/testi` è un
+  merge sort stabile O(n log n) con buffer ausiliario O(n) nel nativo
+  (l'interprete usa `Map` e `Array.sort`, già hash/stabile). Misure in
+  `docs/PERFORMANCE.md`, benchmark riproducibile in `test/benchmark.js`
+  (fuori dalla suite obbligatoria).
 - Dante dichiara sicurezza di memoria **automatica nei percorsi coperti
   dai test con sanitizer**, non una prova formale: niente use-after-free,
   double-free o leak in quei percorsi, verificati a ogni esecuzione della

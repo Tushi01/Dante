@@ -53,6 +53,24 @@ L'elenco congelato e completo è in `docs/API.md`. In sintesi:
 4. Le eccezioni (bug di sicurezza o semantica evidentemente sbagliata)
    vanno dichiarate come tali qui sotto, non fatte in silenzio.
 
+## Deprecazioni in corso
+
+- **Primitive interne `_nome` usate da codice utente** (avviso linter
+  `deprecato` con il wrapper pubblico `std/` suggerito, Milestone D
+  non rilasciata): non sono mai state API pubblica; continuano a
+  funzionare dentro la major 1, la rimozione/restrizione è solo in
+  una major successiva.
+- **Nomi solo transitivi** da dipendenze piatte indirette (avviso
+  linter `deprecato` con import diretto suggerito): la visibilità
+  transitiva resta attiva dentro la major 1; renderla solo-diretta è
+  una decisione da major.
+- **Chiusura del leak dei tipi privati** (Milestone D): nominare un
+  tipo privato di un modulo indovinando il prefisso interno
+  (`modulo.TipoPrivato`) era accettato per errore contro la specifica
+  di visibilità; ora è un errore statico che dichiara il nome privato.
+  Eccezione dichiarata come correzione di semantica evidentemente
+  sbagliata (punto 4 del processo), stessa classe dell'audit A1.
+
 ## Cambiamenti incompatibili già avvenuti
 
 - **1.1.0 (eccezione dichiarata, audit A1)**: un contenitore vuoto

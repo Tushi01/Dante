@@ -1,0 +1,89 @@
+# Strumento CSV: legge spese con intestazioni (data,categoria,descrizione,
+# importo), tiene le righe della categoria data con importo almeno pari
+# alla soglia e scrive il risultato in CSV su stdout; il totale filtrato
+# va su stderr, così stdout resta un CSV pulito da reindirizzare.
+# Uso: dante esegui principale.dante -- dati/spese.csv casa 10
+importa "std/processo.dante"
+importa "std/file.dante"
+importa "std/csv.dante"
+importa "std/testo.dante"
+
+funzione filtra(contenuto: testo, categoria: testo, soglia: numero) -> esito[lista[lista[testo]]] {
+    righe = prova csv_con_intestazioni(contenuto)
+    risultato: lista[lista[testo]] = [["data", "categoria", "descrizione", "importo"]]
+    indice = 0
+    per riga in righe {
+        data = riga["data"]
+        categoria_riga = riga["categoria"]
+        descrizione = riga["descrizione"]
+        importo_testo = riga["importo"]
+        se data == niente o categoria_riga == niente o descrizione == niente o importo_testo == niente {
+            restituisci errore("intestazioni attese: data,categoria,descrizione,importo")
+        }
+        importo = prova numero_da_testo(oppure(importo_testo, ""))
+        se categoria_riga == categoria e importo >= soglia {
+            aggiungi(risultato, [oppure(data, ""), oppure(categoria_riga, ""), oppure(descrizione, ""), oppure(importo_testo, "")])
+        }
+        indice += 1
+    }
+    restituisci successo(risultato)
+}
+
+percorsi = argomenti()
+se lunghezza(percorsi) != 3 {
+    scrivi_errore("uso: strumento-csv <spese.csv> <categoria> <importo-minimo>")
+    esci(2)
+}
+soglia = 0
+scegli numero_da_testo(percorsi[2]) {
+    caso successo(valore) {
+        soglia = valore
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: importo minimo non numerico: " + percorsi[2])
+        esci(2)
+    }
+}
+contenuto = ""
+scegli leggi_file(percorsi[0]) {
+    caso successo(letto) {
+        contenuto = letto
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}
+scegli filtra(contenuto, percorsi[1], soglia) {
+    caso successo(righe) {
+        totale = 0
+        indice = 1
+        mentre indice < lunghezza(righe) {
+            scegli numero_da_testo(righe[indice][3]) {
+                caso successo(importo) {
+                    totale += importo
+                }
+                caso errore(messaggio) {
+                    scrivi_errore("errore: " + messaggio)
+                    esci(1)
+                }
+            }
+            indice += 1
+        }
+        # serializza_csv termina già con a-capo: scrivi ne aggiunge uno
+        serializzato = serializza_csv(righe)
+        scegli sottotesto(serializzato, 0, lunghezza(serializzato) - 1) {
+            caso successo(senza_a_capo) {
+                scrivi senza_a_capo
+            }
+            caso errore(messaggio) {
+                scrivi serializzato
+            }
+        }
+        scrivi_errore("righe: " + testo(lunghezza(righe) - 1) + ", totale: " + testo(totale))
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}

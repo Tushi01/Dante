@@ -1,0 +1,25 @@
+# JSON e CSV dalla libreria standard (1.2): analizza, leggi i campi,
+# serializza di nuovo. Eseguilo:
+# node dante.js esegui esempi/libreria/json-csv.dante
+importa "std/json.dante"
+importa "std/csv.dante"
+importa "std/tempo.dante"
+
+funzione nome_di(valore: Json) -> testo {
+    nome = come_testo(oppure(json_campo(valore, "nome"), Json.Nullo))
+    restituisci oppure(nome, "sconosciuto")
+}
+
+scegli analizza_json("{\"nome\": \"Ada\", \"voti\": [30, 28]}") {
+    caso successo(valore) {
+        scrivi "nome:", nome_di(valore)
+        scrivi "di nuovo JSON:", serializza_json(valore)
+    }
+    caso errore(messaggio) {
+        scrivi "JSON non valido:", messaggio
+    }
+}
+
+scrivi csv_con_intestazioni("nome,voto\nAda,30\nBeppe,28")
+scrivi serializza_csv([["nome", "voto"], ["Ada", "30"]])
+scrivi formatta_data_utc(1700000000)

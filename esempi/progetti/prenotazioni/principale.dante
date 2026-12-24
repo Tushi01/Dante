@@ -1,0 +1,111 @@
+# Prenotazioni: legge righe "sala;nome;posti;stato" da un file, le
+# raggruppa per sala in un dizionario di liste, conta gli stati e i
+# posti occupati rispetto alla capienza, e cerca una prenotazione per
+# nome (secondo argomento facoltativo) con un valore "forse".
+# Uso: dante esegui principale.dante -- dati/prenotazioni.txt [nome]
+importa "modello.dante"
+importa "std/processo.dante"
+importa "std/file.dante"
+importa "std/testo.dante"
+importa "std/collezioni.dante"
+
+funzione leggi_prenotazioni(contenuto: testo, capienze: dizionario[testo, numero]) -> esito[lista[Prenotazione]] {
+    prenotazioni: lista[Prenotazione] = []
+    numero_riga = 0
+    per riga_grezza in dividi(contenuto, "\n") {
+        numero_riga += 1
+        riga = taglia_spazi(riga_grezza)
+        se riga != "" {
+            campi = dividi(riga, ";")
+            se lunghezza(campi) != 4 {
+                restituisci errore("riga " + testo(numero_riga) + ": attesi sala;nome;posti;stato")
+            }
+            se non contiene(capienze, campi[0]) {
+                restituisci errore("riga " + testo(numero_riga) + ": sala sconosciuta " + campi[0])
+            }
+            posti = prova numero_da_testo(campi[2])
+            se posti <= 0 o posti % 1 != 0 {
+                restituisci errore("riga " + testo(numero_riga) + ": posti deve essere un intero positivo")
+            }
+            stato = stato_da_testo(campi[3])
+            se stato == niente {
+                restituisci errore("riga " + testo(numero_riga) + ": stato sconosciuto " + campi[3])
+            }
+            aggiungi(prenotazioni, Prenotazione(nome: campi[1], sala: campi[0], posti: posti, stato: oppure(stato, Stato.Annullata)))
+        }
+    }
+    restituisci successo(prenotazioni)
+}
+
+funzione cerca(prenotazioni: lista[Prenotazione], nome: testo) -> forse Prenotazione {
+    per prenotazione in prenotazioni {
+        se prenotazione.nome == nome {
+            restituisci prenotazione
+        }
+    }
+    restituisci niente
+}
+
+percorsi = argomenti()
+se lunghezza(percorsi) == 0 o lunghezza(percorsi) > 2 {
+    scrivi_errore("uso: prenotazioni <prenotazioni.txt> [nome]")
+    esci(2)
+}
+capienze = {"sala-rossa": 8, "sala-blu": 6}
+contenuto = ""
+scegli leggi_file(percorsi[0]) {
+    caso successo(letto) {
+        contenuto = letto
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}
+prenotazioni: lista[Prenotazione] = []
+scegli leggi_prenotazioni(contenuto, capienze) {
+    caso successo(lette) {
+        prenotazioni = lette
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}
+per_sala: dizionario[testo, lista[Prenotazione]] = {}
+conteggi_stato: dizionario[testo, numero] = {}
+confermati: lista[testo] = []
+per prenotazione in prenotazioni {
+    se non contiene(per_sala, prenotazione.sala) {
+        per_sala[prenotazione.sala] = []
+    }
+    aggiungi(oppure(per_sala[prenotazione.sala], []), prenotazione)
+    nome = nome_stato(prenotazione.stato)
+    conteggi_stato[nome] = oppure(conteggi_stato[nome], 0) + 1
+    se occupa_posti(prenotazione) {
+        aggiungi(confermati, prenotazione.nome)
+    }
+}
+scrivi "prenotazioni:", lunghezza(prenotazioni)
+per sala in ordina_testi(chiavi(capienze)) {
+    occupati = 0
+    per prenotazione in oppure(per_sala[sala], []) {
+        se occupa_posti(prenotazione) {
+            occupati += prenotazione.posti
+        }
+    }
+    capienza = oppure(capienze[sala], 0)
+    scrivi sala + ":", occupati, "posti occupati su", capienza, "(" + testo(capienza - occupati) + " liberi)"
+}
+per stato in ordina_testi(chiavi(conteggi_stato)) {
+    scrivi stato + ":", oppure(conteggi_stato[stato], 0)
+}
+scrivi "confermati:", unisci(ordina_testi(confermati), ", ")
+se lunghezza(percorsi) == 2 {
+    trovata = cerca(prenotazioni, percorsi[1])
+    se trovata != niente {
+        scrivi "cerca", percorsi[1] + ":", trovata.sala, nome_stato(trovata.stato), trovata.posti, "posti"
+    } altrimenti {
+        scrivi "cerca", percorsi[1] + ": nessuna prenotazione"
+    }
+}
