@@ -1,0 +1,71 @@
+# CI multipiattaforma di Dante (roadmap 1.0).
+# - ubuntu: suite completa, nativo gcc + sanitizer ASan/UBSan/LSan.
+# - macos: suite completa, nativo clang + ASan/UBSan (LSan non esiste
+#   su macOS: test/memoria.js lo disattiva li').
+# - windows: interprete e strumenti. La compilazione nativa e' NOT
+#   TESTED su Windows (elenca_cartella/crea_cartella nativi sono stub,
+#   docs/LIMITI.md), quindi DANTE_CC punta a un compilatore inesistente
+#   e le parti native saltano con SKIP dichiarato, non in silenzio.
+#   Quando il runtime Win32 sara' implementato, togliere DANTE_CC qui.
+# Zero dipendenze: nessun npm install, solo Node.
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22]
+    env:
+      DANTE_CC: ${{ matrix.os == 'windows-latest' && 'cc-non-disponibile-su-windows' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Versione e bundle aggiornato
+        run: |
+          node dante.js versione
+          node costruisci.js --verifica
+      - name: Formattazione esempi e libreria
+        run: node test/formattazione.js
+      - name: Suite completa (regressione, conformita', memoria, strumenti, ecosistema)
+        run: node test/test.js
+      - name: Esempi con interprete
+        run: |
+          node dante.js esegui esempi/spesa.dante
+          node dante.js esegui esempi/fibonacci.dante
+          node dante.js esegui esempi/moduli/principale.dante
+          node dante.js esegui esempi/libreria/principale.dante
+      - name: Installazione riproducibile (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          ./installa.sh --prefisso "$RUNNER_TEMP/dante-prefisso"
+          "$RUNNER_TEMP/dante-prefisso/bin/dante" versione
+          "$RUNNER_TEMP/dante-prefisso/bin/dante" esegui esempi/spesa.dante
+      - name: Installazione riproducibile (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\installa.ps1 -Prefisso "$env:RUNNER_TEMP\dante-prefisso"
+          & "$env:RUNNER_TEMP\dante-prefisso\dante.cmd" versione
+          & "$env:RUNNER_TEMP\dante-prefisso\dante.cmd" esegui esempi\spesa.dante
+      - name: Artefatti di release deterministici
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: |
+          node rilascio.js --uscita "$RUNNER_TEMP/dist1"
+          node rilascio.js --uscita "$RUNNER_TEMP/dist2"
+          diff "$RUNNER_TEMP/dist1/SHA256SUMS" "$RUNNER_TEMP/dist2/SHA256SUMS"
+          cat "$RUNNER_TEMP/dist1/SHA256SUMS"
