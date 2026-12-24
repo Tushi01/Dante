@@ -1,0 +1,5 @@
+sala-rossa;Ada;4;confermata
+sala-rossa;Beppe;2;in-attesa
+sala-blu;Carla;3;confermata
+sala-blu;Dario;1;annullata
+sala-rossa;Elena;2;confermata

@@ -9,7 +9,7 @@
 // 2 uso sbagliato o file sorgente non trovato.
 const { ErroreDante } = require('./errori.js');
 const { controllaTipi } = require('./tipi.js');
-const { eseguiDante } = require('./interprete.js');
+const { eseguiDante, decodificaTestoInput, UscitaDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 const { formattaDante } = require('./formatta.js');
@@ -20,23 +20,26 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.1.0';
-const VERSIONE_NUMERICA = '1.1.0'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.2.0';
+const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  dante esegui [programma.dante] [--traccia] [--json]
-                                               esegui con l'interprete
+  dante esegui [programma.dante] [--traccia] [--json] [-- argomenti...]
+                                               esegui con l'interprete; dopo --
+                                               tutto è del programma (anche le
+                                               flag Dante: argomenti() di
+                                               std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
   dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
-                                               compila in nativo via C (cc);
+                                               compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
                                                o file esistenti (ricostruire lo stesso
                                                eseguibile Dante è invece consentito)
   dante testa [file.dante|cartella]            esegue i test (test/*.dante del progetto)
   dante formatta [programma.dante] [--scrivi|--verifica]
-                                               formatta (stdout, sul file, o controlla)
+                                               formatta (stdout, sul file con fine-riga LF, o controlla)
   dante analizza [programma.dante] [--json]    linter: avvisi in italiano
   dante ir programma.dante                     stampa la IR tipizzata verificata
   dante nuovo <nome>                           crea un progetto (dante.toml)
@@ -49,9 +52,17 @@ Senza file, esegui/controlla/costruisci/testa usano il progetto dante.toml
 trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
 Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 --versione funzionano ancora.
-Il compilatore C si sceglie con la variabile DANTE_CC (o CC), default "cc".
+Il compilatore C si sceglie con la variabile DANTE_CC (o CC); senza,
+su POSIX si usa "cc", su Windows si provano "cc", "gcc" e "clang".
+Gli argomenti del programma si passano solo a "esegui", dopo "--"
+(dante esegui programma.dante -- a b; nel progetto: dante esegui -- a b);
+"testa" non riceve argomenti del programma. Senza "--" argomenti() è [].
+DANTE_LIMITE_PASSI=<n> alza il limite di passi dell'interprete (esegui/testa;
+default 2000000, 0 = nessun limite; spazi ai bordi tollerati, valori
+oltre 2^53 clampati); il nativo non ha limite di passi.
 Codici di uscita: 0 ok, 1 errore del programma/linter/test/compilazione C,
-2 uso sbagliato o file non trovato.`;
+2 uso sbagliato o file non trovato; con esci(codice) di std/processo.dante
+il codice è quello scelto dal programma (intero 0..255).`;
 
 const SOTTOCOMANDI = ['controlla', 'esegui', 'costruisci', 'testa', 'versione',
   'formatta', 'analizza', 'nuovo', 'installa', 'lsp', 'ir', 'aiuto'];
@@ -73,25 +84,73 @@ function leggiSorgente(fs, file) {
   }
 }
 
+// DANTE_LIMITE_PASSI (C-14): intero >= 0, 0 = nessun limite; assente =
+// default dell'interprete (2 milioni). Spazi ai bordi tollerati (trim);
+// valori oltre 2^53 clampati a Number.MAX_SAFE_INTEGER (nessun limite
+// pratico, conteggio esatto). Valore invalido = uso sbagliato.
+function limitePassiDaAmbiente() {
+  const valore = process.env.DANTE_LIMITE_PASSI;
+  if (valore === undefined) return undefined;
+  if (!/^\d+$/.test(valore.trim()))
+    erroreUso(`DANTE_LIMITE_PASSI deve essere un intero >= 0 (0 = nessun limite), non "${valore}"`);
+  const n = Number(valore.trim());
+  return Number.isFinite(n) ? Math.min(n, Number.MAX_SAFE_INTEGER)
+    : Number.MAX_SAFE_INTEGER;
+}
+
+// Scrittura sincrona su stdout per l'output del programma (B13): con la
+// pipe chiusa (es. `| head`) il nativo muore di SIGPIPE (exit 141 nella
+// shell, stderr vuoto); l'interprete fa lo stesso invece di uscire 0
+// perdendo l'output in silenzio. Altri errori di scrittura (es. disco
+// pieno, /dev/full) sono ignorati, come la stdio C del nativo.
+function scriviStdout(fs, testo) {
+  const buffer = Buffer.from(testo, 'utf8');
+  let scritti = 0;
+  while (scritti < buffer.length) {
+    try {
+      scritti += fs.writeSync(1, buffer, scritti, buffer.length - scritti);
+    } catch (e) {
+      if (e.code === 'EPIPE') process.exit(141); // 128 + SIGPIPE
+      return;
+    }
+  }
+}
+
+// scrivi_errore (std/processo.dante): scrittura sincrona su stderr,
+// come scriviStdout per stdout; gli errori di scrittura si ignorano
+// (se stderr è chiuso non c'è dove dirlo)
+function scriviStderr(fs, testo) {
+  const buffer = Buffer.from(testo, 'utf8');
+  let scritti = 0;
+  while (scritti < buffer.length) {
+    try {
+      scritti += fs.writeSync(2, buffer, scritti, buffer.length - scritti);
+    } catch { return; }
+  }
+}
+
 function chiediDaTerminale(fs) {
   return (domanda) => {
-    if (domanda) process.stdout.write(domanda + ' ');
+    if (domanda) scriviStdout(fs, domanda + ' ');
     const byte = [];
     const buf = Buffer.alloc(1);
     while (fs.readSync(0, buf, 0, 1, null) > 0) {
       if (buf[0] === 10) break;
       byte.push(buf[0]);
     }
-    let riga = Buffer.from(byte).toString('utf8');
+    // stessa decodifica del nativo: UTF-8 invalido e NUL -> U+FFFD (C-09)
+    let riga = decodificaTestoInput(Buffer.from(byte));
     if (riga.endsWith('\r')) riga = riga.slice(0, -1);
     return riga;
   };
 }
 
-// se il file è in un progetto con dipendenze, verifica il blocco (offline)
+// se il file è in un progetto, verifica il blocco (offline): anche
+// senza dipendenze, un dante.blocco presente deve descrivere questo
+// progetto (niente blocco ostile/stantio ignorato in silenzio)
 function verificaProgettoDelFile(path, file) {
   const trovato = trovaManifesto(path.dirname(path.resolve(file)));
-  if (trovato && trovato.manifesto.dipendenze.length) {
+  if (trovato) {
     const risoluzione = risolviDipendenze(trovato.dir);
     verificaBlocco(trovato.dir, risoluzione);
   }
@@ -154,9 +213,41 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
   }
 }
 
+// Scelta del compilatore C: DANTE_CC, poi CC, altrimenti "cc" su POSIX
+// e "cc" -> "gcc" -> "clang" su Windows (dove "cc" spesso non esiste:
+// MinGW fornisce gcc). La sonda è --version con stato di uscita 0 e
+// timeout (un eseguibile omonimo che fallisce o si blocca non è un
+// compilatore: prima bastava che esistesse); opzioni.prova e
+// opzioni.timeoutSonda sono iniettabili per i test. Restituisce
+// { compilatore, tentati }: compilatore null se su Windows nessuno
+// dei tre risponde.
+function scegliCompilatoreC(opzioni = {}) {
+  const ambiente = opzioni.ambiente || process.env;
+  const piattaforma = opzioni.piattaforma || process.platform;
+  if (ambiente.DANTE_CC)
+    return { compilatore: ambiente.DANTE_CC, tentati: [ambiente.DANTE_CC] };
+  if (ambiente.CC)
+    return { compilatore: ambiente.CC, tentati: [ambiente.CC] };
+  if (piattaforma !== 'win32') return { compilatore: 'cc', tentati: ['cc'] };
+  const prova = opzioni.prova || ((nome) => {
+    const { spawnSync } = require('child_process');
+    const r = spawnSync(nome, ['--version'], {
+      encoding: 'utf8',
+      timeout: opzioni.timeoutSonda || 10000,
+    });
+    return !r.error && r.status === 0;
+  });
+  const tentati = [];
+  for (const nome of ['cc', 'gcc', 'clang']) {
+    tentati.push(nome);
+    if (prova(nome)) return { compilatore: nome, tentati };
+  }
+  return { compilatore: null, tentati };
+}
+
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
-  let eseguibile = eseguibileArg || file.replace(/\.dante$/, '');
+  let eseguibile = eseguibileArg || file.replace(/\.dante$/i, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
   verificaUscitaCostruisci(fs, file, eseguibile, fileC);
@@ -167,14 +258,19 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
     console.error(`Errore: non riesco a scrivere il sorgente C ${fileC} (codice ${e.code || 'sconosciuto'})`);
     process.exit(1);
   }
-  const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
+  const scelta = scegliCompilatoreC();
+  const compilatore = scelta.compilatore;
+  if (!compilatore) {
+    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc (MinGW) o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+    process.exit(1);
+  }
   const argomenti = opzioni.debug
     ? ['-std=c11', '-g', '-O0', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm']
     : ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-o', eseguibile, fileC, '-lm'];
   const risultato = spawnSync(compilatore, argomenti, { encoding: 'utf8' });
   if (risultato.error) {
     if (risultato.error.code === 'ENOENT')
-      console.error(`Errore: compilatore C non trovato ("${compilatore}"): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+      console.error(`Errore: compilatore C non trovato ("${compilatore}"; provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
     else
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
@@ -195,9 +291,16 @@ function erroreUso(messaggio) {
   process.exit(2);
 }
 
-// D-09: analizza argv in { posizionali, flag, flagPresenti }; opzioni
-// sconosciute sono un errore d'uso, non vengono ingoiate in silenzio
+// D-09: analizza argv in { posizionali, flag, flagPresenti,
+// argomentiProgramma }; opzioni sconosciute sono un errore d'uso, non
+// vengono ingoiate in silenzio. Il primo "--" separa gli argomenti
+// della CLI da quelli del programma (solo "esegui": argomenti() di
+// std/processo.dante); dopo "--" anche le flag Dante sono del programma.
+// argomentiProgramma è null senza separatore, [] con "--" e basta.
 function leggiArgomenti(argv) {
+  const separatore = argv.indexOf('--');
+  const argomentiProgramma = separatore === -1 ? null : argv.slice(separatore + 1);
+  if (separatore !== -1) argv = argv.slice(0, separatore);
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
@@ -220,7 +323,7 @@ function leggiArgomenti(argv) {
       erroreUso(`opzione non riconosciuta: ${arg}`);
     } else posizionali.push(arg);
   }
-  return { posizionali, flag, flagPresenti };
+  return { posizionali, flag, flagPresenti, argomentiProgramma };
 }
 
 // D-09: per ogni comando, posizionali in eccesso e flag di altri comandi
@@ -228,8 +331,8 @@ function leggiArgomenti(argv) {
 function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
   if (extra.length > maxExtra)
     erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
-      (etichetta === 'esegui' || etichetta.endsWith('.dante')
-        ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
+      (etichetta === 'esegui' || /\.dante$/i.test(etichetta)
+        ? ' (per passare argomenti al programma usa --: dante esegui programma.dante -- a b)'
         : ''));
   for (const f of flagPresenti)
     if (!flagConsentite.includes(f))
@@ -243,6 +346,10 @@ function avviaCLI(argv) {
   try {
     avviaCLIInterna(argv);
   } catch (e) {
+    // esci(codice) di std/processo.dante: codice del programma, niente
+    // messaggio d'errore (il percorso esegui lo gestisce già; questa è
+    // la rete di sicurezza per ogni altro percorso)
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     // D-10: errori Dante (manifesto, dipendenze, blocco) sempre in
     // italiano, mai stack trace grezzi, anche fuori dal percorso file
     if (e instanceof ErroreDante) {
@@ -256,10 +363,15 @@ function avviaCLI(argv) {
 function avviaCLIInterna(argv) {
   const fs = require('fs');
   const path = require('path');
-  const { posizionali, flag, flagPresenti } = leggiArgomenti(argv);
+  const { posizionali, flag, flagPresenti, argomentiProgramma } = leggiArgomenti(argv);
   const [primo, secondo, terzo] = posizionali;
   const extra = posizionali.slice(1);
 
+  // "--" e gli argomenti del programma esistono solo per "esegui"
+  // (anche file .dante diretto); "testa" e gli altri comandi no
+  if (argomentiProgramma !== null && primo !== 'esegui' &&
+      !(primo && primo.endsWith('.dante')))
+    erroreUso('"--" è valido solo per "esegui": gli argomenti dopo -- sono del programma (dante esegui programma.dante -- a b)');
   if (!primo) {
     if (flagPresenti.length)
       erroreUso(`opzione ${flagPresenti[0]} senza comando`);
@@ -310,7 +422,7 @@ function avviaCLIInterna(argv) {
     file = secondo; eseguibileArg = terzo;
     validaUso(primo, extra, flagPresenti, flagPerComando[comando],
       comando === 'costruisci' ? 2 : 1);
-  } else if (primo.endsWith('.dante')) {
+  } else if (/\.dante$/i.test(primo)) {
     comando = 'esegui'; file = primo;
     validaUso('esegui', extra, flagPresenti, flagPerComando.esegui, 0);
   } else {
@@ -354,8 +466,9 @@ function avviaCLIInterna(argv) {
         console.log(JSON.stringify({ ok: true, diagnostiche: [] }, null, 2));
       else console.log(`OK: ${file} supera sintassi e controllo dei tipi.`);
     } else if (comando === 'analizza') {
-      controllaTipi(sorgente, file); // errori prima degli avvisi
-      const avvisi = analizzaDante(sorgente, file);
+      const controllate = controllaTipi(sorgente, file); // errori prima degli avvisi
+      const avvisi = analizzaDante(sorgente, file,
+        { metadatiModuli: controllate.metadatiModuli });
       if (flag.json) {
         console.log(JSON.stringify(
           { ok: avvisi.length === 0, diagnostiche: avvisi }, null, 2));
@@ -369,7 +482,11 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'formatta') {
       const formattato = formattaDante(sorgente, file);
       if (flag.verifica) {
-        if (formattato !== sorgente) {
+        // D-14: fine-riga CRLF/CR (e BOM) non rendono un file "non
+        // formattato"; --scrivi scrive sempre LF (forma canonica)
+        const normalizzato = sorgente.replace(/^\ufeff/, '')
+          .replace(/\r\n?/g, '\n');
+        if (formattato !== normalizzato) {
           console.error(`${file} non è formattato: esegui "dante formatta --scrivi ${file}"`);
           process.exit(1);
         }
@@ -393,8 +510,11 @@ function avviaCLIInterna(argv) {
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,
-        scrivi: (t) => console.log(t),
+        scrivi: (t) => scriviStdout(fs, t + '\n'),
+        scriviErrore: (t) => scriviStderr(fs, t + '\n'),
+        argomenti: argomentiProgramma || [],
         chiedi: chiediDaTerminale(fs),
+        limitePassi: limitePassiDaAmbiente(),
         traccia: flag.traccia ? (evento) => {
           const dove = evento.file ? `${evento.file}:${evento.riga}` : `riga ${evento.riga}`;
           const cosa = evento.tipo === 'chiamata'
@@ -404,6 +524,7 @@ function avviaCLIInterna(argv) {
       });
     }
   } catch (e) {
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     if (e instanceof ErroreDante) {
       if (flag.json) {
         const diagnostiche = [diagnosticaDaErrore(e, file)];
@@ -462,7 +583,7 @@ function comandoInstalla(fs, path, cartella) {
 
 function comandoTesta(fs, path, argomento) {
   let fileTest = [];
-  if (argomento && argomento.endsWith('.dante')) {
+  if (argomento && /\.dante$/i.test(argomento)) {
     fileTest = [path.resolve(argomento)];
   } else {
     const dir = argomento ? path.resolve(argomento) : process.cwd();
@@ -481,7 +602,7 @@ function comandoTesta(fs, path, argomento) {
     const cartellaTest = path.join(radice, 'test');
     if (fs.existsSync(cartellaTest))
       fileTest = fs.readdirSync(cartellaTest)
-        .filter((f) => f.endsWith('.dante')).sort()
+        .filter((f) => /\.dante$/i.test(f)).sort()
         .map((f) => path.join(cartellaTest, f));
     if (!fileTest.length) {
       console.error(
@@ -499,13 +620,22 @@ function comandoTesta(fs, path, argomento) {
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => output.push(t),
+        scriviErrore: (t) => output.push(t),
         chiedi: () => '',
+        limitePassi: limitePassiDaAmbiente(),
       });
       passati++;
       console.log(`PASS ${path.basename(file)}`);
     } catch (e) {
+      // esci(0) in un test è una fine pulita; esci(n>0) è un fallimento
+      if (e instanceof UscitaDante && e.codiceUscita === 0) {
+        passati++;
+        console.log(`PASS ${path.basename(file)}`);
+        continue;
+      }
       falliti.push(file);
-      console.log(`FAIL ${path.basename(file)}: ${e.message}`);
+      console.log(`FAIL ${path.basename(file)}: ${e instanceof UscitaDante
+        ? `uscita con codice ${e.codiceUscita}` : e.message}`);
       for (const riga of output) console.log(`    ${riga}`);
     }
   }
@@ -513,4 +643,4 @@ function comandoTesta(fs, path, argomento) {
   if (falliti.length) process.exit(1);
 }
 
-module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO };
+module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO, scegliCompilatoreC };

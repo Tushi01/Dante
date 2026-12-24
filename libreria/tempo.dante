@@ -11,3 +11,65 @@ pubblica funzione ora() -> numero {
 pubblica funzione aspetta(secondi: numero) {
     _aspetta(secondi)
 }
+
+# Millisecondi trascorsi dal 1 gennaio 1970 (tempo Unix): come ora()
+# ma con risoluzione al millisecondo in entrambi i motori (nativo
+# Windows: GetSystemTimeAsFileTime, granularità dell'orologio di
+# sistema; vedi docs/LIMITI.md).
+pubblica funzione ora_millisecondi() -> numero {
+    restituisci _ora_ms()
+}
+
+# Divisione intera per valori non negativi (l'algoritmo civile sotto
+# lavora solo con giorni dal 1970 in poi).
+funzione divisione_intera(dividendo: numero, divisore: numero) -> numero {
+    restituisci (dividendo - dividendo % divisore) / divisore
+}
+
+funzione con_zeri(valore: numero, larghezza: numero) -> testo {
+    risultato = testo(valore)
+    mentre lunghezza(risultato) < larghezza {
+        risultato = "0" + risultato
+    }
+    restituisci risultato
+}
+
+# Data e ora UTC da secondi Unix, in formato ISO 8601:
+# formatta_data_utc(0) è successo("1970-01-01T00:00:00Z"),
+# formatta_data_utc(ora()) è l'istante corrente in UTC. Solo UTC:
+# i fusi orari sono fuori scope. Intervallo dichiarato dal 1970 al
+# 9999 inclusi; fuori intervallo (o NaN/Infinity) è un esito di
+# errore. La frazione di secondo è troncata verso lo zero prima del
+# controllo: formatta_data_utc(253402300799.9) è l'ultimo secondo
+# del 9999 e formatta_data_utc(-0.5) è l'epoca, non errori.
+pubblica funzione formatta_data_utc(secondi: numero) -> esito[testo] {
+    interi = secondi - secondi % 1
+    se interi != interi o interi < 0 o interi > 253402300799 {
+        restituisci errore("secondi Unix fuori intervallo per la data UTC (1970..9999): " + testo(secondi))
+    }
+    giorni = divisione_intera(interi, 86400)
+    resto = interi % 86400
+    ore = divisione_intera(resto, 3600)
+    minuti = divisione_intera(resto % 3600, 60)
+    secondi_resto = resto % 60
+    # algoritmo civile (Hinnant): giorni dall'epoca -> anno/mese/giorno,
+    # con gli anni bisestili gregoriani (2000 sì, 2100 no)
+    spostati = giorni + 719468
+    era = divisione_intera(spostati, 146097)
+    giorno_era = spostati - era * 146097
+    anno_era = divisione_intera(giorno_era - divisione_intera(giorno_era, 1460) + divisione_intera(giorno_era, 36524) - divisione_intera(giorno_era, 146096), 365)
+    anno = anno_era + era * 400
+    giorno_anno = giorno_era - (365 * anno_era + divisione_intera(anno_era, 4) - divisione_intera(anno_era, 100))
+    mese_spostato = divisione_intera(5 * giorno_anno + 2, 153)
+    giorno = giorno_anno - divisione_intera(153 * mese_spostato + 2, 5) + 1
+    mese = 0
+    se mese_spostato < 10 {
+        mese = mese_spostato + 3
+    } altrimenti {
+        mese = mese_spostato - 9
+    }
+    se mese <= 2 {
+        anno += 1
+    }
+    restituisci successo(con_zeri(anno, 4) + "-" + con_zeri(mese, 2) + "-" + con_zeri(giorno, 2) + "T" + con_zeri(ore, 2) + ":" + con_zeri(minuti, 2) + ":" + con_zeri(secondi_resto, 2) + "Z")
+}

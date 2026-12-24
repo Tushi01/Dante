@@ -3,6 +3,10 @@ root = pathlib.Path(__file__).resolve().parent
 interprete = (root/"dante.js").read_text()
 esempi = {}
 for f in sorted((root/"esempi").glob("*.dante")):
+    # processo.dante e' un esempio CLI (argomenti dopo --): nel
+    # playground importa non e' disponibile, quindi resta fuori
+    if f.stem == "processo":
+        continue
     esempi[f.stem] = f.read_text()
 html = """<!DOCTYPE html>
 <html lang="it"><head><meta charset="utf-8">
@@ -88,13 +92,18 @@ function esegui() {
   try {
     Dante.eseguiDante(codice.value, {
       scrivi: (t) => stampa(t),
+      scriviErrore: (t) => stampa(t, 'err'),
       chiedi: (domanda) => {
         const risposta = prompt(domanda) ?? '';
         stampa(domanda + ' ' + risposta, 'domanda');
         return risposta;
       },
     });
-  } catch (e) { stampa('Errore: ' + e.message, 'err'); }
+  } catch (e) {
+    if (e instanceof Dante.UscitaDante)
+      stampa('[uscita con codice ' + e.codiceUscita + ']', 'domanda');
+    else stampa('Errore: ' + e.message, 'err');
+  }
 }
 document.getElementById('esegui').onclick = esegui;
 codice.value = ESEMPI['ciao-mondo']; selettore.value = 'ciao-mondo'; aggiorna();

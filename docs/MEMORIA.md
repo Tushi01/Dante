@@ -32,7 +32,7 @@ esiste un null utilizzabile dal programmatore.
 |---|---|---|
 | `testo` | buffer UTF-8 NUL-terminato | immutabile (`+` crea un testo nuovo) |
 | `lista[T]` | array dinamico di `DanteValore`, crescita ×2 | condivisa tra alias, `aggiungi`/assegnazione a indice |
-| `dizionario[K, V]` | coppie chiave/valore in ordine di inserimento, ricerca lineare | condiviso tra alias |
+| `dizionario[K, V]` | coppie chiave/valore in ordine di inserimento; indice hash chiave→posizione oltre 16 chiavi (tabella aperta, rehash a carico 0.7, seme per dizionario) | condiviso tra alias |
 | `struttura` | array di campi + nomi statici | condivisa tra alias, campi riassegnabili |
 | `enumerazione` | indice variante + array dei valori portati | immutabile |
 | `forse T` | contenitore con il valore presente, o puntatore nullo | immutabile |
@@ -96,7 +96,8 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
 - confronta stdout, stderr e codice di uscita con l'interprete e rifiuta
   qualsiasi report ASan/UBSan/LSan;
 - fa fallire l'allocazione a ogni limite da 0 a 60 su un programma che
-  usa strutture, enumerazioni, dizionari ed esiti: esito atteso è sempre
+  usa strutture, enumerazioni, dizionari ed esiti e su uno che usa la
+  libreria standard con file e `chiedi`: esito atteso è sempre
   successo oppure `Errore: memoria esaurita` con codice 1, mai un crash;
 - verifica `allocazioni vive: 0` a fine programma nella build normale;
 - se compilatore o sanitizer non sono disponibili, salta con un messaggio
@@ -107,22 +108,30 @@ Ganci di test (variabili d'ambiente, non parte del linguaggio):
 - **Cicli di riferimenti**: il conteggio non li raccoglie. Una struttura
   che contiene se stessa via `lista`/`dizionario` (es.
   `aggiungi(n.figli, n)`) resta allocata fino a fine processo
-  (`allocazioni vive > 0`, verificato da un test dedicato). Stampa e
-  uguaglianza hanno un limite di profondità (100) e non girano per
-  sempre, ma la memoria del ciclo non viene recuperata. Un raccoglitore
+  (`allocazioni vive > 0`, verificato da un test dedicato). La stampa ha
+  un limite di profondità (100) e l'uguaglianza di enumerazioni/esiti è
+  iterativa con coppie visitate (a qualunque profondità, cicli compresi):
+  nessuna delle due gira per sempre, ma la memoria del ciclo non viene
+  recuperata. Un raccoglitore
   di cicli è lavoro futuro, non promesso.
 - **Strutture molto profonde**: il rilascio è iterativo (worklist
   esplicita), quindi catene di centinaia di migliaia di nodi si liberano
-  senza usare lo stack C; stampa e uguaglianza sono ricorsive ma con
-  limite di profondità 100. Le chiamate di funzione sono limitate a 1000.
+  senza usare lo stack C; la stampa è ricorsiva con limite di profondità
+  100, l'uguaglianza di enumerazioni/esiti è iterativa con coppie visitate
+  e senza limite di profondità. Le chiamate di funzione sono limitate a 1000.
   Resta il limite di memoria fisica: costruire la struttura profonda
   richiede comunque la sua memoria, e la worklist di rilascio cresce su
   heap quando molti oggetti sono pendenti insieme (contenitori larghi).
 - **Nessuna concorrenza**: il conteggio non è atomico; Dante non ha
   thread in questa versione.
-- **Dizionario lineare**: ricerca O(n) sulle chiavi; va bene per i
-  programmi di questa versione, una tabella hash è un'ottimizzazione
-  futura da misurare, non da promettere.
+- **Dizionario**: ricerca/inserimento O(1) ammortizzati oltre 16 chiavi
+  (indice hash, B8; sotto la soglia ricerca lineare, nessuna allocazione
+  extra). `rimuovi` resta O(n): scorrimento per preservare l'ordine di
+  inserimento più ricostruzione dell'indice. `ordina_numeri/testi` è un
+  merge sort stabile O(n log n) con buffer ausiliario O(n) nel nativo
+  (l'interprete usa `Map` e `Array.sort`, già hash/stabile). Misure in
+  `docs/PERFORMANCE.md`, benchmark riproducibile in `test/benchmark.js`
+  (fuori dalla suite obbligatoria).
 - Dante dichiara sicurezza di memoria **automatica nei percorsi coperti
   dai test con sanitizer**, non una prova formale: niente use-after-free,
   double-free o leak in quei percorsi, verificati a ogni esecuzione della

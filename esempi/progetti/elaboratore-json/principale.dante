@@ -1,0 +1,92 @@
+# Elaboratore JSON: legge un file con una lista di vendite
+# ({"prodotto": ..., "categoria": ..., "quantita": ..., "prezzo": ...}),
+# aggrega pezzi e ricavo per categoria e serializza il riepilogo JSON
+# su stdout, o sul file dato come secondo argomento.
+# Uso: dante esegui principale.dante -- dati/vendite.json [riepilogo.json]
+importa "std/processo.dante"
+importa "std/file.dante"
+importa "std/json.dante"
+
+struttura Vendita {
+    prodotto: testo
+    categoria: testo
+    quantita: numero
+    prezzo: numero
+}
+
+funzione vendita_da_json(valore: Json, indice: numero) -> esito[Vendita] {
+    prodotto = come_testo(oppure(json_campo(valore, "prodotto"), Json.Nullo))
+    categoria = come_testo(oppure(json_campo(valore, "categoria"), Json.Nullo))
+    quantita = come_numero(oppure(json_campo(valore, "quantita"), Json.Nullo))
+    prezzo = come_numero(oppure(json_campo(valore, "prezzo"), Json.Nullo))
+    se prodotto == niente o categoria == niente o quantita == niente o prezzo == niente {
+        restituisci errore("vendita " + testo(indice) + ": servono prodotto e categoria (testo) e quantita e prezzo (numero)")
+    }
+    restituisci successo(Vendita(prodotto: oppure(prodotto, ""), categoria: oppure(categoria, ""), quantita: oppure(quantita, 0), prezzo: oppure(prezzo, 0)))
+}
+
+funzione riepilogo(vendite: lista[Json]) -> esito[Json] {
+    pezzi: dizionario[testo, numero] = {}
+    ricavi: dizionario[testo, numero] = {}
+    indice = 0
+    per elemento in vendite {
+        vendita = prova vendita_da_json(elemento, indice)
+        pezzi[vendita.categoria] = oppure(pezzi[vendita.categoria], 0) + vendita.quantita
+        ricavi[vendita.categoria] = oppure(ricavi[vendita.categoria], 0) + vendita.quantita * vendita.prezzo
+        indice += 1
+    }
+    categorie: dizionario[testo, Json] = {}
+    totale = 0
+    per categoria in ricavi {
+        ricavo = oppure(ricavi[categoria], 0)
+        totale += ricavo
+        categorie[categoria] = Json.Oggetto({"pezzi": Json.Numero(oppure(pezzi[categoria], 0)), "ricavo": Json.Numero(ricavo)})
+    }
+    restituisci successo(Json.Oggetto({"vendite": Json.Numero(lunghezza(vendite)), "categorie": Json.Oggetto(categorie), "totale": Json.Numero(totale)}))
+}
+
+funzione elabora(contenuto: testo) -> esito[testo] {
+    valore = prova analizza_json(contenuto)
+    vendite = come_lista(valore)
+    se vendite == niente {
+        restituisci errore("il JSON deve essere una lista di vendite")
+    }
+    restituisci serializza_json(prova riepilogo(oppure(vendite, [])))
+}
+
+percorsi = argomenti()
+se lunghezza(percorsi) == 0 o lunghezza(percorsi) > 2 {
+    scrivi_errore("uso: elaboratore-json <vendite.json> [riepilogo.json]")
+    esci(2)
+}
+contenuto = ""
+scegli leggi_file(percorsi[0]) {
+    caso successo(letto) {
+        contenuto = letto
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}
+scegli elabora(contenuto) {
+    caso successo(testo_json) {
+        se lunghezza(percorsi) == 2 {
+            scegli scrivi_file(percorsi[1], testo_json + "\n") {
+                caso successo(fatto) {
+                    scrivi "riepilogo scritto in", percorsi[1]
+                }
+                caso errore(messaggio) {
+                    scrivi_errore("errore: " + messaggio)
+                    esci(1)
+                }
+            }
+        } altrimenti {
+            scrivi testo_json
+        }
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}

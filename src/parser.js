@@ -19,11 +19,31 @@ class Parser {
   guarda() { return this.token[this.pos]; }
   avanza() { return this.token[this.pos++]; }
   accetta(tipo) { if (this.guarda().tipo === tipo) { this.pos++; return true; } return false; }
+  // descrizione umana di un token (A11): mai nomi interni come
+  // FINE_RIGA/FINE/NOME nei messaggi
+  descrivi(t) {
+    if (t.tipo === 'FINE_RIGA') return 'la fine della riga';
+    if (t.tipo === 'FINE') return 'la fine del file';
+    return `"${t.valore !== undefined ? t.valore : t.tipo}"`;
+  }
+  descriviAtteso(tipo) {
+    const nomi = { NOME: 'un nome', TESTO: 'un testo tra virgolette', NUMERO: 'un numero' };
+    if (nomi[tipo]) return nomi[tipo];
+    return `"${/^[A-Z_]+$/.test(tipo) ? tipo.toLowerCase() : tipo}"`;
+  }
   aspetta(tipo, messaggio) {
     const t = this.guarda();
     if (t.tipo !== tipo)
-      throw new ErroreDante(messaggio || `mi aspettavo "${tipo}" ma ho trovato "${t.valore || t.tipo}"`, t.span);
+      throw new ErroreDante(messaggio || `mi aspettavo ${this.descriviAtteso(tipo)} ma ho trovato ${this.descrivi(t)}`, t.span);
     return this.avanza();
+  }
+  // generics utente rimandati (A14): il messaggio lo dice, con rinvio
+  // alla decisione in SPECIFICA, invece di un errore generico
+  rifiutaGenerici(nome) {
+    if (this.guarda().tipo === '[')
+      throw new ErroreDante(
+        `i tipi generici definiti dall'utente (come ${nome}[T]) sono rimandati a una versione futura di Dante: usa i tipi parametrici incorporati lista[T], dizionario[K, V], esito[T], forse T, oppure dichiara una struttura/enumerazione concreta`,
+        this.guarda().span);
   }
   nodo(campi, tok) {
     return { ...campi, riga: tok.riga, colonna: tok.colonna, span: tok.span };
@@ -111,6 +131,7 @@ class Parser {
       case 'FUNZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "funzione" serve il nome').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('(', 'manca la parentesi aperta dopo il nome della funzione');
         const parametri = [];
         const leggiParametro = () => {
@@ -121,7 +142,10 @@ class Parser {
         };
         if (this.guarda().tipo !== ')') {
           leggiParametro();
-          while (this.accetta(',')) leggiParametro();
+          while (this.accetta(',')) {
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiParametro();
+          }
         }
         this.aspetta(')', 'manca la parentesi chiusa');
         let tipoRestituito = null;
@@ -139,21 +163,35 @@ class Parser {
       case 'IMPORTA': {
         this.avanza();
         const percorso = this.aspetta('TESTO', 'dopo "importa" serve il percorso del file tra virgolette, esempio: importa "utilita.dante"');
+        // "come" è contestuale: importa "x.dante" come nome tiene i nomi
+        // pubblici fuori dallo spazio piatto (accesso nome.funzione()).
+        // Altrove "come" resta un nome lecito.
+        let alias = null;
+        if (this.guarda().tipo === 'NOME' && this.guarda().valore === 'come') {
+          this.avanza();
+          alias = this.aspetta('NOME',
+            'dopo "come" serve il nome del modulo, esempio: importa "utilita.dante" come utilita').valore;
+        } else if (this.guarda().tipo === 'NOME') {
+          throw new ErroreDante(
+            `dopo il percorso di "importa" puoi scrivere solo "come nome" per l'accesso qualificato, esempio: importa "${percorso.valore}" come modulo`,
+            this.guarda().span);
+        }
         this.fineRiga();
-        return this.nodo({ tipo: 'importa', percorso: percorso.valore }, t);
+        return this.nodo({ tipo: 'importa', percorso: percorso.valore, alias }, t);
       }
       case 'PUBBLICA': {
         this.avanza();
         const decl = this.istruzione();
-        if (!['funzione', 'struttura', 'enumerazione'].includes(decl.tipo) &&
+        if (!['funzione', 'struttura', 'enumerazione', 'importa'].includes(decl.tipo) &&
             !(decl.tipo === 'assegna' && decl.nome && decl.operatore === '='))
-          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione o alla creazione di una variabile globale', t.span);
+          throw new ErroreDante('"pubblica" si mette solo davanti a funzione, struttura, enumerazione, importa (ri-esportazione) o alla creazione di una variabile globale', t.span);
         decl.pubblica = true;
         return decl;
       }
       case 'STRUTTURA': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "struttura" serve il nome, esempio: struttura Persona { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per i campi della struttura');
         const campi = [];
         this.saltaSeparatori();
@@ -172,6 +210,7 @@ class Parser {
       case 'ENUMERAZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "enumerazione" serve il nome, esempio: enumerazione Colore { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per le varianti');
         const varianti = [];
         this.saltaSeparatori();
@@ -216,6 +255,29 @@ class Parser {
         return nodoSc;
       }
       case 'NOME': {
+        // "costante" è una parola contestuale, non riservata: è una
+        // dichiarazione solo nella forma costante nome = valore oppure
+        // costante nome: tipo = valore. Una variabile o una funzione
+        // chiamata "costante" resta lecita (costante = 5, costante()).
+        if (t.valore === 'costante' &&
+            this.token[this.pos + 1] && this.token[this.pos + 1].tipo === 'NOME' &&
+            this.token[this.pos + 2] && ['=', ':'].includes(this.token[this.pos + 2].tipo)) {
+          this.avanza(); // costante
+          const nome = this.avanza().valore;
+          let tipoDichiarato = null;
+          if (this.accetta(':')) {
+            tipoDichiarato = this.tipo();
+            if (this.guarda().tipo !== '=')
+              throw new ErroreDante('dopo il tipo serve = e un valore, esempio: costante limite: numero = 100', t.span);
+          }
+          this.aspetta('=', 'dopo il nome della costante serve = e un valore, esempio: costante limite = 100');
+          const valore = this.espressione();
+          this.fineRiga();
+          return this.nodo({
+            tipo: 'assegna', nome, destinazione: null, operatore: '=',
+            valore, tipoDichiarato, costante: true,
+          }, t);
+        }
         // dichiarazione con tipo: nome: tipo = valore
         if (this.token[this.pos + 1] && this.token[this.pos + 1].tipo === ':') {
           const nome = this.avanza().valore;
@@ -238,7 +300,7 @@ class Parser {
   // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
   espressioneOAssegna(t) {
     const expr = this.espressione();
-    if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
+    if (['=', '+=', '-=', '*=', '/=', '%='].includes(this.guarda().tipo)) {
       const operatore = this.avanza().tipo;
       let radice = expr;
       while (radice.tipo === 'campo' || radice.tipo === 'indice')
@@ -273,8 +335,14 @@ class Parser {
     }
     const nomeTok = this.aspetta('NOME',
       'modello non valido: usa un valore (caso 1), una variante (caso Colore.Rosso), successo(nome), errore(nome) o un nome');
-    if (this.accetta('.')) {
-      const variante = this.aspetta('NOME', 'dopo il punto serve il nome della variante').valore;
+    if (this.guarda().tipo === '.') {
+      // Colore.Rosso oppure qualificato modulo.Colore.Rosso (anche
+      // modulo.sottomodulo.Colore.Rosso con ri-esportazione come)
+      const parti = [nomeTok.valore];
+      while (this.accetta('.'))
+        parti.push(this.aspetta('NOME', 'dopo il punto serve un nome, esempio: caso modulo.Colore.Rosso').valore);
+      const variante = parti.pop();
+      const nomeTipo = parti.join('.');
       const nomi = [];
       if (this.accetta('(')) {
         if (this.guarda().tipo !== ')') {
@@ -283,7 +351,7 @@ class Parser {
         }
         this.aspetta(')', 'manca la parentesi chiusa nel modello');
       }
-      return this.nodo({ tipo: 'variante', nomeTipo: nomeTok.valore, variante, nomi }, nomeTok);
+      return this.nodo({ tipo: 'variante', nomeTipo, variante, nomi }, nomeTok);
     }
     if ((nomeTok.valore === 'successo' || nomeTok.valore === 'errore') && this.guarda().tipo === '(') {
       this.avanza();
@@ -316,10 +384,14 @@ class Parser {
       this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo dizionario');
       return `dizionario[${chiave}, ${valore}]`;
     }
-    // nome qualificato di un modulo importato: modulo.Persona
-    if (this.accetta('.')) {
-      const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
-      return `${nome}.${secondo}`;
+    this.rifiutaGenerici(nome);
+    // nome qualificato di un modulo importato come alias:
+    // alias.Persona (anche alias.sottomodulo.Persona)
+    if (this.guarda().tipo === '.') {
+      const parti = [nome];
+      while (this.accetta('.'))
+        parti.push(this.aspetta('NOME', 'dopo il punto serve il nome del tipo, esempio: alias.Persona').valore);
+      return parti.join('.');
     }
     return nome;
   }
@@ -327,7 +399,7 @@ class Parser {
     const tipo = this.guarda().tipo;
     if (tipo === 'FINE_RIGA' || tipo === ';') { this.pos++; return; }
     if (tipo === 'FINE' || tipo === '}' || tipo === 'ALTRIMENTI') return;
-    throw new ErroreDante(`non capisco "${this.guarda().valore || tipo}" a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
+    throw new ErroreDante(`non capisco ${this.descrivi(this.guarda())} a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
   }
   // Precedenze (dalla più debole): o < e < confronti < + - < * / % < unari < indice/chiamata
   oLogico() {
@@ -400,7 +472,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ')') {
           leggiArgomento();
-          while (this.accetta(',')) leggiArgomento();
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiArgomento();
+          }
         }
         this.saltaSeparatori();
         this.aspetta(')', 'manca la parentesi chiusa');
@@ -436,7 +512,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ']') {
           elementi.push(this.espressione());
-          while (this.accetta(',')) { this.saltaSeparatori(); elementi.push(this.espressione()); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ']') break; // virgola finale (A14)
+            elementi.push(this.espressione());
+          }
         }
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
@@ -453,14 +533,18 @@ class Parser {
             coppie.push({ chiave, valore: this.espressione() });
           };
           leggiCoppia();
-          while (this.accetta(',')) { this.saltaSeparatori(); leggiCoppia(); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === '}') break; // virgola finale (A14)
+            leggiCoppia();
+          }
         }
         this.saltaSeparatori();
         this.aspetta('}', 'manca la graffa chiusa } del dizionario');
         return this.nodo({ tipo: 'dizionario', coppie }, t);
       }
       default:
-        throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
+        throw new ErroreDante(`non mi aspettavo ${this.descrivi(t)} qui`, t.span);
     }
   }
 }
@@ -490,7 +574,13 @@ function controllaProfonditaAST(istruzioni) {
 }
 
 function analizzaSintassi(sorgente, nomeFile, opzioni = {}) {
-  return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  try {
+    return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  } catch (e) {
+    // codice diagnostica stabile per classe (A11)
+    if (e instanceof ErroreDante && e.codice === 'dante.errore') e.codice = 'dante.sintassi';
+    throw e;
+  }
 }
 
 module.exports = { Parser, analizzaSintassi };

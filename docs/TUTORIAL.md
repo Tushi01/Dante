@@ -14,7 +14,7 @@ Provalo subito: apri `playground.html` nel browser, oppure da terminale:
 node dante.js esegui esempi/spesa.dante     # interprete
 node dante.js controlla esempi/voto.dante   # solo sintassi + tipi
 node dante.js costruisci esempi/spesa.dante # eseguibile nativo via C
-node dante.js versione                      # Dante 1.0.3
+node dante.js versione                      # Dante 1.2.0
 ```
 
 ## 1. Scrivi, variabili, chiedi
@@ -265,4 +265,4 @@ Poi nel codice: `importa "utilita/saluti.dante"`.
 - `SPECIFICA.md`: grammatica, tipi, semantica, strumenti, limiti onesti.
 - `docs/COMPATIBILITA.md`: versioni e processo di deprecazione.
 - `esempi/`: programmi completi, inclusi moduli e libreria standard.
-- `docs/ROADMAP_TECNICA.md`: dove sta andando Dante (prossimo: 1.0).
+- `docs/ROADMAP_TECNICA.md`: dove sta andando Dante.

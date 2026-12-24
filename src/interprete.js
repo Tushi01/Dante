@@ -10,6 +10,23 @@ const { controllaTipi } = require('./tipi.js');
 class Restituisci { constructor(valore) { this.valore = valore; } }
 class Salta {}
 class Fermati {}
+// esci(codice) di std/processo.dante: non è un errore del programma, è
+// la sua uscita normale con codice. L'interprete la segnala con questa
+// eccezione tipizzata (campo codiceUscita); la CLI la traduce nel codice
+// di uscita del processo, chi usa eseguiDante la cattura e legge il campo
+// (docs/API.md). Il nativo chiama exit(codice) dopo il flush.
+class UscitaDante extends Error {
+  constructor(codiceUscita, span) {
+    super(`uscita dal programma con codice ${codiceUscita}`);
+    this.name = 'UscitaDante';
+    this.codiceUscita = codiceUscita;
+    this.codice = 'dante.uscita';
+    this.span = span || null;
+    this.riga = span ? span.riga ?? null : null;
+    this.colonna = span ? span.colonna ?? null : null;
+    this.nomeFile = span ? span.nomeFile || null : null;
+  }
+}
 
 function nomeTipo(v) {
   if (v === null) return 'niente';
@@ -18,8 +35,12 @@ function nomeTipo(v) {
   if (v && v.__dante) return v.__dante;
   return { number: 'numero', string: 'testo', boolean: 'booleano' }[typeof v] || typeof v;
 }
-// profondità massima di stampa: i valori ciclici (struttura che contiene
-// se stessa via lista) si stampano con ... invece di girare per sempre
+// profondità massima di stampa (SPECIFICA): lista/dizionario/struttura/
+// enumerazione/esito consumano un livello per i valori contenuti, il
+// forse è trasparente (qui è il valore stesso o niente); oltre 100 il
+// valore composto diventa ..., niente/booleano sempre per intero. Così
+// i valori ciclici si stampano con ... invece di girare per sempre,
+// byte a byte come nel nativo (dante_stampa_prof)
 const PROFONDITA_STAMPA = 100;
 function inTesto(v, profondita = 0) {
   if (v === null) return 'niente';
@@ -41,6 +62,16 @@ function inTesto(v, profondita = 0) {
   return String(v); // formato numero: stessa regola del backend C (stile JS)
 }
 function caratteri(testo) { return [...testo]; } // punti di codice Unicode
+// Grammatica di numero()/numero_da_testo, identica al backend C:
+// decimale o inf/Infinity, spazi ai bordi; "nan" non è valido.
+// Restituisce null se il testo non è un numero.
+function analizzaNumeroTesto(x) {
+  const pulito = String(x).trim();
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
+      !/^[+-]?(Infinity|inf)$/i.test(pulito))
+    return null;
+  return Number(pulito.replace(/inf(inity)?$/i, 'Infinity'));
+}
 function confrontaTesti(a, b) {
   const ca = caratteri(a), cb = caratteri(b);
   for (let i = 0; i < Math.min(ca.length, cb.length); i++) {
@@ -49,19 +80,42 @@ function confrontaTesti(a, b) {
   }
   return ca.length - cb.length;
 }
-function uguali(sx, dx, profondita = 0) {
-  // liste, dizionari e strutture: identità (stesso oggetto), come le liste
-  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx;
-  if (sx instanceof Map || dx instanceof Map) return sx === dx;
-  if (sx && sx.__dante === 'struttura' || dx && dx.__dante === 'struttura') return sx === dx;
-  if (profondita > PROFONDITA_STAMPA) return false;
-  if (sx && sx.__dante === 'enumerazione' && dx && dx.__dante === 'enumerazione')
-    return sx.tipo === dx.tipo && sx.variante === dx.variante &&
-      sx.valori.length === dx.valori.length &&
-      sx.valori.every((v, i) => uguali(v, dx.valori[i], profondita + 1));
-  if (sx && sx.__dante === 'esito' && dx && dx.__dante === 'esito')
-    return sx.riuscito === dx.riuscito && uguali(sx.valore, dx.valore, profondita + 1);
-  return sx === dx;
+function uguali(sx, dx) {
+  // liste, dizionari e strutture: identità (stesso oggetto); enumerazioni
+  // ed esiti: contenuto, a qualunque profondità (niente limite 100: B12).
+  // Visita iterativa con coppie già viste (coinduttiva): valori profondi
+  // non usano lo stack JS, sottovalori condivisi non si riesaminano in
+  // modo esponenziale e un ciclo — possibile solo attraverso liste/
+  // dizionari/strutture, confrontati per identità — termina sempre.
+  const contenitore = (v) =>
+    !!v && (v.__dante === 'enumerazione' || v.__dante === 'esito');
+  if (!contenitore(sx) && !contenitore(dx)) return sx === dx;
+  const pila = [[sx, dx]];
+  const visitate = new Map(); // oggetto sx -> Set di oggetti dx
+  while (pila.length) {
+    const [a, b] = pila.pop();
+    if (a === b) continue;
+    const aEnum = !!a && a.__dante === 'enumerazione';
+    const bEnum = !!b && b.__dante === 'enumerazione';
+    const aEsito = !!a && a.__dante === 'esito';
+    const bEsito = !!b && b.__dante === 'esito';
+    if (!aEnum && !aEsito && !bEnum && !bEsito) {
+      if (a !== b) return false;
+      continue;
+    }
+    if (aEnum !== bEnum || aEsito !== bEsito) return false;
+    if (aEnum && (a.tipo !== b.tipo || a.variante !== b.variante ||
+        a.valori.length !== b.valori.length)) return false;
+    if (aEsito && a.riuscito !== b.riuscito) return false;
+    let visti = visitate.get(a);
+    if (!visti) { visti = new Set(); visitate.set(a, visti); }
+    if (visti.has(b)) continue;
+    visti.add(b);
+    if (aEnum)
+      for (let i = 0; i < a.valori.length; i++) pila.push([a.valori[i], b.valori[i]]);
+    else pila.push([a.valore, b.valore]);
+  }
+  return true;
 }
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
@@ -139,10 +193,29 @@ class Ambiente {
 // (src/backend-c.js); gli errori di file sono valori esito, mai eccezioni.
 // Nel browser (playground) il file system non c'è: le funzioni su file
 // restituiscono esito di errore, le altre funzionano.
+// Confine di input (C-09): il testo Dante è UTF-8 valido senza NUL.
+// Byte che arrivano da file/stdin (e, in futuro, argomenti) si decodificano
+// come TextDecoder non fatale: ogni sequenza UTF-8 invalida o troncata
+// diventa U+FFFD secondo le regole WHATWG, e anche il byte NUL diventa
+// U+FFFD invece di troncare. Il runtime C fa lo stesso
+// (dante_testo_sanitizzato). ignoreBOM: un BOM resta U+FEFF, come prima.
+function decodificaTestoInput(byte) {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(byte)
+    .replaceAll('\0', '\uFFFD');
+}
+// Stessa regola per testi già decodificati dal sistema (argomenti,
+// variabili d'ambiente, cartella corrente via Node): NUL e surrogati
+// solitari diventano U+FFFD, come i byte invalidi nel nativo (C-09).
+function sanitizzaTestoInput(testo) {
+  return [...String(testo)].map((c) => {
+    const cp = c.codePointAt(0);
+    return cp === 0 || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : c;
+  }).join('');
+}
 function fsNode() {
   try { return require('fs'); } catch { return null; }
 }
-function primitiveLibreria() {
+function primitiveLibreria(opzioniProcesso = {}) {
   const fs = fsNode();
   const successo = (valore) => ({ __dante: 'esito', riuscito: true, valore });
   const errore = (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio });
@@ -165,7 +238,7 @@ function primitiveLibreria() {
   return {
     _leggi_file: (percorso) => {
       if (!fs) return errore(`non riesco a leggere il file "${percorso}"`);
-      try { return successo(fs.readFileSync(percorso, 'utf8')); }
+      try { return successo(decodificaTestoInput(fs.readFileSync(percorso))); }
       catch { return errore(`non riesco a leggere il file "${percorso}"`); }
     },
     _scrivi_file: (percorso, contenuto) => {
@@ -182,7 +255,11 @@ function primitiveLibreria() {
     _elenca_cartella: (percorso) => {
       if (!fs) return errore(`non riesco a elencare la cartella "${percorso}"`);
       try {
-        return successo(fs.readdirSync(percorso).sort(confrontaTesti));
+        // nomi non UTF-8: Node li decodifica già con U+FFFD, come il
+        // sanitizzatore C su d_name; il NUL nei nomi è impossibile
+        return successo(fs.readdirSync(percorso)
+          .map((nome) => nome.replaceAll('\0', '\uFFFD'))
+          .sort(confrontaTesti));
       } catch { return errore(`non riesco a elencare la cartella "${percorso}"`); }
     },
     _crea_cartella: (percorso) => {
@@ -223,6 +300,28 @@ function primitiveLibreria() {
     _minimo: (a, b) => Math.min(a, b),
     _massimo: (a, b) => Math.max(a, b),
     _ora: () => Math.floor(Date.now() / 1000),
+    _ora_ms: () => Date.now(),
+    _logaritmo: (x) => Math.log(x),
+    _tangente: (x) => Math.tan(x),
+    _codice_carattere: (testo, nodo) => {
+      const primo = caratteri(testo)[0];
+      if (primo === undefined)
+        throw new ErroreDante('codice_carattere() vuole un testo non vuoto', nodo && nodo.span);
+      return primo.codePointAt(0);
+    },
+    _carattere_da_codice: (codice) => {
+      // NUL (0) escluso: il testo Dante non lo contiene (SPECIFICA);
+      // surrogati D800-DFFF non sono codepoint Unicode validi
+      if (!Number.isInteger(codice) || codice < 1 || codice > 0x10FFFF ||
+          (codice >= 0xD800 && codice <= 0xDFFF))
+        return errore(`codice carattere non valido: ${inTesto(codice)}`);
+      return successo(String.fromCodePoint(codice));
+    },
+    _numero_esito: (testo) => {
+      const valore = analizzaNumeroTesto(testo);
+      return valore === null
+        ? errore(`"${testo}" non è un numero valido`) : successo(valore);
+    },
     _aspetta: (secondi, nodo) => {
       // +Infinity è un errore, come nel nativo: aspettare per sempre
       // non è un'attesa. NaN e valori <= 0 non aspettano, in entrambi.
@@ -234,23 +333,139 @@ function primitiveLibreria() {
       while (Date.now() < fine) { /* blocca: vedi SPECIFICA */ }
       return null;
     },
+    // std/processo.dante: argomenti/ambiente/stderr/uscita/cartella.
+    // Nel playground argomenti è [] e l'ambiente è vuoto (nessun
+    // process); cartella_corrente è un errore runtime posizionato.
+    _argomenti: () => (opzioniProcesso.argomenti || [])
+      .map((a) => sanitizzaTestoInput(a)),
+    _variabile_ambiente: (nome) => {
+      if (!nome || nome.includes('=') || nome.includes('\0')) return null;
+      const ambiente = opzioniProcesso.ambiente !== undefined
+        ? opzioniProcesso.ambiente
+        : (typeof process !== 'undefined' && process.env ? process.env : {});
+      if (!Object.prototype.hasOwnProperty.call(ambiente, nome)) return null;
+      const valore = ambiente[nome];
+      return valore === undefined || valore === null
+        ? null : sanitizzaTestoInput(valore);
+    },
+    _scrivi_errore: (messaggio) => {
+      opzioniProcesso.scriviErrore(messaggio);
+      return null;
+    },
+    _esci: (codice, nodo) => {
+      if (!Number.isInteger(codice) || codice < 0 || codice > 255)
+        throw new ErroreDante(
+          `esci() vuole un codice intero tra 0 e 255, non ${inTesto(codice)}`,
+          nodo && nodo.span);
+      throw new UscitaDante(codice, nodo && nodo.span);
+    },
+    _cartella_corrente: (nodo) => {
+      try {
+        if (typeof process === 'undefined' || !process.cwd) throw new Error();
+        return sanitizzaTestoInput(process.cwd());
+      } catch {
+        throw new ErroreDante('non riesco a leggere la cartella corrente',
+          nodo && nodo.span);
+      }
+    },
     _inverti: (lista) => [...lista].reverse(),
+    // Array.sort e' stabile e O(n log n) (spec ES2019): stesso ordine del
+    // merge sort nativo; NaN per ultimo, NaN contro NaN pari (B8: prima
+    // tornava 1 anche tra due NaN, comparatore incoerente)
     _ordina: (lista) => [...lista].sort((a, b) =>
       typeof a === 'string' ? confrontaTesti(a, b)
-        : (Number.isNaN(a) ? 1 : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
+        : (Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1)
+          : Number.isNaN(b) ? -1 : a < b ? -1 : a > b ? 1 : 0)),
     _primo: (lista) => (lista.length ? lista[0] : null),
     _ultimo: (lista) => (lista.length ? lista[lista.length - 1] : null),
   };
 }
 
+// Limite di passi dell'interprete (C-14): default invariato, configurabile
+// con opzioni.limitePassi (la CLI lo legge da DANTE_LIMITE_PASSI; 0 =
+// nessun limite). Il playground non passa l'opzione: default. Il nativo
+// non ha nessun limite di passi.
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
+// Opzioni di eseguiDante/Interprete validate (revisione B/C): niente
+// coercizioni silenziose (argomenti "abc" iterato carattere per
+// carattere, limitePassi "10" o -1 che disattiva il limite senza
+// dirlo, ambiente con valori numero convertiti in testo...). Ogni
+// opzione presente deve avere il tipo documentato in docs/API.md,
+// altrimenti ErroreDante in italiano prima di eseguire nulla.
+// limitePassi: intero >= 0, oppure Infinity; 0 e Infinity valgono
+// entrambi "nessun limite" (0 e' la forma storica di CLI/env).
+function descriviOpzione(valore) {
+  if (valore === null) return 'null';
+  if (Array.isArray(valore)) return 'una lista';
+  return { string: 'un testo', number: 'un numero',
+    boolean: 'un booleano', function: 'una funzione',
+    object: 'un oggetto', undefined: 'undefined' }[typeof valore] ||
+    typeof valore;
+}
+function validaOpzioniInterprete(opzioni) {
+  if (!opzioni || typeof opzioni !== 'object' || Array.isArray(opzioni))
+    throw new ErroreDante(
+      `le opzioni di eseguiDante devono essere un oggetto, non ${descriviOpzione(opzioni)}`);
+  for (const nome of ['scrivi', 'scriviErrore', 'chiedi'])
+    if (opzioni[nome] !== undefined && typeof opzioni[nome] !== 'function')
+      throw new ErroreDante(
+        `opzioni.${nome} deve essere una funzione, non ${descriviOpzione(opzioni[nome])}`);
+  if (opzioni.traccia !== undefined && opzioni.traccia !== null &&
+      typeof opzioni.traccia !== 'function')
+    throw new ErroreDante(
+      `opzioni.traccia deve essere una funzione o null, non ${descriviOpzione(opzioni.traccia)}`);
+  if (opzioni.nomeFile !== undefined && typeof opzioni.nomeFile !== 'string')
+    throw new ErroreDante(
+      `opzioni.nomeFile deve essere un testo, non ${descriviOpzione(opzioni.nomeFile)}`);
+  if (opzioni.argomenti !== undefined) {
+    if (!Array.isArray(opzioni.argomenti))
+      throw new ErroreDante(
+        `opzioni.argomenti deve essere una lista di testi, non ${descriviOpzione(opzioni.argomenti)}`);
+    for (let i = 0; i < opzioni.argomenti.length; i++)
+      if (typeof opzioni.argomenti[i] !== 'string')
+        throw new ErroreDante(
+          `opzioni.argomenti[${i}] deve essere un testo, non ${descriviOpzione(opzioni.argomenti[i])}`);
+  }
+  if (opzioni.ambiente !== undefined) {
+    if (!opzioni.ambiente || typeof opzioni.ambiente !== 'object' ||
+        Array.isArray(opzioni.ambiente) || opzioni.ambiente instanceof Map)
+      throw new ErroreDante(
+        `opzioni.ambiente deve essere un oggetto nome -> testo, non ${descriviOpzione(opzioni.ambiente)}`);
+    for (const [nome, valore] of Object.entries(opzioni.ambiente))
+      if (typeof valore !== 'string')
+        throw new ErroreDante(
+          `opzioni.ambiente["${nome}"] deve essere un testo, non ${descriviOpzione(valore)}`);
+  }
+  if (opzioni.limitePassi !== undefined &&
+      opzioni.limitePassi !== Infinity &&
+      !(Number.isInteger(opzioni.limitePassi) && opzioni.limitePassi >= 0))
+    throw new ErroreDante(
+      'opzioni.limitePassi deve essere un intero >= 0 oppure Infinity ' +
+      `(0 e Infinity = nessun limite), non ${descriviOpzione(opzioni.limitePassi)}` +
+      (typeof opzioni.limitePassi === 'number' ? ` (${opzioni.limitePassi})` : ''));
+}
+
 class Interprete {
   constructor(opzioni = {}) {
-    this.scrivi = opzioni.scrivi || ((testo) => console.log(testo));
-    this.chiedi = opzioni.chiedi || (() => '');
+    validaOpzioniInterprete(opzioni);
+    this.scrivi = opzioni.scrivi !== undefined
+      ? opzioni.scrivi : ((testo) => console.log(testo));
+    this.scriviErrore = opzioni.scriviErrore !== undefined
+      ? opzioni.scriviErrore : ((testo) => {
+        if (typeof process !== 'undefined' && process.stderr)
+          process.stderr.write(testo + '\n');
+        else console.error(testo);
+      });
+    this.argomentiProgramma = opzioni.argomenti !== undefined
+      ? opzioni.argomenti : [];
+    this.ambiente = opzioni.ambiente; // undefined = ambiente del processo
+    this.chiedi = opzioni.chiedi !== undefined ? opzioni.chiedi : (() => '');
     this.passi = 0;
+    this.limitePassi = opzioni.limitePassi === undefined
+      ? LIMITE_PASSI
+      : opzioni.limitePassi === 0 ? Infinity : opzioni.limitePassi; // Infinity resta Infinity
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
@@ -263,19 +478,18 @@ class Interprete {
       lunghezza: (x) => (Array.isArray(x) || x instanceof Map ? (x.length ?? x.size) : caratteri(x).length),
       successo: (x) => ({ __dante: 'esito', riuscito: true, valore: x }),
       errore: (messaggio) => ({ __dante: 'esito', riuscito: false, valore: messaggio }),
+      // dizionario = Map JS: hash, ordine di inserimento, SameValueZero
+      // (NaN ritrovabile, -0/+0 stessa chiave) come l'indice nativo (B8)
       chiavi: (d) => [...d.keys()],
       contiene: (d, chiave) => d.has(chiave),
       rimuovi: (d, chiave) => d.delete(chiave),
       aggiungi: (lista, elemento) => { lista.push(elemento); return lista; },
       numero: (x, nodo) => {
         if (typeof x === 'number') return x;
-        const pulito = String(x).trim();
-        // stessa grammatica del backend C: decimale o inf/Infinity,
-        // spazi Unicode ai bordi (trim); "nan" è un errore in entrambi
-        if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(pulito) &&
-            !/^[+-]?(Infinity|inf)$/i.test(pulito))
+        const valore = analizzaNumeroTesto(x);
+        if (valore === null)
           throw new ErroreDante(`"${inTesto(x)}" non è un numero valido`, nodo && nodo.span);
-        return Number(pulito.replace(/inf(inity)?$/i, 'Infinity'));
+        return valore;
       },
       testo: (x) => inTesto(x),
       casuale: (min, max, nodo) => {
@@ -295,13 +509,22 @@ class Interprete {
           throw new ErroreDante(`verifica fallita: ${messaggio}`, nodo && nodo.span, null, 'dante.verifica');
         return null;
       },
-      ...primitiveLibreria(),
+      ...primitiveLibreria({
+        argomenti: this.argomentiProgramma,
+        ambiente: this.ambiente,
+        scriviErrore: this.scriviErrore,
+      }),
     };
     this.incorporate = inc;
   }
   passo(nodo) {
-    if (++this.passi > LIMITE_PASSI)
-      throw new ErroreDante('il programma gira da troppo tempo: forse un ciclo non finisce mai?', nodo && nodo.span);
+    if (++this.passi > this.limitePassi)
+      throw new ErroreDante(
+        `limite di passi dell'interprete superato (${this.limitePassi} passi): ` +
+        'è un limite dell\'interprete, non necessariamente un ciclo infinito; ' +
+        'alzalo con DANTE_LIMITE_PASSI=<n> (0 = nessun limite) oppure ' +
+        'compila in nativo con "dante costruisci"',
+        nodo && nodo.span);
   }
   eseguiIstruzioni(istruzioni) {
     if (istruzioni.definizioni) this.definizioni = istruzioni.definizioni;
@@ -560,12 +783,18 @@ class Interprete {
 }
 
 function eseguiDante(sorgente, opzioni = {}) {
+  validaOpzioniInterprete(opzioni); // prima di tutto: uso API sbagliato
   const righe = [];
   const istruzioni = controllaTipi(sorgente, opzioni.nomeFile, opzioni);
   const interprete = new Interprete({
-    scrivi: opzioni.scrivi || ((t) => righe.push(t)),
-    chiedi: opzioni.chiedi || (() => ''),
-    traccia: opzioni.traccia || null,
+    scrivi: opzioni.scrivi !== undefined
+      ? opzioni.scrivi : ((t) => righe.push(t)),
+    chiedi: opzioni.chiedi,
+    traccia: opzioni.traccia !== undefined ? opzioni.traccia : null,
+    limitePassi: opzioni.limitePassi,
+    argomenti: opzioni.argomenti,
+    ambiente: opzioni.ambiente,
+    scriviErrore: opzioni.scriviErrore,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;
@@ -573,5 +802,6 @@ function eseguiDante(sorgente, opzioni = {}) {
 
 module.exports = {
   Interprete, eseguiDante, inTesto, nomeTipo, valorePredefinito, raccogliSlot,
+  decodificaTestoInput, sanitizzaTestoInput, UscitaDante,
   LIMITE_PASSI, LIMITE_PROFONDITA,
 };

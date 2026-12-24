@@ -4,7 +4,8 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const os = require('os');
 const {
-  eseguiDante, generaC, generaIR, stampaIR, verificaIR, tokenizza,
+  eseguiDante, generaC, generaCDaIR, generaIR, stampaIR, verificaIR, tokenizza, ErroreDante,
+  scegliCompilatoreC,
 } = require('../dante.js');
 let passati = 0;
 let saltati = 0;
@@ -61,8 +62,9 @@ prova('indentazione libera, non significativa', () => assert.deepStrictEqual(
   esegui('se vero {\nscrivi "a"\n        scrivi "b"\n}'), ['a', 'b']));
 prova('errore testo non chiuso', () => assert.throws(
   () => esegui('scrivi "ciao'), /virgoletta/));
-prova('ciclo infinito fermato', () => assert.throws(
-  () => esegui('mentre vero {\n    x = 1\n}'), /troppo tempo/));
+prova('ciclo infinito fermato dal limite di passi', () => assert.throws(
+  () => esegui('mentre vero {\n    x = 1\n}'),
+  /limite di passi dell'interprete superato \(2000000 passi\).*DANTE_LIMITE_PASSI/));
 
 prova('tipi: annotazione corretta', () => assert.deepStrictEqual(
   esegui('voto: numero = 24\nscrivi voto'), ['24']));
@@ -344,13 +346,12 @@ prova('moduli: pubblica/privata, tipi pubblici, nativo', () => {
     // privata non visibile fuori dal modulo
     assert.throws(
       () => eseguiDante('importa "matematica.dante"\nscrivi quadrato(3)', { nomeFile: principale }),
-      /la funzione "quadrato" non esiste/);
+      /"quadrato" è privata in matematica\.dante/);
     assert.throws(
       () => eseguiDante('importa "matematica.dante"\nscrivi segreto', { nomeFile: principale }),
-      /la variabile "segreto" non esiste/);
+      /"segreto" è privata in matematica\.dante/);
     // nativo via CLI --compila (se c'è cc)
-    const cc = spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']);
-    if (!cc.error) {
+    if (scegliCompilatoreC().compilatore) {
       const exe = path.join(dir, 'principale');
       const compila = spawnSync('node',
         [path.join(__dirname, '..', 'dante.js'), '--compila', principale, exe],
@@ -588,6 +589,51 @@ prova('A1: verificatore IR rifiuta tipi non concreti e copie incoerenti', () => 
     elemento.tipo = 'testo'; elemento.valore = 'uno';
   })), /elemento testo in lista\[numero\]/);
 });
+// A5/A12 (matrice audit, corretti ma senza test permanente): il
+// verificatore IR rifiuta costanti incoerenti, parametro diverso dallo
+// slot locale e valori grezzi dove serve un forse (scrittura, ritorno,
+// argomento di chiamata); IR strutturalmente malformata è un
+// ErroreDante con codice, mai un TypeError JS.
+prova('A5/A12: verificatore IR rifiuta incoerenze e IR malformata', () => {
+  const muta = (codice, fn) => { const ir = generaIR(codice); fn(ir); return ir; };
+  for (const valore of ['uno', null, {}])
+    assert.throws(() => verificaIR(muta('x = 1\nscrivi x', (ir) => {
+      ir.funzioni[0].blocchi[0].istruzioni[0].valore = valore;
+    })), /costante .* incoerente col tipo numero/);
+  assert.throws(() => verificaIR(muta(
+    'funzione f(n: numero) -> numero { restituisci n }\nscrivi f(1)', (ir) => {
+      ir.funzioni.find((f) => f.nome === 'f').parametri[0].tipo = 'testo';
+    })), /parametro "n" di tipo testo ma slot locale di tipo numero/);
+  assert.throws(() => verificaIR(muta('x: forse numero = 1\nscrivi x', (ir) => {
+    const sv = ir.funzioni[0].blocchi[0].istruzioni
+      .filter((i) => i.op === 'scrivi_variabile')[1];
+    sv.operandi = ['%t2']; sv.tipiOperandi = ['numero'];
+  })), /scrittura di numero nello slot x di tipo forse numero/);
+  assert.throws(() => verificaIR(muta(
+    'funzione f() -> forse numero { restituisci 1 }\nscrivi f()', (ir) => {
+      const terminatore = ir.funzioni.find((f) => f.nome === 'f')
+        .blocchi[0].terminatore;
+      terminatore.valore = '%t1'; terminatore.tipoValore = 'numero';
+    })), /"f" restituisce numero invece di forse numero/);
+  assert.throws(() => verificaIR(muta(
+    'funzione g(n: forse numero) -> numero { restituisci oppure(n, 0) }\nscrivi g(1)',
+    (ir) => {
+      const chiamata = ir.funzioni.find((f) => f.principale)
+        .blocchi[0].istruzioni.find((i) => i.op === 'chiamata');
+      chiamata.operandi = ['%t1']; chiamata.tipiOperandi = ['numero'];
+    })), /argomento 1 di g: numero invece di forse numero/);
+  const malformate = [
+    { globali: [], funzioni: [null] },
+    { globali: [], funzioni: [{ nome: 'principale', parametri: [],
+      tipoRestituito: 'niente', locali: [], principale: true }] },
+    muta('scrivi 1', (ir) => {
+      ir.funzioni.push(JSON.parse(JSON.stringify(ir.funzioni[0])));
+    }),
+  ];
+  for (const ir of malformate)
+    assert.throws(() => verificaIR(ir),
+      (e) => e instanceof ErroreDante && e.codice === 'dante.ir-non-valida');
+});
 prova('A1: pubblica determinata nel modulo resta valida', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-a1-'));
   try {
@@ -602,6 +648,514 @@ prova('A1: pubblica determinata nel modulo resta valida', () => {
       () => eseguiDante(fs.readFileSync(main, 'utf8'), { nomeFile: main }),
       /è pubblica ma il suo tipo non è determinato nel modulo/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// N1 (1.1.1): la chiave di un dizionario vuoto ha un dominio ristretto
+// (testo|numero|booleano) validato al legame della metavariabile, come
+// letterale e annotazione: errore statico italiano posizionato in
+// controlla/esegui/ir, mai errore interno del verificatore IR.
+const n1Rifiutati = [
+  ['scrittura chiave lista', 'd = {}\nd[[1]] = "uno"'],
+  ['alias', 'd = {}\naltro = d\naltro[[1]] = "uno"'],
+  ['lettura vincola', 'd = {}\nscrivi oppure(d[[1]], "x")'],
+  ['chiave niente', 'd = {}\nd[niente] = 1'],
+  ['chiave dizionario annidato', 'd = {}\naltro = {}\nd[altro] = 1'],
+  ['chiave struttura', 'struttura P { x: numero }\nd = {}\nd[P(x: 1)] = 1'],
+  ['chiave esito', 'd = {}\nd[successo(1)] = 1'],
+  ['chiave forse', 'x: forse numero = 1\nd = {}\nd[x] = 1'],
+  ['via funzione', 'funzione riempi(d: dizionario[testo, numero]) { d["a"] = 1 }\nd = {}\nriempi(d)\nd[[1]] = 2'],
+  ['contiene chiave lista', 'd = {}\nscrivi contiene(d, [1])'],
+  ['chiavi vincola', 'd = {}\naggiungi(chiavi(d), [1])'],
+  ['chiave da elemento vuoto', 'x = []\nd = {x[0]: 1}\naggiungi(x, [1])'],
+  ['per sulle chiavi', 'd = {}\nper k in d { aggiungi(k, 1) }'],
+];
+for (const [nome, codice] of n1Rifiutati)
+  prova(`N1 rifiutato: ${nome}`, () => {
+    assert.throws(() => esegui(codice),
+      /Riga \d+, colonna \d+: la chiave di (un|questo) dizionario deve essere/);
+    assert.throws(() => generaIR(codice), /la chiave di (un|questo) dizionario/);
+  });
+prova('N1: chiave scalare su dizionario vuoto resta valida', () => {
+  assert.deepStrictEqual(esegui('d = {}\nd[1] = "uno"\nscrivi oppure(d[1], "")'), ['uno']);
+  assert.deepStrictEqual(esegui('d = {}\nd[vero] = 1\nscrivi chiavi(d)'), ['[vero]']);
+  assert.ok(generaC('d = {}\nd["a"] = 1\nscrivi d').includes('int main'));
+});
+// A12/A5 (1.1.1): verificatore IR su IR mutata a mano (promozione
+// sonda 50): invarianti strutturali e malformazioni = ErroreDante
+// italiano, mai TypeError JS; costante incoerente, parametro != slot e
+// forse implicito in scrittura/ritorno/chiamata rifiutati.
+prova('A12/A5: verificatore IR rifiuta IR invalida o malformata', () => {
+  const ricco = [
+    'struttura Persona { nome: testo',
+    '    eta: numero }',
+    'enumerazione Forma { Cerchio(numero)',
+    '    Etichetta(testo) }',
+    'funzione saluta(p: Persona) -> testo { restituisci p.nome }',
+    'persona = Persona(nome: "Tushi", eta: 20)',
+    'forma = Forma.Cerchio(3)',
+    'scegli forma {',
+    '    caso Forma.Cerchio(r) { scrivi r }',
+    '    caso Forma.Etichetta(t) { scrivi t }',
+    '}',
+    'scrivi saluta(persona)',
+  ].join('\n');
+  const muta = (fn, codice = ricco) => {
+    const ir = structuredClone(generaIR(codice));
+    fn(ir);
+    return ir;
+  };
+  const principale = (ir) => ir.funzioni.find((f) => f.principale);
+  const tutteIstruzioni = (ir) =>
+    ir.funzioni.flatMap((f) => f.blocchi.flatMap((b) => b.istruzioni));
+  const casi = [
+    ['due principale', muta((ir) => ir.funzioni.push(structuredClone(principale(ir))))],
+    ['principale con parametri', muta((ir) => principale(ir).parametri.push({ nome: 'x', tipo: 'numero' }))],
+    ['principale con ritorno numero', muta((ir) => { principale(ir).tipoRestituito = 'numero'; })],
+    ['struttura duplicata', muta((ir) => ir.definizioni.strutture.push(structuredClone(ir.definizioni.strutture[0])))],
+    ['campi duplicati', muta((ir) => ir.definizioni.strutture[0].campi.push({ nome: 'eta', tipo: 'numero' }))],
+    ['enumerazione senza varianti', muta((ir) => { ir.definizioni.enumerazioni[0].varianti = []; })],
+    ['variante duplicata', muta((ir) => ir.definizioni.enumerazioni[0].varianti.push({ nome: 'Cerchio', tipi: [] }))],
+    ['struttura ricorsiva diretta', muta((ir) => ir.definizioni.strutture.push(
+      { nome: 'Nodo', campi: [{ nome: 'figlio', tipo: 'Nodo' }] }))],
+    ['variante_valore altra variante', muta((ir) => {
+      tutteIstruzioni(ir).find((i) => i.op === 'variante_valore').indiceVariante = 1;
+    })],
+    ['variante_valore senza indiceVariante', muta((ir) => {
+      delete tutteIstruzioni(ir).find((i) => i.op === 'variante_valore').indiceVariante;
+    })],
+    ['salto ingresso da ingresso', irMinima([{
+      nome: 'ingresso', istruzioni: [],
+      terminatore: { tipo: 'salto', destinazione: 'ingresso' },
+    }])],
+    ['op struttura campi sbagliati', muta((ir) => {
+      tutteIstruzioni(ir).find((i) => i.op === 'struttura').campi = ['sbagliato', 'eta'];
+    })],
+    ['op struttura campi invertiti', muta((ir) => {
+      tutteIstruzioni(ir).find((i) => i.op === 'struttura').campi = ['eta', 'nome'];
+    })],
+    ['funzione null', muta((ir) => ir.funzioni.push(null))],
+    ['istruzione null', muta((ir) => principale(ir).blocchi[0].istruzioni.push(null))],
+    ['operandi non array', muta((ir) => { principale(ir).blocchi[0].istruzioni[0].operandi = '%t1'; })],
+    ['blocchi mancanti', muta((ir) => { delete principale(ir).blocchi; })],
+    ['blocchi vuoti', muta((ir) => { principale(ir).blocchi = []; })],
+    ['terminatore non oggetto', muta((ir) => { principale(ir).blocchi[0].terminatore = 'fine'; })],
+    ['globali non array', muta((ir) => { ir.globali = {}; })],
+    ['costante testo incoerente', muta((ir) => {
+      const c = tutteIstruzioni(ir).find((i) => i.op === 'costante' && i.tipo === 'numero');
+      c.valore = 'uno';
+    })],
+    ['costante null incoerente', muta((ir) => {
+      const c = tutteIstruzioni(ir).find((i) => i.op === 'costante' && i.tipo === 'numero');
+      c.valore = null;
+    })],
+    ['costante oggetto incoerente', muta((ir) => {
+      const c = tutteIstruzioni(ir).find((i) => i.op === 'costante' && i.tipo === 'testo');
+      c.valore = { x: 1 };
+    })],
+    ['parametro diverso da slot', muta((ir) => {
+      const f = ir.funzioni.find((fn) => fn.nome === 'saluta');
+      f.locali.find((l) => l.nome === 'p').tipo = 'numero';
+    })],
+    ['forse implicito in scrittura', muta((ir) => {
+      const istr = principale(ir).blocchi[0].istruzioni;
+      const c = istr.find((i) => i.op === 'costante' && i.tipo === 'forse numero');
+      c.tipo = 'numero'; c.valore = 1;
+      const s = istr.find((i) => i.op === 'scrivi_variabile' && i.nome === 'x');
+      s.tipiOperandi = ['numero'];
+    }, 'x: forse numero = niente\nscrivi x')],
+    ['forse implicito in ritorno', muta((ir) => {
+      const f = ir.funzioni.find((fn) => fn.nome === 'f');
+      const blocco = f.blocchi.find((b) => b.terminatore.tipo === 'restituisci' && b.terminatore.valore);
+      const crea = blocco.istruzioni.find((i) => i.op === 'crea_forse');
+      blocco.terminatore.valore = crea.operandi[0];
+      blocco.terminatore.tipoValore = 'numero';
+    }, 'funzione f() -> forse numero { restituisci 1 }\nscrivi f()')],
+    ['forse implicito in chiamata', muta((ir) => {
+      const istr = principale(ir).blocchi.flatMap((b) => b.istruzioni);
+      const chiamata = istr.find((i) => i.op === 'chiamata');
+      const crea = istr.find((i) => i.op === 'crea_forse');
+      chiamata.operandi = [crea.operandi[0]];
+      chiamata.tipiOperandi = ['numero'];
+    }, 'funzione g(x: forse numero) -> numero { restituisci oppure(x, 0) }\nscrivi g(1)')],
+  ];
+  for (const [nome, ir] of casi)
+    assert.throws(() => verificaIR(ir),
+      (e) => e instanceof ErroreDante && /IR non valida:/.test(e.message), nome);
+  for (const malformata of [null, undefined, 'ir', 42, [], {}, { funzioni: 'x' }])
+    assert.throws(() => verificaIR(malformata),
+      (e) => e instanceof ErroreDante && /IR non valida:/.test(e.message));
+  assert.strictEqual(verificaIR(generaIR(ricco)), true);
+});
+// Revisione indipendente A: la forma di domanda/span/nomi/temporanei/
+// costanti testo e' validata prima del backend C (niente C invalido,
+// injection o segfault da IR a mano via generaCDaIR)
+prova('IR: domanda/span/temporanei/blocchi/costanti ostili rifiutati', () => {
+  const codice = 'x = chiedi "nome?"\nse x == "a" { scrivi "ciao" } altrimenti { scrivi x }';
+  const muta = (fn) => {
+    const ir = structuredClone(generaIR(codice));
+    fn(ir, ir.funzioni.find((f) => f.principale));
+    return ir;
+  };
+  const istruzioni = (ir) =>
+    ir.funzioni.flatMap((f) => f.blocchi.flatMap((b) => b.istruzioni));
+  const casi = [
+    ['domanda numero', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'chiedi').domanda = 42; })],
+    ['domanda null', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'chiedi').domanda = null; })],
+    ['domanda oggetto', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'chiedi').domanda = {}; })],
+    ['domanda con NUL', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'chiedi').domanda = 'a\0b'; })],
+    ['costante testo con NUL', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'costante' && i.tipo === 'testo')
+        .valore = 'a\0b'; })],
+    ['costante testo con surrogato solitario', muta((ir) => {
+      istruzioni(ir).find((i) => i.op === 'costante' && i.tipo === 'testo')
+        .valore = 'a\ud800b'; })],
+    ['temporaneo risultato iniettabile', muta((ir) => {
+      istruzioni(ir).find((i) => i.risultato).risultato = '%t1; evil()'; })],
+    ['temporaneo operando con newline', muta((ir) => {
+      istruzioni(ir).find((i) => i.operandi.length).operandi[0] =
+        '%t1\nsystem("id")'; })],
+    ['blocco con nome iniettabile', muta((ir, principale) => {
+      principale.blocchi[1].nome = 'b; evil'; })],
+    ['destinazione salto iniettabile', muta((ir, principale) => {
+      principale.blocchi[0].terminatore.vero = 'b; evil'; })],
+    ['span riga stringa con newline', muta((ir) => {
+      istruzioni(ir)[0].span = { riga: '1\nsystem("id")', colonna: 1 }; })],
+    ['span colonna negativa', muta((ir) => {
+      istruzioni(ir)[0].span = { riga: 1, colonna: -1 }; })],
+    ['span nomeFile non testo', muta((ir) => {
+      istruzioni(ir)[0].span = { riga: 1, colonna: 1, nomeFile: 42 }; })],
+    ['span terminatore riga frazionaria', muta((ir, principale) => {
+      principale.blocchi[0].terminatore.span = { riga: 1.5, colonna: 1 }; })],
+  ];
+  for (const [nome, ir] of casi) {
+    assert.throws(() => verificaIR(ir),
+      (e) => e instanceof ErroreDante && /IR non valida:/.test(e.message), nome);
+    assert.throws(() => generaCDaIR(ir),
+      (e) => e instanceof ErroreDante, nome + ' (backend)');
+  }
+  // getter ostile che lancia un Error generico: ErroreDante italiano
+  const ostile = muta(() => {});
+  Object.defineProperty(ostile, 'funzioni', {
+    get() { throw new Error('boom generico'); },
+  });
+  assert.throws(() => verificaIR(ostile),
+    (e) => e instanceof ErroreDante && /IR non valida:/.test(e.message) &&
+      !/boom/.test(e.message));
+  // domanda assente (undefined) resta valida e genera dante_chiedi("")
+  const senzaDomanda = muta((ir) => {
+    delete istruzioni(ir).find((i) => i.op === 'chiedi').domanda; });
+  assert.strictEqual(verificaIR(senzaDomanda), true);
+  assert.ok(generaCDaIR(senzaDomanda).includes('dante_chiedi("")'));
+  // nomeFile ostile nelle opzioni del backend
+  assert.throws(() => generaCDaIR(generaIR(codice), { nomeFile: 42 }),
+    (e) => e instanceof ErroreDante);
+});
+// A9 (1.1.1): il restringimento forse attraversa "altrimenti se" e
+// "altrimenti" (negazione di tutte le condizioni precedenti)
+prova('A9: altrimenti se restringe forse', () => {
+  const codice = (x) => `x: forse numero = ${x}\n` +
+    'se x == niente { scrivi "assente" } altrimenti se x > 5 { scrivi "grande", x + 1 } ' +
+    'altrimenti { scrivi "piccolo", x + 1 }';
+  assert.deepStrictEqual(esegui(codice('niente')), ['assente']);
+  assert.deepStrictEqual(esegui(codice('7')), ['grande 8']);
+  assert.deepStrictEqual(esegui(codice('3')), ['piccolo 4']);
+  assert.ok(generaC(codice('7')).includes('int main'));
+  // catena più lunga e condizione composta con e
+  assert.deepStrictEqual(esegui(
+    'x: forse numero = 7\nse x == niente { scrivi 0 } altrimenti se x > 10 { scrivi 1 } ' +
+    'altrimenti se x > 5 e x < 10 { scrivi x } altrimenti { scrivi 2 }'), ['7']);
+});
+prova('A9: negativi, riassegnazione invalida il restringimento', () => {
+  // nel ramo dove x è niente non si può usarlo come numero
+  assert.throws(() => esegui(
+    'x: forse numero = niente\nse x != niente { scrivi x } altrimenti se x > 5 { scrivi x }'),
+    /potrebbe essere niente/);
+  // riassegnare niente dentro il ramo ristretto torna forse
+  assert.throws(() => esegui(
+    'x: forse numero = 7\nse x == niente { scrivi 0 } altrimenti { x = niente\nscrivi x + 1 }'),
+    /potrebbe essere niente/);
+  // riassegnazione nel primo ramo non invalida gli altri rami
+  assert.deepStrictEqual(esegui(
+    'x: forse numero = 7\nse x == niente { x = 1\nscrivi x } altrimenti se x > 5 { scrivi x + 1 }'),
+    ['8']);
+});
+// A10 (1.1.1): identificatori Unicode (greco, NFD normalizzato NFC),
+// carattere invalido con codepoint e senza invisibili nel messaggio
+prova('A10: nomi greci e NFD accettati, stesso nome NFC/NFD', () => {
+  assert.deepStrictEqual(esegui('α = 2\nβ = 3\nscrivi α + β'), ['5']);
+  assert.deepStrictEqual(esegui('funzione Δ(n: numero) -> numero { restituisci n * 2 }\nscrivi Δ(21)'), ['42']);
+  const nfd = 'citta\u0300 = "Roma"\nscrivi città';
+  assert.deepStrictEqual(esegui(nfd), ['Roma']);
+  assert.deepStrictEqual(esegui('città = "Roma"\nscrivi citta\u0300'), ['Roma']);
+  assert.ok(generaC('α = 2\nscrivi α').includes('int main'));
+});
+prova('A10: carattere invalido con codepoint, niente invisibili', () => {
+  assert.throws(() => esegui('x = 1 \u0301'), /carattere non riconosciuto \(U\+0301\)/);
+  assert.throws(() => esegui('scrivi \u{1F600}'), /carattere non riconosciuto: "\u{1F600}" \(U\+1F600\)/u);
+  assert.throws(() => esegui('x = 1 $ 2'), /carattere non riconosciuto: "\$" \(U\+0024\)/);
+});
+// A11 (1.1.1): codici diagnostica per classe, posizione sull'argomento,
+// messaggi senza token interni (FINE_RIGA/FINE)
+prova('A11: codici diagnostica per classe', () => {
+  const codiceDi = (codice) => {
+    try { esegui(codice); } catch (e) { return e.codice; }
+    throw new Error('nessun errore per: ' + codice);
+  };
+  assert.strictEqual(codiceDi('se vero scrivi 1'), 'dante.sintassi');
+  assert.strictEqual(codiceDi('x = "non chiuso'), 'dante.sintassi');
+  assert.strictEqual(codiceDi('x: numero = "a"'), 'dante.tipo');
+  assert.strictEqual(codiceDi('scrivi pippo'), 'dante.nome-non-definito');
+  assert.strictEqual(codiceDi('scrivi pippo()'), 'dante.nome-non-definito');
+  assert.strictEqual(codiceDi('x: pippo = 5'), 'dante.nome-non-definito');
+  assert.strictEqual(codiceDi('x = 1 / 0'), 'dante.errore');
+  assert.throws(() => verificaIR(null),
+    (e) => e.codice === 'dante.ir-non-valida');
+});
+prova('A11: errore argomento posizionato sull\'argomento', () => {
+  assert.throws(
+    () => esegui('funzione doppio(n: numero) -> numero { restituisci n * 2 }\nscrivi doppio("due")'),
+    /Riga 2, colonna 15: argomento 1 di "doppio": serve numero, hai dato testo/);
+  assert.throws(() => esegui('scrivi lunghezza(5)'),
+    /Riga 1, colonna 18: lunghezza\(\) vuole/);
+  assert.throws(() => esegui('x = [1]\naggiungi(x, "due")'),
+    /Riga 2, colonna 13: la lista è di tipo/);
+});
+prova('A11: niente token interni nei messaggi di sintassi', () => {
+  assert.throws(() => esegui('scrivi 1 +\nscrivi 2'),
+    (e) => /non mi aspettavo la fine della riga qui/.test(e.message) &&
+      !/FINE_RIGA|FINE/.test(e.message));
+  assert.throws(() => esegui('funzione f('),
+    (e) => !/FINE_RIGA|FINE/.test(e.message));
+});
+// A13 (1.1.1): chiavi duplicate, escape veri, letterale enorme
+prova('A13: chiave letterale duplicata è errore statico', () => {
+  assert.throws(() => esegui('d = {"a": 1, "a": 2}'),
+    /Riga 1, colonna 14: chiave duplicata nel dizionario: "a"/);
+  assert.throws(() => esegui('d = {1: "uno", 1: "due"}'), /chiave duplicata/);
+  assert.throws(() => esegui('d = {vero: 1, vero: 2}'), /chiave duplicata/);
+  // chiavi calcolate duplicate: runtime, sostituisce come prima
+  assert.deepStrictEqual(esegui('k = "a"\nd = {k: 1}\nd[k] = 2\nscrivi d'), ['{a: 2}']);
+});
+prova('A13: escape veri e escape ignoti rifiutati', () => {
+  assert.deepStrictEqual(esegui('scrivi lunghezza("a\\rb"), lunghezza("a\\tb"), "a\\\\b", "a\\"b"'),
+    ['3 3 a\\b a"b']);
+  assert.throws(() => esegui('scrivi "a\\xb"'),
+    /Riga 1, colonna 10: escape non riconosciuto "\\x"/);
+  assert.throws(() => esegui('scrivi "a\\0b"'), /escape non riconosciuto "\\0"/);
+});
+prova('lexer: CR grezzo in un letterale testo è a capo come LF', () => {
+  assert.throws(() => esegui('scrivi "a\rb"'), /testo non chiuso/);
+  assert.throws(() => esegui('scrivi "a\r\nb"'), /testo non chiuso/);
+  assert.throws(() => esegui('scrivi "a\nb"'), /testo non chiuso/);
+  // l'escape \r resta il modo per scrivere un CR nel testo
+  assert.deepStrictEqual(esegui('scrivi lunghezza("a\\rb")'), ['3']);
+});
+prova('A13: letterale oltre il massimo double è errore statico', () => {
+  assert.throws(() => esegui('x = ' + '9'.repeat(400)),
+    /Riga 1, colonna 5: numero troppo grande/);
+  assert.deepStrictEqual(esegui('scrivi 1000000000000000000000'), ['1e+21']);
+});
+// A14 (1.1.1): generics rimandati detti, CR solo, virgola finale, %=
+prova('A14: generics rifiutati dicendo che sono rimandati', () => {
+  for (const codice of [
+    'funzione primo[T](l: lista[T]) -> T { restituisci l[0] }',
+    'struttura Scatola[T] { valore: T }',
+    'enumerazione Esito[T] { Ok(T) }',
+    'x: Scatola[numero] = niente',
+  ])
+    assert.throws(() => esegui(codice), /tipi generici definiti dall'utente.*sono rimandati/);
+});
+prova('A14: CR solo come fine riga, CRLF invariato', () => {
+  assert.deepStrictEqual(esegui('x = 1\rscrivi x + 1\r'), ['2']);
+  assert.deepStrictEqual(esegui('# commento\rx = 2\rscrivi x'), ['2']);
+  assert.deepStrictEqual(esegui('x = 1\r\nscrivi x + 1\r\n'), ['2']);
+  assert.throws(() => esegui('x = 1\rscrivi pippo'), /Riga 2, colonna 8/);
+});
+prova('A14: virgola finale e operatore %=', () => {
+  assert.deepStrictEqual(esegui(
+    'x = [1, 2,]\nd = {"a": 1,}\nfunzione f(a: numero,) -> numero { restituisci a }\n' +
+    'scrivi x, d, f(3,)'), ['[1, 2] {a: 1} 3']);
+  assert.deepStrictEqual(esegui('x = 10\nx %= 3\nscrivi x'), ['1']);
+  assert.deepStrictEqual(esegui('l = [10]\nl[0] %= 4\nscrivi l'), ['[2]']);
+  assert.ok(generaC('x = 10\nx %= 3\nscrivi x').includes('int main'));
+});
+prova('N1: dominio ordinabile di _ordina validato al legame', () => {
+  assert.throws(() => esegui('x = []\n_ordina(x)\naggiungi(x, vero)'),
+    /"ordina" ordina liste di numeri o di testi, non booleano/);
+  assert.deepStrictEqual(esegui('x = []\naggiungi(x, 2)\naggiungi(x, 1)\nscrivi _ordina(x)'), ['[1, 2]']);
+});
+
+// ---------- Milestone D: alias moduli, ri-esportazione, leak privati ----------
+prova('D alias: qualificati, collisione massimo evitata, tipi annotati', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-alias-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a.dante'), [
+      'pubblica funzione massimo(x: numero, y: numero) -> numero { restituisci x }',
+      'pubblica struttura Punto { x: numero',
+      '    y: numero }',
+      'pubblica enumerazione Colore { Rosso',
+      '    Verde(numero) }',
+      'pubblica costante LIMITE = 10',
+      'pubblica contatore = 1',
+    ].join('\n'));
+    fs.writeFileSync(path.join(dir, 'b.dante'),
+      'pubblica funzione massimo(x: numero, y: numero) -> numero { restituisci y }\n' +
+      'pubblica costante LIMITE = 20\n');
+    const principale = path.join(dir, 'principale.dante');
+    assert.deepStrictEqual(eseguiDante([
+      'importa "a.dante" come a',
+      'importa "b.dante" come b',
+      'p: a.Punto = a.Punto(x: 3, y: 4)',
+      'c: a.Colore = a.Colore.Verde(5)',
+      'a.contatore += 1',
+      'scrivi a.massimo(1, 2), b.massimo(1, 2), a.LIMITE, b.LIMITE, p.x, a.contatore',
+      'scegli c { caso a.Colore.Rosso { scrivi 0 } caso a.Colore.Verde(v) { scrivi v } }',
+    ].join('\n'), { nomeFile: principale }), ['1 2 10 20 3 2', '5']);
+    // i nomi alias non entrano nello spazio piatto
+    assert.throws(() => eseguiDante(
+      'importa "a.dante" come a\nscrivi massimo(1, 2)', { nomeFile: principale }),
+      /la funzione "massimo" non esiste/);
+    // costante qualificata non riassegnabile; alias duplicato/conflitto
+    assert.throws(() => eseguiDante(
+      'importa "a.dante" come a\na.LIMITE = 3', { nomeFile: principale }),
+      /"a\.LIMITE" è una costante/);
+    assert.throws(() => eseguiDante(
+      'importa "a.dante" come a\nimporta "b.dante" come a', { nomeFile: principale }),
+      /alias "a" duplicato/);
+    assert.throws(() => eseguiDante(
+      'importa "a.dante" come massimo\nmassimo = 3\nscrivi massimo.LIMITE',
+      { nomeFile: principale }), /alias "massimo" collide/);
+    // import piatto invariato, collisione piatta resta errore
+    assert.deepStrictEqual(eseguiDante(
+      'importa "a.dante"\nscrivi massimo(1, 2), LIMITE', { nomeFile: principale }),
+      ['1 10']);
+    assert.throws(() => eseguiDante(
+      'importa "a.dante"\nimporta "b.dante"\nscrivi massimo(1, 2)',
+      { nomeFile: principale }), /esportato da due moduli/);
+    // std con alias (anche alias "testo", nome riservato come funzione)
+    assert.deepStrictEqual(eseguiDante(
+      'importa "std/matematica.dante" come matematica\n' +
+      'importa "std/testo.dante" come testo\n' +
+      'scrivi matematica.massimo(3, 7), testo.maiuscolo("ciao"), testo(42)',
+      { nomeFile: principale }), ['7 CIAO 42']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+prova('D leak: tipo/funzione/variabile privati non nominabili indovinando il prefisso', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-leak-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a.dante'), [
+      'struttura Segreto { x: numero }',
+      'enumerazione Nascosto { Uno }',
+      'funzione segreta() -> numero { restituisci 9 }',
+      'segreto_valore = 9',
+      'pubblica funzione pubblica_f() -> numero { restituisci 2 }',
+    ].join('\n'));
+    const principale = path.join(dir, 'principale.dante');
+    for (const codice of [
+      'importa "a.dante"\nx: lista[a.Segreto] = []\nscrivi lunghezza(x)',
+      'importa "a.dante"\nx: forse a.Segreto = niente\nscrivi x',
+      'importa "a.dante" come a\nx: a.Segreto = a.Segreto(x: 1)',
+      'importa "a.dante"\nscrivi a.segreta()',
+      'importa "a.dante" come a\nscrivi a.segreta()',
+      'importa "a.dante"\nscrivi a.segreto_valore',
+      'importa "a.dante"\nscrivi a.Nascosto.Uno',
+      'importa "a.dante"\nscrivi segreta()',
+    ])
+      assert.throws(() => eseguiDante(codice, { nomeFile: principale }),
+        /è privata in a\.dante/, codice);
+    // qualificato su nome che non è un alias dichiarato
+    assert.throws(() => eseguiDante(
+      'importa "a.dante"\nscrivi a.pubblica_f()', { nomeFile: principale }),
+      /"a" non è un alias di modulo dichiarato/);
+    assert.throws(() => eseguiDante(
+      'scrivi pippo.f()', { nomeFile: principale }),
+      /"pippo" non è un alias di modulo dichiarato/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+prova('D ri-esportazione: pubblica importa piatto e come namespace', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-riesporta-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'a.dante'),
+      'pubblica funzione massimo(x: numero, y: numero) -> numero { restituisci x }\n' +
+      'pubblica struttura Punto { x: numero }\n');
+    fs.writeFileSync(path.join(dir, 'b.dante'),
+      'pubblica funzione massimo(x: numero, y: numero) -> numero { restituisci y }\n');
+    fs.writeFileSync(path.join(dir, 'facciata.dante'),
+      'pubblica importa "a.dante"\npubblica importa "b.dante" come b\n');
+    const principale = path.join(dir, 'principale.dante');
+    assert.deepStrictEqual(eseguiDante(
+      'importa "facciata.dante" come f\np: f.Punto = f.Punto(x: 1)\n' +
+      'scrivi f.massimo(1, 2), f.b.massimo(1, 2), p.x',
+      { nomeFile: principale }), ['1 2 1']);
+    assert.deepStrictEqual(eseguiDante(
+      'importa "facciata.dante"\nscrivi massimo(1, 2), b.massimo(1, 2)',
+      { nomeFile: principale }), ['1 2']);
+    // transitivo piatto invariato; alias incapsula le dipendenze piatte
+    fs.writeFileSync(path.join(dir, 'base.dante'),
+      'pubblica funzione valore() -> numero { restituisci 7 }\n');
+    fs.writeFileSync(path.join(dir, 'mezzo.dante'),
+      'importa "base.dante"\npubblica funzione doppio() -> numero { restituisci valore() * 2 }\n');
+    fs.writeFileSync(path.join(dir, 'altro.dante'),
+      'pubblica funzione valore() -> numero { restituisci 99 }\n');
+    assert.deepStrictEqual(eseguiDante(
+      'importa "mezzo.dante"\nscrivi doppio(), valore()', { nomeFile: principale }),
+      ['14 7']);
+    assert.deepStrictEqual(eseguiDante(
+      'importa "mezzo.dante" come m\nimporta "altro.dante"\nscrivi m.doppio(), valore()',
+      { nomeFile: principale }), ['14 99']);
+    // locale omonima di una globale dichiarata dopo la funzione: lecita
+    assert.deepStrictEqual(eseguiDante(
+      'funzione f() -> numero { valore = 1\n    restituisci valore }\n' +
+      'valore = 2\nscrivi f(), valore'), ['1 2']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- Milestone D: costanti contestuali ----------
+prova('D costanti: globale, locale, annotata, contenuto mutabile', () => {
+  assert.deepStrictEqual(esegui([
+    'costante LIMITE = 100',
+    'costante nome: testo = "Tushi"',
+    'costante voti = []',
+    'aggiungi(voti, 30)',
+    'voti[0] += 1',
+    'funzione leggi() -> numero { restituisci LIMITE }',
+    'funzione locale() -> numero { costante x = 4\n restituisci x }',
+    'scrivi LIMITE, nome, voti, leggi(), locale()',
+  ].join('\n')), ['100 Tushi [31] 100 4']);
+  // forse costante si restringe come una variabile
+  assert.deepStrictEqual(esegui(
+    'costante x: forse numero = 7\nse x != niente { scrivi x + 1 }'), ['8']);
+  // parametro omonimo di una costante globale la nasconde (riassegnabile)
+  assert.deepStrictEqual(esegui([
+    'costante base = 10',
+    'funzione ombra(base: numero) -> numero { base += 1\n restituisci base }',
+    'scrivi ombra(3), base',
+  ].join('\n')), ['4 10']);
+});
+prova('D costanti: riassegnazione, +=, per, cattura, ridichiarazione rifiutati', () => {
+  for (const codice of [
+    'costante x = 1\nx = 2',
+    'costante x = 1\nx += 1',
+    'costante x = 1\nper x in [2] { scrivi x }',
+    'costante v = 1\nscegli successo(2) { caso successo(v) { scrivi v } caso errore(m) { scrivi m } }',
+    'costante x = 1\nfunzione f() { x = 2 }',
+    'funzione f() { costante x = 1\n x = 2 }',
+  ])
+    assert.throws(() => esegui(codice), /è una costante:/, codice);
+  assert.throws(() => esegui('costante x = 1\ncostante x = 2'),
+    /esiste già: una costante si dichiara una volta sola/);
+  assert.throws(() => esegui('x = 1\ncostante x = 2'), /esiste già/);
+});
+prova('D costanti: "costante" resta un nome lecito dove lo era', () => {
+  assert.deepStrictEqual(esegui('costante = 5\ncostante += 1\nscrivi costante'), ['6']);
+  assert.deepStrictEqual(esegui(
+    'funzione costante() -> numero { restituisci 3 }\nscrivi costante()'), ['3']);
+  assert.deepStrictEqual(esegui('costante: numero = 5\nscrivi costante'), ['5']);
+  assert.deepStrictEqual(esegui('costante costante = 5\nscrivi costante'), ['5']);
 });
 
 // ---------- conformità interprete <-> nativo ----------
@@ -636,5 +1190,23 @@ console.log('PASS ecosistema 0.8 (libreria standard, pacchetti, tutorial)');
 const stabilita = require('./stabilita.js').eseguiStabilita();
 passati += stabilita.passati; saltati += stabilita.saltati;
 console.log('PASS stabilita 1.0 (versioni, API, installazione, release deterministica)');
+
+// ---------- progetti realistici e fuzz (testing professionale) ----------
+// 5 progetti in esempi/progetti/ con golden ed effetti su file, più
+// fuzz ridotto: 12 programmi differenziali (uno per template) e 500
+// mutazioni parser/tipi. Il fuzz completo (200 casi) è a mano:
+// node test/fuzz.js (o npm run fuzz).
+const progetti = require('./progetti.js').eseguiProgetti();
+for (const fallito of progetti.falliti) console.error('FAIL progetti', fallito);
+assert.strictEqual(progetti.falliti.length, 0, 'progetti realistici');
+passati += progetti.passati; saltati += progetti.saltati;
+console.log(progetti.saltati
+  ? `PASS progetti realistici (${progetti.passati} casi, nativo SKIP senza cc)`
+  : `PASS progetti realistici interprete <-> nativo (${progetti.passati} casi, effetti inclusi)`);
+const fuzz = require('./fuzz.js').eseguiFuzz({ casiDifferenziali: 12, casiParser: 500 });
+for (const fallito of fuzz.falliti) console.error('FAIL fuzz', fallito);
+assert.strictEqual(fuzz.falliti.length, 0, 'fuzz differenziale/parser');
+passati += fuzz.passati; saltati += fuzz.saltati;
+console.log(`PASS fuzz ridotto (${fuzz.differenziale.passati} differenziali, ${fuzz.parser.casi} mutazioni parser, 0 crash)`);
 
 console.log(`\n${passati} test PASS, 0 FAIL, ${saltati} SKIP`);

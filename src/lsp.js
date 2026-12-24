@@ -25,6 +25,8 @@ const DESCRIZIONI = {
   scegli: 'scegli valore { caso ... { } altrimenti { } } — pattern matching esaustivo',
   importa: 'importa "modulo.dante" — anche "std/testo.dante" e dipendenze di progetto',
   pubblica: 'pubblica — rende visibile fuori dal modulo',
+  costante: 'costante nome = valore — legame fisso: il nome non si riassegna, il contenuto resta modificabile',
+  come: 'importa "modulo.dante" come nome — i nomi pubblici si usano qualificati: nome.funzione()',
   prova: 'prova esito — propaga l\'errore alla funzione chiamante',
   forse: 'forse T — un valore che può essere niente (niente null in Dante)',
   niente: 'niente — il valore assente di un forse',
@@ -41,24 +43,83 @@ const DESCRIZIONI = {
   contiene: 'contiene(dizionario, chiave) -> booleano',
   rimuovi: 'rimuovi(dizionario, chiave) -> booleano',
   verifica: 'verifica(condizione, "messaggio") — ferma il programma se è falsa (per dante testa)',
+  // D-25: TUTTI i nomi pubblici std (coerenza con libreria/*.dante
+  // verificata dai test: se la stdlib cresce, aggiorna qui e in analizza.js)
   leggi_file: 'leggi_file(percorso) -> esito[testo] — da std/file.dante',
   scrivi_file: 'scrivi_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
+  aggiungi_a_file: 'aggiungi_a_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
   esiste: 'esiste(percorso) -> booleano — da std/file.dante',
   elenca_cartella: 'elenca_cartella(percorso) -> esito[lista[testo]] — da std/file.dante',
+  crea_cartella: 'crea_cartella(percorso) -> esito[booleano] — un livello, da std/file.dante',
+  rimuovi_file: 'rimuovi_file(percorso) -> esito[booleano] — da std/file.dante',
   maiuscolo: 'maiuscolo(testo) -> testo — da std/testo.dante',
   minuscolo: 'minuscolo(testo) -> testo — da std/testo.dante',
+  taglia_spazi: 'taglia_spazi(testo) -> testo — da std/testo.dante',
   dividi: 'dividi(testo, separatore) -> lista[testo] — da std/testo.dante',
   unisci: 'unisci(lista[testo], separatore) -> testo — da std/testo.dante',
+  contiene_testo: 'contiene_testo(testo, pezzo) -> booleano — da std/testo.dante',
+  inizia_con: 'inizia_con(testo, prefisso) -> booleano — da std/testo.dante',
+  finisce_con: 'finisce_con(testo, suffisso) -> booleano — da std/testo.dante',
+  sostituisci: 'sostituisci(testo, vecchio, nuovo) -> testo — da std/testo.dante',
+  codice_carattere: 'codice_carattere(testo) -> numero — codepoint del primo carattere, da std/testo.dante',
+  carattere_da_codice: 'carattere_da_codice(codice) -> esito[testo] — da std/testo.dante',
+  numero_da_testo: 'numero_da_testo(testo) -> esito[numero] — come numero() ma esito, da std/testo.dante',
+  sottotesto: 'sottotesto(testo, inizio, lunghezza) -> esito[testo] — per codepoint, da std/testo.dante',
+  ripeti_testo: 'ripeti_testo(testo, volte) -> testo — da std/testo.dante',
+  riempi_a_sinistra: 'riempi_a_sinistra(testo, larghezza, riempimento) -> testo — da std/testo.dante',
+  riempi_a_destra: 'riempi_a_destra(testo, larghezza, riempimento) -> testo — da std/testo.dante',
+  pi_greco: 'pi_greco -> numero — costante, da std/matematica.dante',
   radice: 'radice(x) -> numero — da std/matematica.dante',
   potenza: 'potenza(base, esponente) -> numero — da std/matematica.dante',
+  assoluto: 'assoluto(x) -> numero — da std/matematica.dante',
+  minimo: 'minimo(a, b) -> numero — da std/matematica.dante',
+  massimo: 'massimo(a, b) -> numero — da std/matematica.dante',
+  pavimento: 'pavimento(x) -> numero — intero sotto, da std/matematica.dante',
+  soffitto: 'soffitto(x) -> numero — intero sopra, da std/matematica.dante',
+  seno: 'seno(angolo) -> numero — radianti, da std/matematica.dante',
+  coseno: 'coseno(angolo) -> numero — radianti, da std/matematica.dante',
+  logaritmo: 'logaritmo(x) -> numero — naturale, da std/matematica.dante',
+  tangente: 'tangente(angolo) -> numero — radianti, da std/matematica.dante',
+  inverti_numeri: 'inverti_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  inverti_testi: 'inverti_testi(lista[testo]) -> lista[testo] — da std/collezioni.dante',
   ordina_numeri: 'ordina_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  ordina_testi: 'ordina_testi(lista[testo]) -> lista[testo] — da std/collezioni.dante',
+  primo_numero: 'primo_numero(lista[numero]) -> forse numero — da std/collezioni.dante',
+  primo_testo: 'primo_testo(lista[testo]) -> forse testo — da std/collezioni.dante',
+  ultimo_numero: 'ultimo_numero(lista[numero]) -> forse numero — da std/collezioni.dante',
+  ultimo_testo: 'ultimo_testo(lista[testo]) -> forse testo — da std/collezioni.dante',
+  somma_numeri: 'somma_numeri(lista[numero]) -> numero — da std/collezioni.dante',
+  media_numeri: 'media_numeri(lista[numero]) -> esito[numero] — da std/collezioni.dante',
+  contiene_numero: 'contiene_numero(lista[numero], cercato) -> booleano — da std/collezioni.dante',
+  contiene_elemento: 'contiene_elemento(lista[testo], cercato) -> booleano — da std/collezioni.dante',
   ora: 'ora() -> numero — secondi Unix, da std/tempo.dante',
+  ora_millisecondi: 'ora_millisecondi() -> numero — millisecondi Unix, da std/tempo.dante',
+  formatta_data_utc: 'formatta_data_utc(secondi) -> esito[testo] — ISO 8601 UTC 1970..9999, da std/tempo.dante',
+  aspetta: 'aspetta(secondi) — pausa, da std/tempo.dante',
+  argomenti: 'argomenti() -> lista[testo] — argomenti del programma, da std/processo.dante',
+  variabile_ambiente: 'variabile_ambiente(nome) -> forse testo — da std/processo.dante',
+  scrivi_errore: 'scrivi_errore(messaggio) — scrive su stderr, da std/processo.dante',
+  esci: 'esci(codice) — termina con codice intero 0..255, da std/processo.dante',
+  cartella_corrente: 'cartella_corrente() -> testo — cartella di lavoro, da std/processo.dante',
+  Json: 'Json — enumerazione dei valori JSON (Nullo, Vero, Falso, Numero, Testo, Lista, Oggetto), da std/json.dante',
+  analizza_json: 'analizza_json(testo) -> esito[Json] — RFC 8259 stretto, da std/json.dante',
+  serializza_json: 'serializza_json(Json) -> esito[testo] — compatto, da std/json.dante',
+  json_campo: 'json_campo(Json, nome) -> forse Json — da std/json.dante',
+  come_numero: 'come_numero(Json) -> forse numero — da std/json.dante',
+  come_testo: 'come_testo(Json) -> forse testo — da std/json.dante',
+  come_booleano: 'come_booleano(Json) -> forse booleano — da std/json.dante',
+  come_lista: 'come_lista(Json) -> forse lista[Json] — da std/json.dante',
+  come_oggetto: 'come_oggetto(Json) -> forse dizionario[testo, Json] — da std/json.dante',
+  analizza_csv: 'analizza_csv(testo) -> esito[lista[lista[testo]]] — RFC 4180, da std/csv.dante',
+  analizza_csv_con: 'analizza_csv_con(testo, separatore) -> esito[lista[lista[testo]]] — da std/csv.dante',
+  serializza_csv: 'serializza_csv(righe) -> testo — quoting minimo, LF, da std/csv.dante',
+  csv_con_intestazioni: 'csv_con_intestazioni(testo) -> esito[lista[dizionario[testo, testo]]] — da std/csv.dante',
 };
 const PAROLE_COMPLETAMENTO = [
   'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in', 'funzione',
   'restituisci', 'scrivi', 'chiedi', 'vero', 'falso', 'niente', 'forse',
   'e', 'o', 'non', 'salta', 'fermati', 'importa', 'pubblica', 'struttura',
-  'enumerazione', 'scegli', 'caso', 'prova',
+  'enumerazione', 'scegli', 'caso', 'prova', 'costante', 'come',
 ];
 
 function percorsoDaUri(uri) {
@@ -77,30 +138,43 @@ function percorsoDaUri(uri) {
 
 function simboliDocumento(istruzioni) {
   const simboli = [];
-  const intervallo = (nodo, lunghezzaNome) => ({
-    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 },
+  const intervallo = (nodo, lunghezzaNome, scarto = 0) => ({
+    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 + scarto },
     end: {
       line: (nodo.riga || 1) - 1,
-      character: (nodo.colonna || 1) - 1 + (lunghezzaNome || 1),
+      character: (nodo.colonna || 1) - 1 + scarto + (lunghezzaNome || 1),
     },
   });
+  // D-25: selectionRange sul NOME dichiarato, non sulla parola chiave
+  // (nodo.colonna punta alla parola chiave: funzione/struttura/...)
+  const intervalloNome = (istr) =>
+    intervallo(istr, istr.nome.length, istr.tipo.length + 1);
   for (const istr of istruzioni) {
-    if (istr.tipo === 'funzione') {
+    if (istr.tipo === 'importa' && istr.alias) {
+      const scarto = 'importa '.length + istr.percorso.length + 2 + ' come '.length;
+      simboli.push({
+        name: istr.alias, kind: 2, // Module
+        detail: `importa "${istr.percorso}" come ${istr.alias}`,
+        range: intervallo(istr, scarto + istr.alias.length),
+        selectionRange: intervallo(istr, istr.alias.length, scarto),
+      });
+    } else if (istr.tipo === 'funzione') {
       const parametri = istr.parametri.map((p) =>
         p.nome + (p.tipo ? `: ${p.tipo}` : '')).join(', ');
       simboli.push({
         name: istr.nome, kind: 12, // Function
         detail: `funzione ${istr.nome}(${parametri})` +
           (istr.tipoRestituito ? ` -> ${istr.tipoRestituito}` : ''),
-        range: intervallo(istr, 8), selectionRange: intervallo(istr, 8),
+        range: intervallo(istr, 8 + 1 + istr.nome.length),
+        selectionRange: intervalloNome(istr),
       });
     } else if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
       const membri = istr.tipo === 'struttura' ? istr.campi : istr.varianti;
       simboli.push({
         name: istr.nome, kind: istr.tipo === 'struttura' ? 23 : 10, // Struct/Enum
         detail: istr.tipo,
-        range: intervallo(istr, istr.tipo.length),
-        selectionRange: intervallo(istr, istr.tipo.length),
+        range: intervallo(istr, istr.tipo.length + 1 + istr.nome.length),
+        selectionRange: intervalloNome(istr),
         children: membri.map((m) => ({
           name: m.nome, kind: istr.tipo === 'struttura' ? 8 : 22, // Field/EnumMember
           detail: istr.tipo === 'struttura' ? m.tipo : m.tipi.join(', '),
@@ -110,11 +184,14 @@ function simboliDocumento(istruzioni) {
       });
     } else if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione &&
                !simboli.some((s) => s.name === istr.nome)) {
+      // "costante nome": la colonna del nodo punta a "costante"
+      const scarto = istr.costante ? 'costante '.length : 0;
       simboli.push({
-        name: istr.nome, kind: 13, // Variable
-        detail: istr.tipoDichiarato || 'variabile',
-        range: intervallo(istr, istr.nome.length),
-        selectionRange: intervallo(istr, istr.nome.length),
+        name: istr.nome, kind: istr.costante ? 14 : 13, // Constant/Variable
+        detail: (istr.costante ? 'costante ' : '') +
+          (istr.tipoDichiarato || (istr.costante ? '' : 'variabile')).trim(),
+        range: intervallo(istr, scarto + istr.nome.length),
+        selectionRange: intervallo(istr, istr.nome.length, scarto),
       });
     }
   }
@@ -140,12 +217,14 @@ function creaServerLSP(opzioni = {}) {
       risultato.push(diagnosticaDaErrore(e, percorso));
     }
     if (istruzioni) {
+      let metadatiModuli = null;
       try {
-        controllaTipi(testo, percorso || undefined);
+        metadatiModuli = controllaTipi(testo, percorso || undefined).metadatiModuli;
       } catch (e) {
         if (e instanceof ErroreDante) risultato.push(diagnosticaDaErrore(e, percorso));
       }
-      for (const avviso of analizzaAST(istruzioni, percorso || undefined))
+      for (const avviso of analizzaAST(istruzioni, percorso || undefined,
+        { metadatiModuli, soloFile: percorso || undefined }))
         risultato.push(avviso);
     }
     return risultato.map((d) => ({
@@ -168,10 +247,12 @@ function creaServerLSP(opzioni = {}) {
     const riga = testo.split('\n')[posizione.line] || '';
     let inizio = posizione.character;
     let fine = posizione.character;
-    const carattereNome = /[A-Za-zÀ-ÖØ-öø-ÿ0-9_]/;
+    const carattereNome = /[\p{L}\p{M}\p{N}_]/u;
     while (inizio > 0 && carattereNome.test(riga[inizio - 1])) inizio--;
     while (fine < riga.length && carattereNome.test(riga[fine])) fine++;
-    return riga.slice(inizio, fine);
+    // NFC come lexer/simboli/completion: hover su un nome NFD trova
+    // il simbolo dichiarato (normalizzato NFC dal lexer)
+    return riga.slice(inizio, fine).normalize('NFC');
   }
 
   function ricevi(messaggio) {
@@ -231,7 +312,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.1.0' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.2.0' },
         });
         break;
       case 'initialized': break;
@@ -348,4 +429,4 @@ function avviaLSP(opzioni = {}) {
   process.stdin.on('end', () => process.exit(0));
 }
 
-module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri };
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri, DESCRIZIONI };

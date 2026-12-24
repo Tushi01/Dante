@@ -31,6 +31,7 @@ function testoCitato(valore) {
     if (c === '"') out += '\\"';
     else if (c === '\\') out += '\\\\';
     else if (c === '\n') out += '\\n';
+    else if (c === '\r') out += '\\r';
     else if (c === '\t') out += '\\t';
     else out += c;
   }
@@ -134,8 +135,22 @@ class Formattatore {
     while (this.commenti.length &&
            (limite === null || this.commenti[0].riga < limite)) {
       const c = this.commenti.shift();
-      this.emetti(livello, c.testo, c.riga, c.riga);
+      // D-23: commento in coda (codice prima sulla stessa riga) resta
+      // attaccato all'ultima riga stampata di quella riga originale
+      if (c.inCoda && this.righe.length &&
+          c.riga === this.ultimaRigaOriginale &&
+          this.righe[this.righe.length - 1] !== '') {
+        this.righe[this.righe.length - 1] += ' ' + c.testo;
+      } else this.emetti(livello, c.testo, c.riga, c.riga);
     }
+  }
+  // sostituisce l'ultima riga (graffa di chiusura) conservando un
+  // eventuale commento in coda già attaccato (D-23)
+  riscriviUltima(livello, testo) {
+    const vecchia = this.righe[this.righe.length - 1] || '';
+    const m = /\s+(#.*)$/.exec(vecchia);
+    this.righe[this.righe.length - 1] =
+      '    '.repeat(livello) + testo + (m ? ' ' + m[1] : '');
   }
   blocco(istruzioni, livello) {
     for (const istr of istruzioni) {
@@ -167,8 +182,9 @@ class Formattatore {
         const destinazione = istr.destinazione
           ? espressione(istr.destinazione)
           : istr.nome + (istr.tipoDichiarato ? `: ${istr.tipoDichiarato}` : '');
+        const costante = istr.costante ? 'costante ' : '';
         this.emetti(livello,
-          `${pubblica}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
+          `${pubblica}${costante}${destinazione} ${istr.operatore} ${espressione(istr.valore)}`,
           istr.riga, rigaFine(istr));
         break;
       }
@@ -184,7 +200,10 @@ class Formattatore {
         this.emetti(livello, istr.tipo, istr.riga, istr.riga);
         break;
       case 'importa':
-        this.emetti(livello, `importa ${testoCitato(istr.percorso)}`, istr.riga, istr.riga);
+        this.emetti(livello,
+          `${pubblica}importa ${testoCitato(istr.percorso)}` +
+            (istr.alias ? ` come ${istr.alias}` : ''),
+          istr.riga, istr.riga);
         break;
       case 'se': {
         istr.rami.forEach((ramo, i) => {
@@ -192,14 +211,12 @@ class Formattatore {
             ? `se ${espressione(ramo.condizione)}`
             : `} altrimenti se ${espressione(ramo.condizione)}`;
           if (i === 0) this.emetti(livello, `${intestazione} {`, istr.riga, istr.riga);
-          else this.righe[this.righe.length - 1] =
-            '    '.repeat(livello) + `${intestazione} {`;
+          else this.riscriviUltima(livello, `${intestazione} {`);
           this.blocco(ramo.corpo, livello + 1);
           this.emetti(livello, '}', null, ramo.corpo.fineRiga);
         });
         if (istr.altrimenti) {
-          this.righe[this.righe.length - 1] =
-            '    '.repeat(livello) + '} altrimenti {';
+          this.riscriviUltima(livello, '} altrimenti {');
           this.blocco(istr.altrimenti, livello + 1);
           this.emetti(livello, '}', null, istr.altrimenti.fineRiga);
         }

@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const {
-  eseguiDante, generaC, leggiManifesto, risolviDipendenze,
+  eseguiDante, generaC, leggiManifesto, risolviDipendenze, scegliCompilatoreC,
 } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
@@ -40,8 +40,7 @@ function rimuoviDir(dir) {
   rendiScrivibile(dir);
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
-const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc',
-  ['--version']).error;
+const haCC = !!scegliCompilatoreC().compilatore;
 const EST_EXE = process.platform === 'win32' ? '.exe' : '';
 
 // esegue lo stesso programma in interprete e nativo (cwd = dir) e confronta
@@ -75,6 +74,12 @@ function eseguiEcosistema() {
     assert.ok(out[0].includes('TUSHI'));
     assert.ok(out.some((r) => r.includes('ipotenusa: 5')));
     assert.ok(out.some((r) => r.includes('media: 24.75')));
+  });
+  prova('stdlib B: esempio libreria json-csv', () => {
+    const file = path.join(RADICE, 'esempi', 'libreria', 'json-csv.dante');
+    const out = eseguiDante(fs.readFileSync(file, 'utf8'), { nomeFile: file });
+    assert.ok(out.some((r) => r.includes('nome: Ada')), out.join(' | '));
+    assert.ok(out.some((r) => r.includes('2023-11-14T22:13:20Z')));
   });
   prova('stdlib: file/cartelle interprete e nativo identici', () => {
     const dir = dirTemp();
@@ -135,7 +140,7 @@ function eseguiEcosistema() {
   });
   prova('stdlib: modulo std sconosciuto e nomi riservati', () => {
     assert.throws(() => eseguiDante('importa "std/rete.dante"\nscrivi 1'),
-      /libreria standard non trovato/);
+      /libreria standard non trovato.*std\/json\.dante, std\/csv\.dante, std\/processo\.dante/);
     assert.throws(() => eseguiDante('verifica = 1'), /nome riservato/);
     assert.throws(() => eseguiDante('_leggi_file = 1'), /nome riservato/);
     assert.throws(
@@ -188,6 +193,17 @@ function eseguiEcosistema() {
       /esattamente uno/);
     assert.throws(() => leggiManifesto('[progetto]\nnome = "x"\ncolore = "rosso"'),
       /chiave sconosciuta/);
+    // ingresso deve essere .dante come per importa (D-28)
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "x"\ningresso = "principale.txt"'),
+      /ingresso non valido.*file \.dante/);
+    assert.strictEqual(leggiManifesto(
+      '[progetto]\nnome = "x"\ningresso = "Principale.DANTE"').ingresso,
+      'Principale.DANTE');
+    // "std" e' riservato alla libreria standard
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "x"\n[dipendenze]\nstd = { percorso = "../std" }'),
+      /"std" è riservato alla libreria standard/);
   });
 
   // ---------- pacchetti: percorso locale + blocco ----------
@@ -521,6 +537,138 @@ function eseguiEcosistema() {
       process.chdir(cwdPrima);
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  prova('manifesto D-21: chiave duplicata, versione, escape+commento', () => {
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "a"\nnome = "b"'), /chiave "nome" ripetuta/);
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "a"\n[progetto]\nversione = "1.0.0"'),
+      /sezione "\[progetto\]" ripetuta/);
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "a"\nversione = "banana"'), /versione non valida/);
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "a"\nversione = "1.2"'), /versione non valida/);
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "x"\n[dipendenze]\na = { percorso = "../a", percorso = "../b" }'),
+      /chiave "percorso" ripetuta/);
+    // escape + # dentro le virgolette: il # è testo, non commento
+    const m = leggiManifesto(
+      '[progetto]\nnome = "app" # commento vero\ningresso = "a\\" # b.dante"');
+    assert.strictEqual(m.nome, 'app');
+    assert.strictEqual(m.ingresso, 'a" # b.dante');
+    // escape invalido: errore che nomina gli escape ammessi
+    assert.throws(() => leggiManifesto(
+      '[progetto]\nnome = "a\\d"'), /escape ammessi/);
+  });
+
+  prova('pacchetti D-22/D-05: blocco rigoroso, impronta copre gli asset', () => {
+    const dir = dirTemp();
+    try {
+      const progetto = path.join(dir, 'app');
+      const dep = path.join(dir, 'utilita');
+      fs.mkdirSync(progetto); fs.mkdirSync(dep);
+      fs.writeFileSync(path.join(dep, 'lib.dante'),
+        'pubblica funzione g() -> numero { restituisci 42 }\n');
+      fs.writeFileSync(path.join(dep, 'dati.txt'), 'asset v1\n');
+      fs.writeFileSync(path.join(progetto, 'dante.toml'),
+        '[progetto]\nnome = "app"\nversione = "0.1.0"\n' +
+        'ingresso = "principale.dante"\n\n[dipendenze]\n' +
+        'utilita = { percorso = "../utilita" }\n');
+      fs.writeFileSync(path.join(progetto, 'principale.dante'),
+        'importa "utilita/lib.dante"\nscrivi g()\n');
+      assert.strictEqual(cli(['installa'], { cwd: progetto }).status, 0);
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).stdout.trim(), '42');
+      const fileBlocco = path.join(progetto, 'dante.blocco');
+      const originale = fs.readFileSync(fileBlocco, 'utf8');
+      const manometti = (fn) => {
+        const b = JSON.parse(originale); fn(b);
+        fs.writeFileSync(fileBlocco, JSON.stringify(b, null, 2) + '\n');
+        const r = cli(['esegui'], { cwd: progetto });
+        assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+        assert.ok(r.stderr.includes('dante.blocco'), r.stderr);
+        assert.ok(!r.stdout.includes('42'), 'niente esecuzione con blocco incoerente');
+      };
+      manometti((b) => { b.progetto = 'altro'; });
+      manometti((b) => { b.versione = 99; });
+      manometti((b) => {
+        b.dipendenze.push({ nome: 'fantasma', tipo: 'percorso',
+          percorso: '../fantasma', impronta: '0'.repeat(64) });
+      });
+      manometti((b) => { b.dipendenze = []; });
+      manometti((b) => { b.dipendenze[0].tipo = 'git'; });
+      manometti((b) => { b.dipendenze[0].percorso = '../altrove'; });
+      manometti((b) => { b.dipendenze.push({ ...b.dipendenze[0] }); });
+      fs.writeFileSync(fileBlocco, originale);
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).status, 0);
+      // D-05 residuo: modificare un asset non-.dante rompe la verifica
+      fs.writeFileSync(path.join(dep, 'dati.txt'), 'asset v2\n');
+      let r = cli(['esegui'], { cwd: progetto });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('impronta diversa'), r.stderr);
+      assert.strictEqual(cli(['installa'], { cwd: progetto }).status, 0);
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).status, 0);
+      // nuovo file asset: anche lui entra nell'impronta
+      fs.writeFileSync(path.join(dep, 'nuovo.bin'), Buffer.from([1, 2, 3]));
+      r = cli(['esegui'], { cwd: progetto });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('pacchetti: blocco verificato anche senza dipendenze', () => {
+    const dir = dirTemp();
+    try {
+      const progetto = path.join(dir, 'app');
+      fs.mkdirSync(progetto);
+      // niente sezione [dipendenze]
+      fs.writeFileSync(path.join(progetto, 'dante.toml'),
+        '[progetto]\nnome = "app"\nversione = "0.1.0"\n' +
+        'ingresso = "principale.dante"\n');
+      fs.writeFileSync(path.join(progetto, 'principale.dante'),
+        'scrivi 42\n');
+      const fileBlocco = path.join(progetto, 'dante.blocco');
+      // senza blocco: esegue
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).stdout.trim(), '42');
+      const ostili = [
+        ['non JSON', 'questo non e json'],
+        ['versione 2', JSON.stringify(
+          { versione: 2, progetto: 'app', dipendenze: [] })],
+        ['progetto diverso', JSON.stringify(
+          { versione: 1, progetto: 'altro', dipendenze: [] })],
+        ['dipendenza extra', JSON.stringify({ versione: 1, progetto: 'app',
+          dipendenze: [{ nome: 'fantasma', tipo: 'percorso',
+            percorso: '../fantasma', impronta: '0'.repeat(64) }] })],
+        ['dipendenze non lista', JSON.stringify(
+          { versione: 1, progetto: 'app', dipendenze: {} })],
+        ['dipendenze null', JSON.stringify(
+          { versione: 1, progetto: 'app', dipendenze: null })],
+        ['blocco null', 'null'],
+        ['blocco lista', '[]'],
+      ];
+      for (const [nome, contenuto] of ostili) {
+        fs.writeFileSync(fileBlocco, contenuto + '\n');
+        const r = cli(['esegui'], { cwd: progetto });
+        assert.strictEqual(r.status, 1, nome + ': ' + r.stdout + r.stderr);
+        assert.ok(r.stderr.includes('dante.blocco'), nome + ': ' + r.stderr);
+        assert.ok(!r.stdout.includes('42'),
+          nome + ': niente esecuzione con blocco ostile');
+      }
+      // anche testa passa dalla stessa verifica
+      fs.mkdirSync(path.join(progetto, 'test'));
+      fs.writeFileSync(path.join(progetto, 'test', 'prova.dante'),
+        'verifica(vero, "ok")\n');
+      fs.writeFileSync(fileBlocco, 'non json\n');
+      assert.strictEqual(cli(['testa'], { cwd: progetto }).status, 1);
+      // blocco valido senza dipendenze: accettato (scritto da installa
+      // e nella forma a mano equivalente)
+      assert.strictEqual(cli(['installa'], { cwd: progetto }).status, 0);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(fileBlocco, 'utf8')),
+        { versione: 1, progetto: 'app', dipendenze: [] });
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).stdout.trim(), '42');
+      fs.writeFileSync(fileBlocco, JSON.stringify(
+        { versione: 1, progetto: 'app', dipendenze: [] }) + '\n');
+      assert.strictEqual(cli(['esegui'], { cwd: progetto }).status, 0);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   return { passati, saltati };

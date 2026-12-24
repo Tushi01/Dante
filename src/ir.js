@@ -273,6 +273,20 @@ class GeneratoreFunzione {
       }
       case 'per': {
         let lista = this.espressione(istr.lista);
+        if (lista.tipo === 'testo') {
+          // per su testo: materializza i caratteri una volta sola in
+          // lista[testo] (fotografia, testo immutabile) e itera su
+          // quella: lunghezza+indice sul testo riscansionavano da capo
+          // a ogni giro, O(n^2) nel nativo (JSON/CSV grandi). Stessa
+          // semantica dell'interprete, che fa [...testo] all'inizio.
+          lista = {
+            temp: this.emetti('caratteri', {
+              operandi: [lista.temp], tipiOperandi: ['testo'],
+              tipo: 'lista[testo]', span,
+            }),
+            tipo: 'lista[testo]',
+          };
+        }
         if (eDizionario(lista.tipo)) {
           // per su dizionario visita le chiavi (fotografia all'inizio)
           const tipoChiavi = `lista[${partiDizionario(lista.tipo)[0]}]`;
@@ -493,7 +507,7 @@ class GeneratoreFunzione {
           const scrutinee = this.leggi(slot, istr.tipoValore, span);
           assegnaCattura(nome, {
             temp: this.emetti('variante_valore', {
-              indiceValore: i,
+              indiceValore: i, indiceVariante: modello.indiceVariante,
               operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
               tipo: modello.tipiValori[i], span,
             }),
@@ -808,10 +822,189 @@ function definizioniIR(programma) {
     enumerazioni: new Map((def.enumerazioni || []).map((e) => [e.nome, e])),
   };
 }
-function verificaIR(programma) {
-  const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null); };
-  if (!programma || !Array.isArray(programma.funzioni) || !programma.funzioni.length)
+// Validazione strutturale (A12): IR costruita/mutata a mano con campi
+// mancanti o di tipo sbagliato deve dare ErroreDante italiano, mai un
+// TypeError JS. Qui solo la forma e gli invarianti dichiarativi
+// (principale unica senza parametri, definizioni senza duplicati,
+// niente cicli diretti di tipi); tipi e flusso restano sotto. La forma
+// copre anche tutto cio' che il backend C interpola senza escape
+// (temporanei, etichette di blocco, riga/colonna degli span) o come
+// letterale C (domanda di chiedi, costanti testo, nomi): senza, una IR
+// a mano via API generava C invalido o iniettabile. I nomi di
+// funzione/slot/tipo sono gia' codificati dal backend (nomeC) o
+// confrontati con le definizioni, ma NUL/surrogati solitari li
+// renderebbero letterali C invalidi: rifiutati qui.
+// testo rappresentabile come letterale C: niente NUL (troncherebbe)
+// e niente surrogati solitari (JSON.stringify li emette come \ud800,
+// escape universale invalido in C). Usato anche dal backend per nomeFile.
+function testoSicuroIR(v) {
+  if (typeof v !== 'string' || v.includes('\0')) return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = v.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  return true;
+}
+function validaStrutturaIR(programma, errore) {
+  const oggetto = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const stringa = (v) => typeof v === 'string' && v.length > 0;
+  const nomeSicuro = (v) => stringa(v) && testoSicuroIR(v);
+  // formati reali generati dal frontend: temporanei %tN, blocchi
+  // "ingresso" oppure "<base[.segmento]>.N" (se.vero.3, e.fine.12);
+  // per IR a mano anche un identificatore semplice (etichetta C sicura)
+  const temporaneo = (v) => typeof v === 'string' && /^%t\d+$/.test(v);
+  const nomeBlocco = (v) => typeof v === 'string' &&
+    /^([A-Za-z_][A-Za-z0-9_]*|[a-z]+(\.[a-z]+)*\.\d+)$/.test(v);
+  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0;
+  // span (dove presente): riga/colonna e affini interi >= 0, nomeFile
+  // testo sicuro o null; finiscono interpolati nel C (posizione, #line)
+  const validaSpan = (span, dove) => {
+    if (span === undefined || span === null) return;
+    if (!oggetto(span)) errore(`struttura malformata: span di ${dove} non è un oggetto`);
+    for (const campo of ['riga', 'colonna', 'fineRiga', 'fineColonna', 'inizio', 'fine'])
+      if (span[campo] !== undefined && !interoNonNegativo(span[campo]))
+        errore(`struttura malformata: span di ${dove} con "${campo}" non intero >= 0`);
+    if (span.nomeFile !== undefined && span.nomeFile !== null &&
+        !testoSicuroIR(span.nomeFile))
+      errore(`struttura malformata: span di ${dove} con "nomeFile" non testuale sicuro`);
+  };
+  if (!oggetto(programma)) errore('struttura malformata: atteso un oggetto programma');
+  if (!Array.isArray(programma.funzioni) || !programma.funzioni.length)
     errore('nessuna funzione');
+  if (programma.globali !== undefined && !Array.isArray(programma.globali))
+    errore('struttura malformata: "globali" deve essere una lista');
+  for (const g of programma.globali || [])
+    if (!oggetto(g) || !nomeSicuro(g.nome) || !stringa(g.tipo))
+      errore('struttura malformata: variabile globale senza nome/tipo testuali');
+  const def = programma.definizioni === undefined
+    ? { strutture: [], enumerazioni: [] } : programma.definizioni;
+  if (!oggetto(def) ||
+      (def.strutture !== undefined && !Array.isArray(def.strutture)) ||
+      (def.enumerazioni !== undefined && !Array.isArray(def.enumerazioni)))
+    errore('struttura malformata: "definizioni" con liste strutture/enumerazioni');
+  const nomiTipi = new Set();
+  const archi = new Map(); // tipo -> tipi contenuti direttamente (default infinito)
+  for (const s of def.strutture || []) {
+    if (!oggetto(s) || !nomeSicuro(s.nome) || !Array.isArray(s.campi))
+      errore('struttura malformata: definizione di struttura senza nome/campi');
+    if (nomiTipi.has(s.nome)) errore(`definizione del tipo "${s.nome}" duplicata`);
+    nomiTipi.add(s.nome);
+    const campi = new Set();
+    for (const c of s.campi) {
+      if (!oggetto(c) || !nomeSicuro(c.nome) || !stringa(c.tipo))
+        errore(`struttura malformata: campo di "${s.nome}" senza nome/tipo testuali`);
+      if (campi.has(c.nome)) errore(`campo "${c.nome}" duplicato nella struttura "${s.nome}"`);
+      campi.add(c.nome);
+    }
+    archi.set(s.nome, s.campi.map((c) => c.tipo));
+  }
+  for (const e of def.enumerazioni || []) {
+    if (!oggetto(e) || !nomeSicuro(e.nome) || !Array.isArray(e.varianti))
+      errore('struttura malformata: definizione di enumerazione senza nome/varianti');
+    if (nomiTipi.has(e.nome)) errore(`definizione del tipo "${e.nome}" duplicata`);
+    nomiTipi.add(e.nome);
+    if (!e.varianti.length) errore(`enumerazione "${e.nome}" senza varianti`);
+    const varianti = new Set();
+    for (const v of e.varianti) {
+      if (!oggetto(v) || !nomeSicuro(v.nome) || !Array.isArray(v.tipi) ||
+          !v.tipi.every(stringa))
+        errore(`struttura malformata: variante di "${e.nome}" senza nome/tipi testuali`);
+      if (varianti.has(v.nome)) errore(`variante "${v.nome}" duplicata nella enumerazione "${e.nome}"`);
+      varianti.add(v.nome);
+    }
+    archi.set(e.nome, e.varianti[0].tipi);
+  }
+  // ciclo diretto struttura/enumerazione: valore predefinito infinito
+  const stato = new Map();
+  const visita = (nome, percorso) => {
+    if (stato.get(nome) === 2) return;
+    if (stato.get(nome) === 1)
+      errore(`tipo ricorsivo diretto (${[...percorso, nome].join(' contiene ')}): passa da forse/lista/dizionario`);
+    stato.set(nome, 1);
+    for (const vicino of archi.get(nome) || [])
+      if (archi.has(vicino)) visita(vicino, [...percorso, nome]);
+    stato.set(nome, 2);
+  };
+  for (const nome of archi.keys()) visita(nome, []);
+  let principali = 0;
+  for (const fn of programma.funzioni) {
+    if (!oggetto(fn) || !nomeSicuro(fn.nome) || !Array.isArray(fn.parametri) ||
+        !stringa(fn.tipoRestituito) || !Array.isArray(fn.locali) ||
+        !Array.isArray(fn.blocchi) || !fn.blocchi.length)
+      errore('struttura malformata: funzione senza nome/parametri/tipoRestituito/locali/blocchi');
+    validaSpan(fn.span, `funzione "${fn.nome}"`);
+    const parametri = new Set();
+    for (const p of fn.parametri) {
+      if (!oggetto(p) || !nomeSicuro(p.nome) || !stringa(p.tipo))
+        errore(`struttura malformata: parametro di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+      if (parametri.has(p.nome)) errore(`parametro "${p.nome}" duplicato in "${fn.nome}"`, fn.span);
+      parametri.add(p.nome);
+    }
+    for (const l of fn.locali)
+      if (!oggetto(l) || !nomeSicuro(l.nome) || !stringa(l.tipo))
+        errore(`struttura malformata: slot locale di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+    if (fn.principale) {
+      principali++;
+      if (fn.nome !== 'principale')
+        errore(`funzione principale con nome "${fn.nome}": deve chiamarsi "principale"`, fn.span);
+      if (fn.parametri.length)
+        errore('la funzione principale non deve avere parametri', fn.span);
+      if (fn.tipoRestituito !== 'niente')
+        errore(`la funzione principale deve restituire niente, non ${fn.tipoRestituito}`, fn.span);
+    } else if (fn.nome === 'principale') {
+      errore('funzione "principale" senza il contrassegno principale', fn.span);
+    }
+    for (const b of fn.blocchi) {
+      if (!oggetto(b) || !nomeBlocco(b.nome) || !Array.isArray(b.istruzioni))
+        errore(`struttura malformata: blocco di "${fn.nome}" senza nome valido (ingresso, base.N o identificatore) o senza istruzioni`, fn.span);
+      for (const istr of b.istruzioni) {
+        if (!oggetto(istr) || !stringa(istr.op) ||
+            !Array.isArray(istr.operandi) || !istr.operandi.every(temporaneo) ||
+            !Array.isArray(istr.tipiOperandi) || !istr.tipiOperandi.every(stringa) ||
+            (istr.risultato != null && !temporaneo(istr.risultato)) ||
+            (istr.tipo != null && !stringa(istr.tipo)))
+          errore(`struttura malformata: istruzione del blocco ${b.nome} in "${fn.nome}" senza op/operandi/tipiOperandi validi (temporanei %tN)`, fn.span);
+        validaSpan(istr.span, `istruzione ${istr.op} del blocco ${b.nome} in "${fn.nome}"`);
+        // campi interpolati nel C come letterali/indici: forma esatta
+        if (istr.op === 'chiedi' && istr.domanda !== undefined &&
+            !testoSicuroIR(istr.domanda))
+          errore(`struttura malformata: "domanda" di chiedi deve essere un testo senza NUL/surrogati solitari (o assente)`, istr.span);
+        if (istr.op === 'costante' && typeof istr.valore === 'string' &&
+            !testoSicuroIR(istr.valore))
+          errore('struttura malformata: costante testo con NUL o surrogati solitari', istr.span);
+        for (const campo of ['indiceCampo', 'indiceVariante', 'indiceValore'])
+          if (istr[campo] !== undefined && !interoNonNegativo(istr[campo]))
+            errore(`struttura malformata: "${campo}" di ${istr.op} non è un intero >= 0`, istr.span);
+      }
+      const t = b.terminatore;
+      if (t != null && (!oggetto(t) || !stringa(t.tipo) ||
+          (t.tipo === 'salto' && !nomeBlocco(t.destinazione)) ||
+          (t.tipo === 'salto_se' && (!temporaneo(t.condizione) ||
+            !nomeBlocco(t.vero) || !nomeBlocco(t.falso))) ||
+          (t.tipo === 'restituisci' && t.valore != null && !temporaneo(t.valore))))
+        errore(`struttura malformata: terminatore del blocco ${b.nome} in "${fn.nome}"`, fn.span);
+      if (t != null) validaSpan(t.span, `terminatore del blocco ${b.nome} in "${fn.nome}"`);
+    }
+  }
+  if (principali > 1) errore('più di una funzione principale');
+}
+function verificaIR(programma) {
+  try {
+    return verificaIRInterna(programma);
+  } catch (e) {
+    if (e instanceof ErroreDante) throw e;
+    // rete di sicurezza A12: mai errori JS grezzi all'utente, nemmeno
+    // da getter ostili o valori lanciati non-Error in una IR a mano
+    throw new ErroreDante('IR non valida: struttura malformata (campi mancanti, di tipo sbagliato o annidamento eccessivo)', null, null, 'dante.ir-non-valida');
+  }
+}
+function verificaIRInterna(programma) {
+  const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null, null, 'dante.ir-non-valida'); };
+  validaStrutturaIR(programma, errore);
   const firme = new Map();
   for (const fn of programma.funzioni) {
     if (firme.has(fn.nome)) errore(`funzione "${fn.nome}" duplicata`, fn.span);
@@ -877,10 +1070,15 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
     const t = blocco.terminatore;
     if (t.tipo === 'salto') {
       if (!nomiBlocchi.has(t.destinazione)) errore(`salto a blocco inesistente "${t.destinazione}"`, t.span);
+      if (blocco.nome === 'ingresso' && t.destinazione === 'ingresso')
+        errore('salto dal blocco ingresso a se stesso', t.span);
     } else if (t.tipo === 'salto_se') {
       if (usa(t.condizione, t.span) !== 'booleano') errore('salto_se con condizione non booleana', t.span);
-      for (const d of [t.vero, t.falso])
+      for (const d of [t.vero, t.falso]) {
         if (!nomiBlocchi.has(d)) errore(`salto_se a blocco inesistente "${d}"`, t.span);
+        if (blocco.nome === 'ingresso' && d === 'ingresso')
+          errore('salto dal blocco ingresso a se stesso', t.span);
+      }
     } else if (t.tipo === 'restituisci') {
       if (fn.principale) errore('restituisci nella funzione principale', t.span);
       if (fn.tipoRestituito === 'niente') {
@@ -888,6 +1086,8 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
       } else {
         if (!t.valore) errore(`"${fn.nome}" deve restituire ${fn.tipoRestituito} ma il terminatore è vuoto`, t.span);
         const tv = usa(t.valore, t.span);
+        if (t.tipoValore !== undefined && t.tipoValore !== tv)
+          errore(`"${fn.nome}": tipoValore dichiarato ${t.tipoValore} ma il valore è ${tv}`, t.span);
         if (tv !== fn.tipoRestituito)
           errore(`"${fn.nome}" restituisce ${tv} invece di ${fn.tipoRestituito}`, t.span);
       }
@@ -1041,6 +1241,12 @@ function verificaIstruzione(istr, ctx) {
       risultato(istr.nomeTipo);
       const def = definizioni.strutture.get(istr.nomeTipo);
       if (!def) errore(`struttura sconosciuta "${istr.nomeTipo}"`, istr.span);
+      // i nomi dei campi devono coincidere con la definizione, in ordine
+      const nomiAttesi = def.campi.map((c) => c.nome);
+      if (!Array.isArray(istr.campi) ||
+          istr.campi.length !== nomiAttesi.length ||
+          istr.campi.some((nome, i) => nome !== nomiAttesi[i]))
+        errore(`operazione struttura ${istr.nomeTipo}: campi [${Array.isArray(istr.campi) ? istr.campi.join(', ') : '?'}] incoerenti con la definizione (campi: ${nomiAttesi.join(', ') || 'nessuno'})`, istr.span);
       arity(def.campi.length);
       def.campi.forEach((campo, i) => {
         if (campo.tipo !== tipi[i])
@@ -1165,14 +1371,24 @@ function verificaIstruzione(istr, ctx) {
     case 'variante_valore': {
       arity(1); risultato();
       const def = definizioni.enumerazioni.get(tipi[0]);
-      if (!def || !def.varianti.some((v) => v.tipi[istr.indiceValore] === istr.tipo))
-        errore(`variante_valore incoerente su ${tipi[0]}`, istr.span);
+      // indiceVariante obbligatorio (A12): senza, un indice di un'altra
+      // variante con lo stesso tipo passava in silenzio. La guardia
+      // (variante_uguale che domina) resta garantita dal frontend:
+      // vedi docs/ARCHITETTURA_COMPILATORE.md, sezione IR.
+      const variante = def && def.varianti[istr.indiceVariante];
+      if (!variante || variante.tipi[istr.indiceValore] !== istr.tipo)
+        errore(`variante_valore incoerente su ${tipi[0]}: variante ${variante ? variante.nome : '?'} valore ${istr.indiceValore} non è ${istr.tipo}`, istr.span);
       break;
     }
     case 'chiavi':
       arity(1); risultato();
       if (!eDizionario(tipi[0]) || istr.tipo !== `lista[${partiDizionario(tipi[0])[0]}]`)
         errore(`chiavi incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'caratteri':
+      arity(1); risultato('lista[testo]');
+      if (tipi[0] !== 'testo')
+        errore(`caratteri incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
     case 'contiene': case 'rimuovi': {
       arity(2); risultato('booleano');
@@ -1270,4 +1486,4 @@ function stampaIR(programma) {
   return righe.join('\n').trimEnd() + '\n';
 }
 
-module.exports = { generaIR, abbassaProgramma, verificaIR, stampaIR };
+module.exports = { generaIR, abbassaProgramma, verificaIR, stampaIR, testoSicuroIR };

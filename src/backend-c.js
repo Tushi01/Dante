@@ -5,7 +5,8 @@
 // ritiene (dante_ritieni), chi sovrascrive o esce di scope rilascia
 // (dante_rilascia). Allocazione/riallocazione/rilascio sono centralizzati
 // in dante_alloc/dante_rialloca/dante_libera. ABI: docs/ABI.md.
-const { generaIR, verificaIR } = require('./ir.js');
+const { generaIR, verificaIR, testoSicuroIR } = require('./ir.js');
+const { ErroreDante } = require('./errori.js');
 
 const RUNTIME_C = String.raw`
 #define _POSIX_C_SOURCE 200809L
@@ -14,6 +15,17 @@ const RUNTIME_C = String.raw`
 #ifndef _WIN32
 #include <dirent.h>
 #include <unistd.h>
+#else
+/* Windows: API wide (UTF-16) convertite in UTF-8, niente codepage ANSI
+   per nomi file/argomenti/ambiente/cartella corrente. NOMINMAX evita
+   le macro min/max; le forme *W esplicite evitano le macro CreateFile
+   e simili. MSVC non e' supportato: gcc/clang MinGW. */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h> /* CommandLineToArgvW (shell32, linkata da MinGW) */
+#include <direct.h>
+#include <wchar.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +33,7 @@ const RUNTIME_C = String.raw`
 #include <time.h>
 #include <ctype.h>
 #include <stdint.h>
+#include <errno.h>
 #if defined(__GNUC__) || defined(__clang__)
 #define DANTE_RUNTIME static __attribute__((unused))
 #define DANTE_MAI_USATA __attribute__((unused))
@@ -47,7 +60,13 @@ struct DanteOggetto {
         char* testo; /* UTF-8, NUL-terminato, immutabile */
         struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
         struct { DanteValore* chiavi; DanteValore* valori;
-                 size_t lunghezza; size_t capacita; } dizionario;
+                 size_t lunghezza; size_t capacita;
+                 /* indice hash chiave -> posizione+1 (0 = vuoto), tabella
+                    aperta potenza di 2; NULL finche' il dizionario e'
+                    piccolo (ricerca lineare). chiavi/valori restano la
+                    fonte dell'ordine di inserimento (B8). */
+                 size_t* indici; size_t capacita_indici;
+                 uint64_t seme_indici; } dizionario;
         struct { const char* nome; const char** nomi_campi;
                  DanteValore* campi; size_t numero_campi; } struttura;
         struct { const char* nome_tipo; const char* nome_variante; int indice;
@@ -59,6 +78,10 @@ enum { DANTE_NIENTE = 0, DANTE_NUMERO, DANTE_TESTO, DANTE_BOOLEANO, DANTE_LISTA,
        DANTE_FORSE, DANTE_DIZIONARIO, DANTE_STRUTTURA, DANTE_ENUMERAZIONE, DANTE_ESITO };
 
 DANTE_RUNTIME int dante_profondita = 0;
+/* Argomenti del processo (std/processo.dante): main li registra sempre,
+   anche se il programma non importa il modulo (ABI in docs/ABI.md). */
+DANTE_RUNTIME int dante_argc = 0;
+DANTE_RUNTIME char** dante_argv = NULL;
 DANTE_RUNTIME long dante_allocazioni_vive = 0;
 DANTE_RUNTIME long dante_limite_allocazioni = -2; /* -2 da leggere, -1 nessuno */
 
@@ -245,6 +268,7 @@ DANTE_RUNTIME DANTE_NOINLINE void dante_rilascia(DanteValore x) {
                 }
                 dante_libera(o->v.dizionario.chiavi);
                 dante_libera(o->v.dizionario.valori);
+                dante_libera(o->v.dizionario.indici);
                 break;
             case DANTE_STRUTTURA:
                 for (size_t i = 0; i < o->v.struttura.numero_campi; i++)
@@ -293,6 +317,64 @@ DANTE_RUNTIME DanteValore dante_testo_copia(const char* s) {
     char* buffer = (char*)dante_alloc(strlen(s) + 1);
     strcpy(buffer, s);
     return dante_testo_prendi(buffer);
+}
+/* Confine di input (C-09): il testo Dante è UTF-8 valido senza NUL.
+   Byte da file/stdin (e, in futuro, argomenti) si decodificano come
+   TextDecoder non fatale dell'interprete (regole WHATWG): ogni sequenza
+   UTF-8 invalida o troncata diventa U+FFFD — un solo U+FFFD per la
+   parte valida massima di una sequenza troncata — e anche il byte NUL
+   diventa U+FFFD invece di troncare il testo. Le stringhe interne già
+   valide (letterali, risultati di operazioni) non passano di qui.
+   Con out NULL conta solo la lunghezza risultante. */
+DANTE_RUNTIME size_t dante_sanitizza_utf8(const unsigned char* s, size_t n,
+                                          char* out) {
+    size_t i = 0, lunghezza = 0;
+    while (i < n) {
+        unsigned char b = s[i];
+        if (b > 0 && b < 0x80) {
+            if (out) out[lunghezza] = (char)b;
+            lunghezza++; i++;
+            continue;
+        }
+        int extra; /* byte di continuazione attesi */
+        unsigned char minimo, massimo; /* intervallo del primo */
+        if (b >= 0xc2 && b <= 0xdf) { extra = 1; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xe0) { extra = 2; minimo = 0xa0; massimo = 0xbf; }
+        else if (b >= 0xe1 && b <= 0xec) { extra = 2; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xed) { extra = 2; minimo = 0x80; massimo = 0x9f; }
+        else if (b == 0xee || b == 0xef) { extra = 2; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xf0) { extra = 3; minimo = 0x90; massimo = 0xbf; }
+        else if (b >= 0xf1 && b <= 0xf3) { extra = 3; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xf4) { extra = 3; minimo = 0x80; massimo = 0x8f; }
+        else extra = 0; /* NUL, continuazione sola, 0xc0/0xc1, 0xf5..0xff */
+        int valida = extra > 0;
+        int consumati = 1;
+        for (int k = 1; valida && k <= extra; k++) {
+            if (i + (size_t)k >= n) { consumati = (int)(n - i); valida = 0; break; }
+            unsigned char c = s[i + k];
+            unsigned char lo = k == 1 ? minimo : 0x80;
+            unsigned char hi = k == 1 ? massimo : 0xbf;
+            if (c < lo || c > hi) { consumati = k; valida = 0; break; }
+            consumati = k + 1;
+        }
+        if (valida) {
+            if (out) memcpy(out + lunghezza, s + i, (size_t)extra + 1);
+            lunghezza += (size_t)extra + 1;
+            i += (size_t)extra + 1;
+        } else {
+            if (out) memcpy(out + lunghezza, "\xef\xbf\xbd", 3);
+            lunghezza += 3;
+            i += (size_t)consumati;
+        }
+    }
+    return lunghezza;
+}
+DANTE_RUNTIME char* dante_testo_sanitizzato(const unsigned char* s, size_t n) {
+    size_t lunghezza = dante_sanitizza_utf8(s, n, NULL);
+    char* r = (char*)dante_alloc(lunghezza + 1);
+    dante_sanitizza_utf8(s, n, r);
+    r[lunghezza] = '\0';
+    return r;
 }
 DANTE_RUNTIME DanteValore dante_forse(DanteValore dentro) {
     DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
@@ -442,7 +524,19 @@ DANTE_RUNTIME void dante_carattere_stampa(char c) {
     char s[2] = { c, '\0' };
     dante_scrivi_stampa(s);
 }
+/* Profondità di stampa (SPECIFICA): lista/dizionario/struttura/
+   enumerazione/esito consumano un livello per i valori contenuti, il
+   wrapper forse è trasparente (come nell'interprete, dove forse è il
+   valore stesso o niente); oltre 100 il valore composto diventa "...",
+   mentre niente/booleano si stampano sempre per intero. */
 DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
+    if (x.tipo == DANTE_NIENTE ||
+        (x.tipo == DANTE_FORSE && !x.v.oggetto)) {
+        dante_scrivi_stampa("niente"); return;
+    }
+    if (x.tipo == DANTE_BOOLEANO) {
+        dante_scrivi_stampa(x.v.booleano ? "vero" : "falso"); return;
+    }
     if (profondita > 100) { dante_scrivi_stampa("..."); return; }
     switch (x.tipo) {
         case DANTE_NUMERO: {
@@ -501,16 +595,17 @@ DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
             }
             break;
         }
-        case DANTE_FORSE:
-            if (x.v.oggetto) dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
-            else dante_scrivi_stampa("niente");
+        case DANTE_FORSE: /* trasparente: niente livello consumato */
+            dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita);
             break;
         case DANTE_ESITO:
             if (x.v.oggetto->v.contenitore.riuscito)
                 dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
             else {
+                /* il messaggio è un testo: per intero, come l'interprete */
                 dante_scrivi_stampa("errore: ");
-                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+                dante_scrivi_stampa(
+                    x.v.oggetto->v.contenitore.dentro.v.oggetto->v.testo);
             }
             break;
         default: dante_scrivi_stampa("niente"); break;
@@ -569,20 +664,21 @@ DANTE_RUNTIME int dante_confronta_testi(const char* a, const char* b) {
     if (*b) return -1;
     return 0;
 }
-DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita) {
-    if (profondita > 100) return 0;
-    if (a.tipo == DANTE_FORSE || b.tipo == DANTE_FORSE) {
-        if (a.tipo == DANTE_FORSE && b.tipo == DANTE_FORSE)
-            return (!a.v.oggetto && !b.v.oggetto) ||
-                (a.v.oggetto && b.v.oggetto &&
-                 dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
-                                   b.v.oggetto->v.contenitore.dentro, profondita + 1));
-        DanteValore f = a.tipo == DANTE_FORSE ? a : b;
-        DanteValore altro = a.tipo == DANTE_FORSE ? b : a;
-        if (altro.tipo == DANTE_NIENTE) return !f.v.oggetto;
-        return f.v.oggetto &&
-            dante_uguali_prof(f.v.oggetto->v.contenitore.dentro, altro, profondita + 1);
+/* Uguaglianza (SPECIFICA, B12): liste/dizionari/strutture per identità,
+   enumerazioni/esiti per contenuto a qualunque profondità (niente limite
+   100), forse trasparente. Visita iterativa con coppie già viste
+   (coinduttiva, tabella hash sulle coppie di oggetti): valori profondi
+   non usano lo stack C, sottovalori condivisi non si riesaminano in modo
+   esponenziale e un ciclo — possibile solo attraverso liste/dizionari/
+   strutture, confrontati per identità — termina sempre. */
+DANTE_RUNTIME DanteValore dante_senza_forse(DanteValore x) {
+    while (x.tipo == DANTE_FORSE) {
+        if (!x.v.oggetto) return dante_niente();
+        x = x.v.oggetto->v.contenitore.dentro;
     }
+    return x;
+}
+DANTE_RUNTIME int dante_uguali_foglia(DanteValore a, DanteValore b) {
     if (a.tipo != b.tipo) return 0;
     switch (a.tipo) {
         case DANTE_NUMERO: return a.v.numero == b.v.numero;
@@ -590,29 +686,125 @@ DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita
         case DANTE_BOOLEANO: return a.v.booleano == b.v.booleano;
         case DANTE_LISTA: case DANTE_DIZIONARIO: case DANTE_STRUTTURA:
             return a.v.oggetto == b.v.oggetto; /* identità, come le liste */
-        case DANTE_ENUMERAZIONE: {
-            DanteOggetto* oa = a.v.oggetto;
-            DanteOggetto* ob = b.v.oggetto;
-            if (strcmp(oa->v.enumerazione.nome_tipo, ob->v.enumerazione.nome_tipo) != 0 ||
-                oa->v.enumerazione.indice != ob->v.enumerazione.indice ||
-                oa->v.enumerazione.numero_valori != ob->v.enumerazione.numero_valori)
-                return 0;
-            for (size_t i = 0; i < oa->v.enumerazione.numero_valori; i++)
-                if (!dante_uguali_prof(oa->v.enumerazione.valori[i],
-                                       ob->v.enumerazione.valori[i], profondita + 1))
-                    return 0;
-            return 1;
-        }
-        case DANTE_ESITO:
-            return a.v.oggetto->v.contenitore.riuscito ==
-                       b.v.oggetto->v.contenitore.riuscito &&
-                dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
-                                  b.v.oggetto->v.contenitore.dentro, profondita + 1);
-        default: return 1;
+        default: return 1; /* niente */
     }
 }
+typedef struct { DanteValore a; DanteValore b; } DanteCoppiaValori;
+typedef struct { DanteOggetto* a; DanteOggetto* b; } DanteCoppiaOggetti;
+DANTE_RUNTIME size_t dante_hash_coppia(DanteOggetto* a, DanteOggetto* b) {
+    uintptr_t x = (uintptr_t)a >> 4;
+    uintptr_t y = (uintptr_t)b >> 4;
+    x ^= y + 0x9e3779b97f4a7c15ULL + (x << 6) + (x >> 2);
+    return (size_t)x;
+}
+/* 1 se la coppia era già visitata, altrimenti la registra e torna 0 */
+DANTE_RUNTIME int dante_coppia_visitata(DanteCoppiaOggetti** tabella,
+                                        size_t* capacita, size_t* quanti,
+                                        DanteOggetto* a, DanteOggetto* b) {
+    if (!*tabella) {
+        *capacita = 64;
+        *quanti = 0;
+        *tabella = (DanteCoppiaOggetti*)dante_alloc_array(
+            *capacita, sizeof(DanteCoppiaOggetti));
+        memset(*tabella, 0, *capacita * sizeof(DanteCoppiaOggetti));
+    }
+    if ((*quanti + 1) * 10 >= *capacita * 7) {
+        size_t nuova = *capacita * 2;
+        DanteCoppiaOggetti* cresciuta = (DanteCoppiaOggetti*)dante_alloc_array(
+            nuova, sizeof(DanteCoppiaOggetti));
+        memset(cresciuta, 0, nuova * sizeof(DanteCoppiaOggetti));
+        for (size_t i = 0; i < *capacita; i++) {
+            if (!(*tabella)[i].a) continue;
+            size_t j = dante_hash_coppia((*tabella)[i].a, (*tabella)[i].b) &
+                       (nuova - 1);
+            while (cresciuta[j].a) j = (j + 1) & (nuova - 1);
+            cresciuta[j] = (*tabella)[i];
+        }
+        dante_libera(*tabella);
+        *tabella = cresciuta;
+        *capacita = nuova;
+    }
+    size_t i = dante_hash_coppia(a, b) & (*capacita - 1);
+    while ((*tabella)[i].a) {
+        if ((*tabella)[i].a == a && (*tabella)[i].b == b) return 1;
+        i = (i + 1) & (*capacita - 1);
+    }
+    (*tabella)[i].a = a;
+    (*tabella)[i].b = b;
+    (*quanti)++;
+    return 0;
+}
 DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
-    return dante_uguali_prof(a, b, 0);
+    a = dante_senza_forse(a);
+    b = dante_senza_forse(b);
+    int a_contenitore = a.tipo == DANTE_ENUMERAZIONE || a.tipo == DANTE_ESITO;
+    int b_contenitore = b.tipo == DANTE_ENUMERAZIONE || b.tipo == DANTE_ESITO;
+    if (!a_contenitore && !b_contenitore) return dante_uguali_foglia(a, b);
+    DanteCoppiaValori locali[64];
+    DanteCoppiaValori* pila = locali;
+    size_t quanti = 0, capacita = sizeof(locali) / sizeof(locali[0]);
+    DanteCoppiaOggetti* visitate = NULL;
+    size_t capacita_visitate = 0, quanti_visitate = 0;
+    int risultato = 1;
+    pila[quanti].a = a; pila[quanti].b = b; quanti++;
+    while (quanti && risultato) {
+        DanteCoppiaValori coppia = pila[--quanti];
+        DanteValore x = dante_senza_forse(coppia.a);
+        DanteValore y = dante_senza_forse(coppia.b);
+        if (x.tipo == y.tipo && dante_e_heap(x) && x.v.oggetto == y.v.oggetto)
+            continue;
+        int x_enum = x.tipo == DANTE_ENUMERAZIONE;
+        int y_enum = y.tipo == DANTE_ENUMERAZIONE;
+        int x_esito = x.tipo == DANTE_ESITO;
+        int y_esito = y.tipo == DANTE_ESITO;
+        if (!x_enum && !x_esito && !y_enum && !y_esito) {
+            risultato = dante_uguali_foglia(x, y);
+            continue;
+        }
+        if (x_enum != y_enum || x_esito != y_esito) { risultato = 0; break; }
+        if (x_enum) {
+            DanteOggetto* ox = x.v.oggetto;
+            DanteOggetto* oy = y.v.oggetto;
+            if (strcmp(ox->v.enumerazione.nome_tipo,
+                       oy->v.enumerazione.nome_tipo) != 0 ||
+                ox->v.enumerazione.indice != oy->v.enumerazione.indice ||
+                ox->v.enumerazione.numero_valori !=
+                    oy->v.enumerazione.numero_valori) {
+                risultato = 0; break;
+            }
+        } else if (x.v.oggetto->v.contenitore.riuscito !=
+                   y.v.oggetto->v.contenitore.riuscito) {
+            risultato = 0; break;
+        }
+        if (dante_coppia_visitata(&visitate, &capacita_visitate,
+                                  &quanti_visitate, x.v.oggetto, y.v.oggetto))
+            continue;
+        size_t figli = x_enum ? x.v.oggetto->v.enumerazione.numero_valori : 1;
+        if (quanti + figli > capacita) {
+            size_t nuova = capacita;
+            while (quanti + figli > nuova) nuova *= 2;
+            DanteCoppiaValori* cresciuta = (DanteCoppiaValori*)dante_alloc_array(
+                nuova, sizeof(DanteCoppiaValori));
+            memcpy(cresciuta, pila, quanti * sizeof(DanteCoppiaValori));
+            if (pila != locali) dante_libera(pila);
+            pila = cresciuta;
+            capacita = nuova;
+        }
+        if (x_enum) {
+            for (size_t i = 0; i < figli; i++) {
+                pila[quanti].a = x.v.oggetto->v.enumerazione.valori[i];
+                pila[quanti].b = y.v.oggetto->v.enumerazione.valori[i];
+                quanti++;
+            }
+        } else {
+            pila[quanti].a = x.v.oggetto->v.contenitore.dentro;
+            pila[quanti].b = y.v.oggetto->v.contenitore.dentro;
+            quanti++;
+        }
+    }
+    if (pila != locali) dante_libera(pila);
+    dante_libera(visitate);
+    return risultato;
 }
 DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, const char* file,
                                           int riga, int colonna) {
@@ -644,6 +836,28 @@ DANTE_RUNTIME DanteValore dante_indice(DanteValore x, DanteValore indice,
     return avvolgi_forse ? dante_como_forse(carattere) : carattere;
 }
 
+/* Caratteri di un testo in lista[testo], un solo passaggio: l'IR
+   abbassa "per c in testo" su questa lista, altrimenti lunghezza()
+   e indice() sul testo riscansionano da capo a ogni giro (O(n^2),
+   JSON/CSV da 100 KB in minuti). La lista e' interna al ciclo: le
+   mutazioni del corpo non la vedono, come la fotografia
+   dell'interprete ([...testo] all'inizio, testo immutabile). */
+DANTE_RUNTIME DanteValore dante_caratteri(DanteValore testo) {
+    DanteValore lista = dante_lista_vuota();
+    const char* p = testo.v.oggetto->v.testo;
+    while (*p) {
+        const char* inizio = p;
+        dante_prossimo_carattere(&p);
+        char* r = (char*)dante_alloc((size_t)(p - inizio) + 1);
+        memcpy(r, inizio, (size_t)(p - inizio));
+        r[p - inizio] = '\0';
+        DanteValore carattere = dante_testo_prendi(r);
+        dante_lista_aggiungi_interno(lista.v.oggetto, carattere);
+        dante_rilascia(carattere);
+    }
+    return lista;
+}
+
 /* --- dizionari --- */
 DANTE_RUNTIME DanteValore dante_dizionario_vuoto(void) {
     return dante_valore_heap(DANTE_DIZIONARIO, dante_nuovo_oggetto(DANTE_DIZIONARIO));
@@ -656,9 +870,90 @@ DANTE_RUNTIME int dante_chiavi_uguali(DanteValore a, DanteValore b) {
         isnan(a.v.numero) && isnan(b.v.numero)) return 1;
     return dante_uguali(a, b);
 }
+/* Indice hash (B8): gli array chiavi/valori restano la fonte dell'ordine
+   di inserimento (chiavi(), per, stampa non cambiano); la tabella aperta
+   mappa solo chiave -> posizione. Sotto la soglia si cerca in lineare,
+   cosi' i dizionari piccoli non allocano nulla in piu'. Il seme e' per
+   dizionario (tempo/orologio/indirizzo/contatore): collisioni calcolate
+   a tavolino sul hash non seminato non si trasferiscono a un processo.
+   Hash coerente con dante_chiavi_uguali (SameValueZero): NaN ha un hash
+   canonico e si ritrova, -0 e +0 hanno lo stesso hash, il tipo separa
+   "1" da 1 da vero. */
+#define DANTE_DIZIONARIO_SOGLIA_INDICE 16
+DANTE_RUNTIME uint64_t dante_mischia64(uint64_t x) { /* splitmix64 */
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+DANTE_RUNTIME uint64_t dante_seme_indice(DanteOggetto* o) {
+    static uint64_t contatore = 0;
+    uint64_t x = (uint64_t)time(NULL) * 0x9e3779b97f4a7c15ULL;
+    x ^= (uint64_t)clock() + 0x9e3779b97f4a7c15ULL + (x << 6) + (x >> 2);
+    x ^= (uint64_t)(uintptr_t)o + (++contatore) * 0xbf58476d1ce4e5b9ULL;
+    return dante_mischia64(x);
+}
+DANTE_RUNTIME uint64_t dante_hash_chiave(DanteOggetto* o, DanteValore chiave) {
+    uint64_t seme = o->v.dizionario.seme_indici;
+    if (chiave.tipo == DANTE_TESTO) {
+        const unsigned char* s = (const unsigned char*)chiave.v.oggetto->v.testo;
+        uint64_t h = 14695981039346656037ULL ^ seme; /* FNV-1a 64 */
+        size_t n = 0;
+        while (s[n]) { h ^= s[n]; h *= 1099511628211ULL; n++; }
+        return dante_mischia64(h ^ (uint64_t)n ^ 0x746573746fULL);
+    }
+    if (chiave.tipo == DANTE_BOOLEANO)
+        return dante_mischia64(seme ^ 0x626f6f6cULL ^
+                               (uint64_t)(chiave.v.booleano ? 1 : 0));
+    double d = chiave.v.numero;
+    uint64_t bit;
+    if (isnan(d)) bit = 0x7ff8000000000000ULL; /* NaN canonico */
+    else if (d == 0) bit = 0; /* -0 e +0: stessa chiave */
+    else memcpy(&bit, &d, sizeof(bit));
+    return dante_mischia64(seme ^ 0x6e756dULL ^ bit);
+}
+/* inserisce la posizione nella tabella data (deve esserci un vuoto) */
+DANTE_RUNTIME void dante_indice_inserisci(DanteOggetto* o, size_t* indici,
+                                          size_t capacita, size_t posizione) {
+    size_t i = (size_t)dante_hash_chiave(o, o->v.dizionario.chiavi[posizione]) &
+               (capacita - 1);
+    while (indici[i]) i = (i + 1) & (capacita - 1);
+    indici[i] = posizione + 1;
+}
+/* (ri)costruisce la tabella con la capacita' data; capacita 0 = la toglie
+   (dizionario tornato piccolo: ricerca lineare) */
+DANTE_RUNTIME void dante_dizionario_reindicizza(DanteOggetto* o, size_t capacita) {
+    if (!capacita) {
+        dante_libera(o->v.dizionario.indici);
+        o->v.dizionario.indici = NULL;
+        o->v.dizionario.capacita_indici = 0;
+        return;
+    }
+    if (!o->v.dizionario.indici)
+        o->v.dizionario.seme_indici = dante_seme_indice(o);
+    size_t* nuovi = (size_t*)dante_alloc_array(capacita, sizeof(size_t));
+    memset(nuovi, 0, capacita * sizeof(size_t));
+    for (size_t p = 0; p < o->v.dizionario.lunghezza; p++)
+        dante_indice_inserisci(o, nuovi, capacita, p);
+    dante_libera(o->v.dizionario.indici);
+    o->v.dizionario.indici = nuovi;
+    o->v.dizionario.capacita_indici = capacita;
+}
 DANTE_RUNTIME long dante_dizionario_trova(DanteOggetto* o, DanteValore chiave) {
-    for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
-        if (dante_chiavi_uguali(o->v.dizionario.chiavi[i], chiave)) return (long)i;
+    if (!o->v.dizionario.indici) {
+        for (size_t i = 0; i < o->v.dizionario.lunghezza; i++)
+            if (dante_chiavi_uguali(o->v.dizionario.chiavi[i], chiave))
+                return (long)i;
+        return -1;
+    }
+    size_t capacita = o->v.dizionario.capacita_indici;
+    size_t i = (size_t)dante_hash_chiave(o, chiave) & (capacita - 1);
+    while (o->v.dizionario.indici[i]) {
+        size_t posizione = o->v.dizionario.indici[i] - 1;
+        if (dante_chiavi_uguali(o->v.dizionario.chiavi[posizione], chiave))
+            return (long)posizione;
+        i = (i + 1) & (capacita - 1);
+    }
     return -1;
 }
 DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chiave,
@@ -683,6 +978,21 @@ DANTE_RUNTIME void dante_imposta_chiave(DanteValore dizionario, DanteValore chia
     size_t pos = o->v.dizionario.lunghezza++;
     o->v.dizionario.chiavi[pos] = dante_ritieni(chiave);
     o->v.dizionario.valori[pos] = dante_ritieni(valore);
+    /* indice: nasce oltre la soglia, cresce a fattore di carico 0.7
+       (rehash completo, ammortizzato O(1) per inserimento) */
+    if (!o->v.dizionario.indici) {
+        if (o->v.dizionario.lunghezza > DANTE_DIZIONARIO_SOGLIA_INDICE)
+            dante_dizionario_reindicizza(o, 64);
+    } else if (o->v.dizionario.lunghezza * 10 >=
+               o->v.dizionario.capacita_indici * 7) {
+        size_t nuova = o->v.dizionario.capacita_indici * 2;
+        if (nuova < o->v.dizionario.capacita_indici)
+            dante_memoria_esaurita();
+        dante_dizionario_reindicizza(o, nuova);
+    } else {
+        dante_indice_inserisci(o, o->v.dizionario.indici,
+                               o->v.dizionario.capacita_indici, pos);
+    }
 }
 DANTE_RUNTIME DanteValore dante_chiave(DanteValore dizionario, DanteValore chiave) {
     DanteOggetto* o = dizionario.v.oggetto;
@@ -727,6 +1037,13 @@ DANTE_RUNTIME DanteValore dante_rimuovi(DanteValore dizionario, DanteValore chia
         o->v.dizionario.valori[j - 1] = o->v.dizionario.valori[j];
     }
     o->v.dizionario.lunghezza--;
+    /* lo scorrimento cambia le posizioni dopo i: l'indice si ricostruisce
+       (rimuovi e' gia' O(n) per lo scorrimento che preserva l'ordine);
+       tornato piccolo, il dizionario perde l'indice e torna lineare */
+    if (o->v.dizionario.indici)
+        dante_dizionario_reindicizza(o,
+            o->v.dizionario.lunghezza > DANTE_DIZIONARIO_SOGLIA_INDICE
+                ? o->v.dizionario.capacita_indici : 0);
     return dante_booleano(1);
 }
 DANTE_RUNTIME DanteValore dante_chiavi(DanteValore dizionario) {
@@ -835,10 +1152,10 @@ DANTE_RUNTIME int dante_parola_numero(const char** p, const char* parola) {
 /* Grammatica di numero(), identica all'interprete: spazi ai bordi,
    segno facoltativo, decimale (cifre con punto/esponente facoltativi)
    oppure inf/Infinity. "nan", esadecimali e separatori sono errori. */
-DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
-                                                int riga, int colonna) {
-    if (x.tipo == DANTE_NUMERO) return x;
-    const char* s = dante_salta_spazi_numero(x.v.oggetto->v.testo);
+/* 1 se il testo è un numero valido (grammatica sopra), con il valore
+   in *valore; condivisa da numero() (fatale) e numero_da_testo (esito) */
+DANTE_RUNTIME int dante_analizza_numero(const char* testo, double* valore) {
+    const char* s = dante_salta_spazi_numero(testo);
     const char* p = s;
     if (*p == '+' || *p == '-') p++;
     const char* q = p;
@@ -862,12 +1179,32 @@ DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
         }
     }
     if (valido) q = dante_salta_spazi_numero(q);
-    if (!valido || *q) {
+    if (!valido || *q) return 0;
+    *valore = strtod(s, NULL);
+    return 1;
+}
+DANTE_RUNTIME DanteValore dante_converti_numero(DanteValore x, const char* file,
+                                                int riga, int colonna) {
+    if (x.tipo == DANTE_NUMERO) return x;
+    double valore;
+    if (!dante_analizza_numero(x.v.oggetto->v.testo, &valore)) {
         dante_prefisso_errore(file, riga, colonna);
         fprintf(stderr, "\"%s\" non è un numero valido\n", x.v.oggetto->v.testo);
         dante_uscita_errore();
     }
-    return dante_numero(strtod(s, NULL));
+    return dante_numero(valore);
+}
+DANTE_RUNTIME DanteValore dante_numero_esito(DanteValore testo) {
+    double valore;
+    if (dante_analizza_numero(testo.v.oggetto->v.testo, &valore))
+        return dante_esito_successo(dante_numero(valore));
+    size_t n = strlen(testo.v.oggetto->v.testo) + 32;
+    char* buffer = (char*)dante_alloc(n);
+    snprintf(buffer, n, "\"%s\" non è un numero valido", testo.v.oggetto->v.testo);
+    DanteValore messaggio = dante_testo_prendi(buffer);
+    DanteValore r = dante_esito_errore(messaggio);
+    dante_rilascia(messaggio);
+    return r;
 }
 DANTE_RUNTIME DanteValore dante_converti_testo(DanteValore x) {
     if (x.tipo == DANTE_TESTO) return dante_ritieni(x);
@@ -895,9 +1232,15 @@ DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, const 
         : floor(((double)rand() / ((double)RAND_MAX + 1.0)) * intervallo);
     return dante_numero(a + r);
 }
+/* Come Math.round dell'interprete: metà verso +infinito, NaN/infiniti
+   invariati e segno dello zero conservato (arrotonda(-0.5) è -0,
+   osservabile con potenza(x, -1) = -Infinity). */
 DANTE_RUNTIME DanteValore dante_arrotonda(DanteValore x) {
-    double f = floor(x.v.numero);
-    return dante_numero(x.v.numero - f >= 0.5 ? f + 1 : f);
+    double v = x.v.numero;
+    if (!isfinite(v) || v == 0) return dante_numero(v);
+    double f = floor(v);
+    double r = v - f >= 0.5 ? f + 1 : f;
+    return dante_numero(r == 0 && v < 0 ? -0.0 : r);
 }
 DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
     if (domanda[0]) { printf("%s ", domanda); fflush(stdout); }
@@ -912,8 +1255,9 @@ DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
         r[lunghezza++] = (char)c;
     }
     if (lunghezza && r[lunghezza - 1] == '\r') lunghezza--;
-    r[lunghezza] = '\0';
-    return dante_testo_prendi(r);
+    char* pulito = dante_testo_sanitizzato((const unsigned char*)r, lunghezza);
+    dante_libera(r);
+    return dante_testo_prendi(pulito);
 }
 /* --- libreria standard (0.8): primitive _nome, avvolte dai moduli in libreria/.
    Stessa semantica dell'interprete; gli errori di file sono esito. --- */
@@ -934,9 +1278,96 @@ DANTE_RUNTIME DanteValore dante_esito_errore_file(const char* prima, const char*
 DANTE_RUNTIME DanteValore dante_esito_vero(void) {
     return dante_esito_successo(dante_booleano(1));
 }
+#ifdef _WIN32
+/* Conversioni UTF-8 <-> wide per le API Win32: buffer da dante_alloc,
+   da liberare con dante_libera; NULL se la conversione fallisce. Il
+   testo Dante e' UTF-8 valido, quindi MB_ERR_INVALID_CHARS non scatta
+   per i nomi scritti nel programma. */
+DANTE_RUNTIME wchar_t* dante_win_wide_da_utf8(const char* testo) {
+    int quanti = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                     testo, -1, NULL, 0);
+    if (quanti <= 0) return NULL;
+    wchar_t* r = (wchar_t*)dante_alloc_array((size_t)quanti, sizeof(wchar_t));
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                             testo, -1, r, quanti)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+DANTE_RUNTIME char* dante_win_utf8_da_wide(const wchar_t* testo) {
+    int quanti = WideCharToMultiByte(CP_UTF8, 0, testo, -1, NULL, 0, NULL, NULL);
+    if (quanti <= 0) return NULL;
+    char* r = (char*)dante_alloc((size_t)quanti);
+    if (!WideCharToMultiByte(CP_UTF8, 0, testo, -1, r, quanti, NULL, NULL)) {
+        dante_libera(r);
+        return NULL;
+    }
+    return r;
+}
+/* Percorso wide per le API file: oltre ~240 caratteri un percorso
+   assoluto (disco X:\... o UNC \\server\...) riceve il prefisso
+   \\?\ (\\?\UNC\ per UNC), cosi' il limite MAX_PATH (260) non
+   blocca percorsi lunghi validi. Solo sopra soglia e solo senza
+   componenti "."/"..": con \\?\ Win32 non normalizza (niente
+   risoluzione di ./.., barre "/" non convertite), quindi sotto
+   soglia e con ./.. resta il percorso normale di sempre; le barre
+   "/" diventano "\" nel percorso prefissato. Percorsi relativi e
+   "X:" (cartella corrente del disco) restano normali: \\?\ vuole
+   un percorso assoluto. Limite residuo dichiarato in docs/LIMITI.md:
+   relativo lungo o assoluto lungo con ./.. puo' ancora fallire. */
+DANTE_RUNTIME wchar_t* dante_win_percorso_wide(const char* percorso) {
+    wchar_t* w = dante_win_wide_da_utf8(percorso);
+    if (!w) return NULL;
+    size_t lunghezza = wcslen(w);
+    if (lunghezza < 240) return w;
+    int disco = lunghezza >= 3 &&
+        ((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) &&
+        w[1] == L':' && (w[2] == L'\\' || w[2] == L'/');
+    int unc = lunghezza >= 3 &&
+        (w[0] == L'\\' || w[0] == L'/') &&
+        (w[1] == L'\\' || w[1] == L'/') && w[2] != L'?' && w[2] != L'.';
+    if (!disco && !unc) return w;
+    size_t inizio_segmento = 0;
+    for (size_t i = 0; i <= lunghezza; i++) {
+        if (i == lunghezza || w[i] == L'\\' || w[i] == L'/') {
+            size_t n = i - inizio_segmento;
+            if ((n == 1 && w[inizio_segmento] == L'.') ||
+                (n == 2 && w[inizio_segmento] == L'.' &&
+                 w[inizio_segmento + 1] == L'.'))
+                return w;
+            inizio_segmento = i + 1;
+        }
+    }
+    const wchar_t* prefisso = disco ? L"\\\\?\\" : L"\\\\?\\UNC\\";
+    size_t inizio = unc ? 2 : 0;
+    wchar_t* r = (wchar_t*)dante_alloc_array(
+        wcslen(prefisso) + lunghezza - inizio + 1, sizeof(wchar_t));
+    wcscpy(r, prefisso);
+    wcscat(r, w + inizio);
+    for (wchar_t* q = r; *q; q++) if (*q == L'/') *q = L'\\';
+    dante_libera(w);
+    return r;
+}
+#endif
+/* Apertura file: su Windows percorso wide (nomi Unicode veri, non
+   codepage ANSI), altrove fopen. modo e' "rb"/"ab" in entrambi. */
+DANTE_RUNTIME FILE* dante_apri_file(const char* percorso, const char* modo) {
+#ifdef _WIN32
+    wchar_t* percorso_w = dante_win_percorso_wide(percorso);
+    wchar_t* modo_w = dante_win_wide_da_utf8(modo);
+    FILE* f = (percorso_w && modo_w) ? _wfopen(percorso_w, modo_w) : NULL;
+    dante_libera(percorso_w);
+    dante_libera(modo_w);
+    return f;
+#else
+    return fopen(percorso, modo);
+#endif
+}
+
 DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    FILE* f = fopen(p, "rb");
+    FILE* f = dante_apri_file(p, "rb");
     if (!f) return dante_esito_errore_file("non riesco a leggere il file \"", p);
     size_t capacita = 4096, lunghezza = 0;
     char* buffer = (char*)dante_alloc(capacita);
@@ -955,8 +1386,10 @@ DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
         dante_libera(buffer);
         return dante_esito_errore_file("non riesco a leggere il file \"", p);
     }
-    buffer[lunghezza] = '\0';
-    DanteValore testo = dante_testo_prendi(buffer);
+    char* pulito = dante_testo_sanitizzato(
+        (const unsigned char*)buffer, lunghezza);
+    dante_libera(buffer);
+    DanteValore testo = dante_testo_prendi(pulito);
     DanteValore r = dante_esito_successo(testo);
     dante_rilascia(testo);
     return r;
@@ -967,7 +1400,7 @@ DANTE_RUNTIME DanteValore dante_scrivi_file_modo(DanteValore percorso,
                                                   const char* prima) {
     const char* p = percorso.v.oggetto->v.testo;
     const char* c = contenuto.v.oggetto->v.testo;
-    FILE* f = fopen(p, modo);
+    FILE* f = dante_apri_file(p, modo);
     if (!f) return dante_esito_errore_file(prima, p);
     size_t n = strlen(c);
     int ok = fwrite(c, 1, n, f) == n;
@@ -983,20 +1416,91 @@ DANTE_RUNTIME DanteValore dante_aggiungi_a_file(DanteValore percorso, DanteValor
                                   "non riesco ad aggiungere al file \"");
 }
 DANTE_RUNTIME DanteValore dante_esiste(DanteValore percorso) {
+#ifdef _WIN32
+    wchar_t* w = dante_win_percorso_wide(percorso.v.oggetto->v.testo);
+    int esiste = w && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+    dante_libera(w);
+    return dante_booleano(esiste);
+#else
     struct stat st;
     return dante_booleano(stat(percorso.v.oggetto->v.testo, &st) == 0);
+#endif
 }
 DANTE_RUNTIME int dante_confronta_nomi(const void* a, const void* b) {
     return strcmp(*(char* const*)a, *(char* const*)b);
 }
 DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
+    char** nomi = NULL; size_t quanti = 0, capacita = 0;
 #ifdef _WIN32
-    return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    if (!p[0])
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    wchar_t* cartella = dante_win_percorso_wide(p);
+    if (!cartella)
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    size_t lunghezza = wcslen(cartella);
+    int con_barra = lunghezza &&
+        (cartella[lunghezza - 1] == L'\\' || cartella[lunghezza - 1] == L'/');
+    /* "C:" e' la cartella corrente del disco C, non la radice:
+       il modello e' "C:*" (con la barra diventerebbe "C:\*"). */
+    int solo_disco = lunghezza == 2 && cartella[1] == L':';
+    wchar_t* modello = (wchar_t*)dante_alloc_array(lunghezza + 3, sizeof(wchar_t));
+    wcscpy(modello, cartella);
+    wcscat(modello, con_barra || solo_disco ? L"*" : L"\\*");
+    WIN32_FIND_DATAW voce;
+    HANDLE ricerca = FindFirstFileW(modello, &voce);
+    dante_libera(modello);
+    if (ricerca == INVALID_HANDLE_VALUE) {
+        DWORD errore = GetLastError();
+        /* cartella esistente ma vuota (tipico: radice "C:\"):
+           FindFirstFileW fallisce con ERROR_FILE_NOT_FOUND invece
+           di restituire "."/"..": e' successo con lista vuota,
+           come readdir su POSIX. Se la cartella non esiste (o e'
+           un file) resta l'esito di errore. */
+        DWORD attributi = GetFileAttributesW(cartella);
+        int cartella_esiste = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+        dante_libera(cartella);
+        if (errore == ERROR_FILE_NOT_FOUND && cartella_esiste) {
+            DanteValore lista = dante_lista_vuota();
+            DanteValore r = dante_esito_successo(lista);
+            dante_rilascia(lista);
+            return r;
+        }
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
+    dante_libera(cartella);
+    for (;;) {
+        if (wcscmp(voce.cFileName, L".") != 0 &&
+            wcscmp(voce.cFileName, L"..") != 0) {
+            char* utf8 = dante_win_utf8_da_wide(voce.cFileName);
+            if (quanti == capacita) {
+                capacita = capacita ? capacita * 2 : 16;
+                nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
+            }
+            /* nome non convertibile: U+FFFD, mai saltato in silenzio
+               (stessa regola dei confini di input) */
+            nomi[quanti] = utf8
+                ? dante_testo_sanitizzato(
+                      (const unsigned char*)utf8, strlen(utf8))
+                : dante_testo_sanitizzato(
+                      (const unsigned char*)"\xef\xbf\xbd", 3);
+            dante_libera(utf8);
+            quanti++;
+        }
+        if (!FindNextFileW(ricerca, &voce)) break;
+    }
+    DWORD errore_fine = GetLastError();
+    FindClose(ricerca);
+    if (errore_fine != ERROR_NO_MORE_FILES) {
+        /* errore a meta' elenco: esito di errore, non lista parziale */
+        for (size_t i = 0; i < quanti; i++) dante_libera(nomi[i]);
+        dante_libera(nomi);
+        return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
+    }
 #else
     DIR* d = opendir(p);
     if (!d) return dante_esito_errore_file("non riesco a elencare la cartella \"", p);
-    char** nomi = NULL; size_t quanti = 0, capacita = 0;
     struct dirent* voce;
     while ((voce = readdir(d)) != NULL) {
         if (strcmp(voce->d_name, ".") == 0 || strcmp(voce->d_name, "..") == 0) continue;
@@ -1004,11 +1508,12 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
             capacita = capacita ? capacita * 2 : 16;
             nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
         }
-        nomi[quanti] = (char*)dante_alloc(strlen(voce->d_name) + 1);
-        strcpy(nomi[quanti], voce->d_name);
+        nomi[quanti] = dante_testo_sanitizzato(
+            (const unsigned char*)voce->d_name, strlen(voce->d_name));
         quanti++;
     }
     closedir(d);
+#endif
     if (quanti > 1) qsort(nomi, quanti, sizeof(char*), dante_confronta_nomi);
     DanteValore lista = dante_lista_vuota();
     for (size_t i = 0; i < quanti; i++) {
@@ -1020,26 +1525,42 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
     DanteValore r = dante_esito_successo(lista);
     dante_rilascia(lista);
     return r;
-#endif
 }
 DANTE_RUNTIME DanteValore dante_crea_cartella(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    struct stat st;
-    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
 #ifdef _WIN32
+    wchar_t* w = dante_win_percorso_wide(p);
+    if (!w) return dante_esito_errore_file("non riesco a creare la cartella \"", p);
+    DWORD attributi = GetFileAttributesW(w);
+    int ok = attributi != INVALID_FILE_ATTRIBUTES &&
+        (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    if (!ok && CreateDirectoryW(w, NULL)) ok = 1;
+    if (!ok && GetLastError() == ERROR_ALREADY_EXISTS) {
+        /* esistente = successo solo se e' una cartella, come POSIX */
+        attributi = GetFileAttributesW(w);
+        ok = attributi != INVALID_FILE_ATTRIBUTES &&
+            (attributi & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    dante_libera(w);
+    if (ok) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #else
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return dante_esito_vero();
     if (mkdir(p, 0777) == 0) return dante_esito_vero();
     return dante_esito_errore_file("non riesco a creare la cartella \"", p);
 #endif
 }
 DANTE_RUNTIME DanteValore dante_rimuovi_file(DanteValore percorso) {
     const char* p = percorso.v.oggetto->v.testo;
-    /* unlink, non remove: remove() su POSIX cancella anche le cartelle
-       vuote; rimuovi_file deve fallire sulle directory (come
+    /* unlink/DeleteFileW, non remove(): remove() cancella anche le
+       cartelle vuote; rimuovi_file deve fallire sulle directory (come
        l'interprete) e rimuovere solo il collegamento se p è un symlink */
 #ifdef _WIN32
-    if (remove(p) == 0) return dante_esito_vero();
+    wchar_t* w = dante_win_percorso_wide(p);
+    int ok = w && DeleteFileW(w);
+    dante_libera(w);
+    if (ok) return dante_esito_vero();
 #else
     if (unlink(p) == 0) return dante_esito_vero();
 #endif
@@ -1122,15 +1643,23 @@ DANTE_RUNTIME DanteValore dante_dividi_testo(DanteValore testo, DanteValore sepa
 DANTE_RUNTIME DanteValore dante_unisci(DanteValore lista, DanteValore separatore) {
     DanteOggetto* o = lista.v.oggetto;
     const char* sep = separatore.v.oggetto->v.testo;
+    /* copia con offset: strcat in ciclo rescansiona il risultato a ogni
+       pezzo (O(n^2) sulla lunghezza totale, visto dal benchmark B8) */
+    size_t lunghezza_sep = strlen(sep);
     size_t totale = 1;
     for (size_t i = 0; i < o->v.lista.lunghezza; i++)
-        totale += strlen(o->v.lista.elementi[i].v.oggetto->v.testo) + strlen(sep);
+        totale += strlen(o->v.lista.elementi[i].v.oggetto->v.testo) +
+                  (i ? lunghezza_sep : 0);
     char* r = (char*)dante_alloc(totale);
-    r[0] = '\0';
+    size_t pos = 0;
     for (size_t i = 0; i < o->v.lista.lunghezza; i++) {
-        if (i) strcat(r, sep);
-        strcat(r, o->v.lista.elementi[i].v.oggetto->v.testo);
+        if (i) { memcpy(r + pos, sep, lunghezza_sep); pos += lunghezza_sep; }
+        const char* pezzo = o->v.lista.elementi[i].v.oggetto->v.testo;
+        size_t lunghezza_pezzo = strlen(pezzo);
+        memcpy(r + pos, pezzo, lunghezza_pezzo);
+        pos += lunghezza_pezzo;
     }
+    r[pos] = '\0';
     return dante_testo_prendi(r);
 }
 DANTE_RUNTIME DanteValore dante_contiene_testo(DanteValore testo, DanteValore pezzo) {
@@ -1182,15 +1711,95 @@ DANTE_RUNTIME DanteValore dante_coseno(DanteValore x) { return dante_numero(cos(
 DANTE_RUNTIME DanteValore dante_potenza(DanteValore a, DanteValore b) {
     return dante_numero(pow(a.v.numero, b.v.numero));
 }
+/* Come Math.min/Math.max dell'interprete: NaN si propaga e tra -0 e
+   +0 il minimo è -0, il massimo è +0, in qualunque ordine. */
 DANTE_RUNTIME DanteValore dante_minimo(DanteValore a, DanteValore b) {
-    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
-    return dante_numero(a.v.numero < b.v.numero ? a.v.numero : b.v.numero);
+    double x = a.v.numero, y = b.v.numero;
+    if (isnan(x) || isnan(y)) return dante_numero(NAN);
+    if (x == 0 && y == 0)
+        return dante_numero(signbit(x) || signbit(y) ? -0.0 : 0.0);
+    return dante_numero(x < y ? x : y);
 }
 DANTE_RUNTIME DanteValore dante_massimo(DanteValore a, DanteValore b) {
-    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
-    return dante_numero(a.v.numero > b.v.numero ? a.v.numero : b.v.numero);
+    double x = a.v.numero, y = b.v.numero;
+    if (isnan(x) || isnan(y)) return dante_numero(NAN);
+    if (x == 0 && y == 0)
+        return dante_numero(signbit(x) && signbit(y) ? -0.0 : 0.0);
+    return dante_numero(x > y ? x : y);
 }
 DANTE_RUNTIME DanteValore dante_ora(void) { return dante_numero((double)time(NULL)); }
+DANTE_RUNTIME DanteValore dante_ora_ms(void) {
+#ifdef _WIN32
+    /* FILETIME: unita' da 100 ns dal 1601-01-01; 116444736000000000 e'
+       lo scarto dall'epoca Unix nelle stesse unita' */
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    /* con segno: con l'orologio prima del 1970 la sottrazione senza
+       segno traboccava a un numero enorme invece di un ms negativo
+       (l'interprete Date.now() e' negativo). Divisione per difetto,
+       come il ramo POSIX. */
+    long long cento_ns = (long long)(
+        ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+    long long scarto = cento_ns - 116444736000000000LL;
+    long long ms = scarto >= 0 ? scarto / 10000LL
+                               : -((-scarto + 9999LL) / 10000LL);
+    return dante_numero((double)ms);
+#else
+    struct timespec adesso;
+    clock_gettime(CLOCK_REALTIME, &adesso);
+    return dante_numero((double)adesso.tv_sec * 1000.0 +
+                        (double)(adesso.tv_nsec / 1000000));
+#endif
+}
+DANTE_RUNTIME DanteValore dante_logaritmo(DanteValore x) { return dante_numero(log(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_tangente(DanteValore x) { return dante_numero(tan(x.v.numero)); }
+DANTE_RUNTIME DanteValore dante_codice_carattere(DanteValore testo,
+                                                 const char* file, int riga,
+                                                 int colonna) {
+    const char* p = testo.v.oggetto->v.testo;
+    if (!*p)
+        dante_errore(file, riga, colonna,
+                     "codice_carattere() vuole un testo non vuoto");
+    return dante_numero((double)dante_prossimo_carattere(&p));
+}
+DANTE_RUNTIME DanteValore dante_carattere_da_codice(DanteValore codice) {
+    double c = codice.v.numero;
+    /* NUL (0) escluso: il testo Dante non lo contiene; surrogati
+       D800-DFFF non sono codepoint Unicode validi (come interprete) */
+    if (!isfinite(c) || c != floor(c) || c < 1 || c > 0x10FFFF ||
+        (c >= 0xD800 && c <= 0xDFFF)) {
+        char* sc = dante_formatta_numero(c);
+        size_t n = strlen(sc) + 32;
+        char* buffer = (char*)dante_alloc(n);
+        snprintf(buffer, n, "codice carattere non valido: %s", sc);
+        dante_libera(sc);
+        DanteValore messaggio = dante_testo_prendi(buffer);
+        DanteValore r = dante_esito_errore(messaggio);
+        dante_rilascia(messaggio);
+        return r;
+    }
+    unsigned long cp = (unsigned long)c;
+    char* r = (char*)dante_alloc(5);
+    if (cp < 0x80) {
+        r[0] = (char)cp; r[1] = '\0';
+    } else if (cp < 0x800) {
+        r[0] = (char)(0xc0 | (cp >> 6));
+        r[1] = (char)(0x80 | (cp & 0x3f)); r[2] = '\0';
+    } else if (cp < 0x10000) {
+        r[0] = (char)(0xe0 | (cp >> 12));
+        r[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        r[2] = (char)(0x80 | (cp & 0x3f)); r[3] = '\0';
+    } else {
+        r[0] = (char)(0xf0 | (cp >> 18));
+        r[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+        r[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+        r[3] = (char)(0x80 | (cp & 0x3f)); r[4] = '\0';
+    }
+    DanteValore carattere = dante_testo_prendi(r);
+    DanteValore esito = dante_esito_successo(carattere);
+    dante_rilascia(carattere);
+    return esito;
+}
 DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
                                         int riga, int colonna) {
     double s = secondi.v.numero;
@@ -1205,8 +1814,16 @@ DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
            effettivamente infinita, e l'interprete clampa uguale */
         if (s > 1000000000.0) s = 1000000000.0;
 #ifdef _WIN32
-        double fine = (double)clock() + s * (double)CLOCKS_PER_SEC;
-        while ((double)clock() < fine) { }
+        /* Sleep a pezzi di un giorno: il clamp a 1e9 secondi supera i
+           millisecondi di un DWORD, e niente busy-wait */
+        double millisecondi = s * 1000.0;
+        while (millisecondi > 0) {
+            DWORD pezzo = millisecondi > 86400000.0
+                ? 86400000UL : (DWORD)(millisecondi + 0.5);
+            if (pezzo == 0) pezzo = 1;
+            Sleep(pezzo);
+            millisecondi -= (double)pezzo;
+        }
 #else
         struct timespec attesa;
         attesa.tv_sec = (time_t)s;
@@ -1225,28 +1842,55 @@ DANTE_RUNTIME DanteValore dante_inverti(DanteValore lista) {
         dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i - 1]);
     return r;
 }
+/* Ordine di ordina: crescente, NaN per ultimo (NaN contro NaN e' pari,
+   come nell'interprete); -0 e +0 sono pari, l'infinito ordina ai bordi. */
 DANTE_RUNTIME int dante_confronta_elementi(DanteValore a, DanteValore b) {
     if (a.tipo == DANTE_TESTO)
         return dante_confronta_testi(a.v.oggetto->v.testo, b.v.oggetto->v.testo);
-    if (isnan(a.v.numero)) return 1;
+    if (isnan(a.v.numero)) return isnan(b.v.numero) ? 0 : 1;
     if (isnan(b.v.numero)) return -1;
     return a.v.numero < b.v.numero ? -1 : a.v.numero > b.v.numero ? 1 : 0;
 }
+/* Merge sort iterativo (bottom-up) stabile, O(n log n) (B8; prima era
+   insertion sort O(n^2), stabile anche lui): a parita' si prende dalla
+   meta' sinistra, cosi' gli elementi pari (anche -0/+0 e NaN tra loro)
+   restano nell'ordine originale, come Array.sort dell'interprete.
+   Il buffer ausiliario contiene copie degli stessi DanteValore gia'
+   ritenuti dalla lista risultato: si libera il buffer, non gli elementi. */
 DANTE_RUNTIME DanteValore dante_ordina(DanteValore lista) {
     DanteOggetto* o = lista.v.oggetto;
     DanteValore r = dante_lista_vuota();
     for (size_t i = 0; i < o->v.lista.lunghezza; i++)
         dante_lista_aggiungi_interno(r.v.oggetto, o->v.lista.elementi[i]);
+    size_t n = r.v.oggetto->v.lista.lunghezza;
+    if (n < 2) return r;
     DanteValore* elementi = r.v.oggetto->v.lista.elementi;
-    for (size_t i = 1; i < r.v.oggetto->v.lista.lunghezza; i++) {
-        DanteValore chiave = elementi[i];
-        size_t j = i;
-        while (j > 0 && dante_confronta_elementi(elementi[j - 1], chiave) > 0) {
-            elementi[j] = elementi[j - 1];
-            j--;
+    DanteValore* ausiliario =
+        (DanteValore*)dante_alloc_array(n, sizeof(DanteValore));
+    DanteValore* sorgente = elementi;
+    DanteValore* destinazione = ausiliario;
+    for (size_t larghezza = 1; larghezza < n;
+         larghezza = larghezza > n / 2 ? n : larghezza * 2) {
+        for (size_t inizio = 0; inizio < n; inizio += 2 * larghezza) {
+            size_t centro = inizio + larghezza < n ? inizio + larghezza : n;
+            size_t fine = inizio + 2 * larghezza < n
+                              ? inizio + 2 * larghezza : n;
+            size_t sx = inizio, dx = centro, k = inizio;
+            while (sx < centro && dx < fine)
+                destinazione[k++] =
+                    dante_confronta_elementi(sorgente[sx], sorgente[dx]) <= 0
+                        ? sorgente[sx++] : sorgente[dx++];
+            while (sx < centro) destinazione[k++] = sorgente[sx++];
+            while (dx < fine) destinazione[k++] = sorgente[dx++];
+            if (fine == n) break; /* inizio += 2*larghezza puo' traboccare */
         }
-        elementi[j] = chiave;
+        DanteValore* scambia = sorgente;
+        sorgente = destinazione;
+        destinazione = scambia;
     }
+    if (sorgente != elementi)
+        memcpy(elementi, sorgente, n * sizeof(DanteValore));
+    dante_libera(ausiliario);
     return r;
 }
 DANTE_RUNTIME DanteValore dante_primo(DanteValore lista) {
@@ -1259,6 +1903,161 @@ DANTE_RUNTIME DanteValore dante_ultimo(DanteValore lista) {
     if (!o->v.lista.lunghezza) return dante_forse_assente();
     return dante_como_forse(dante_ritieni(o->v.lista.elementi[o->v.lista.lunghezza - 1]));
 }
+/* --- std/processo.dante: argomenti, ambiente, stderr, uscita, cwd.
+   Byte da argv/ambiente/cwd si decodificano come ai confini di input
+   (C-09): UTF-8 invalido e NUL diventano U+FFFD, mai troncamenti. --- */
+DANTE_RUNTIME DanteValore dante_argomenti(void) {
+    DanteValore lista = dante_lista_vuota();
+#ifdef _WIN32
+    /* argv wide dalla riga di comando vera: gli argv ANSI del main
+       perderebbero i caratteri fuori codepage. Se la conversione
+       fallisce, ripiego sugli argv ANSI sanitizzati come byte. */
+    int quanti = 0;
+    wchar_t** argomenti_w = CommandLineToArgvW(GetCommandLineW(), &quanti);
+    if (argomenti_w) {
+        for (int i = 1; i < quanti; i++) {
+            char* utf8 = dante_win_utf8_da_wide(argomenti_w[i]);
+            /* conversione fallita: U+FFFD come ai confini di input,
+               mai testo vuoto silenzioso */
+            DanteValore testo = dante_testo_prendi(dante_testo_sanitizzato(
+                (const unsigned char*)(utf8 ? utf8 : "\xef\xbf\xbd"),
+                utf8 ? strlen(utf8) : 3));
+            dante_libera(utf8);
+            dante_lista_aggiungi_interno(lista.v.oggetto, testo);
+            dante_rilascia(testo);
+        }
+        LocalFree(argomenti_w);
+        return lista;
+    }
+#endif
+    for (int i = 1; i < dante_argc; i++) {
+        const char* a = dante_argv[i] ? dante_argv[i] : "";
+        DanteValore testo = dante_testo_prendi(dante_testo_sanitizzato(
+            (const unsigned char*)a, strlen(a)));
+        dante_lista_aggiungi_interno(lista.v.oggetto, testo);
+        dante_rilascia(testo);
+    }
+    return lista;
+}
+DANTE_RUNTIME DanteValore dante_variabile_ambiente(DanteValore nome) {
+    const char* n = nome.v.oggetto->v.testo;
+    /* nome vuoto o con "=": niente, senza chiamare getenv (il testo
+       Dante non contiene NUL, quindi il controllo NUL e' implicito) */
+    if (!n[0] || strchr(n, '=')) return dante_forse_assente();
+#ifdef _WIN32
+    wchar_t* nome_w = dante_win_wide_da_utf8(n);
+    if (!nome_w) return dante_forse_assente();
+    DWORD quanti = GetEnvironmentVariableW(nome_w, NULL, 0);
+    if (quanti == 0) { /* assente (ERROR_ENVVAR_NOT_FOUND) */
+        dante_libera(nome_w);
+        return dante_forse_assente();
+    }
+    wchar_t* valore_w = NULL;
+    for (int tentativo = 0; tentativo < 16; tentativo++) {
+        valore_w = (wchar_t*)dante_alloc_array(quanti, sizeof(wchar_t));
+        /* scritti == 0 puo' essere il valore vuoto "" (quanti == 1,
+           solo il NUL) oppure un errore/cancellazione tra le due
+           chiamate: si distingue con GetLastError azzerato prima. */
+        SetLastError(ERROR_SUCCESS);
+        DWORD scritti = GetEnvironmentVariableW(nome_w, valore_w, quanti);
+        if (scritti < quanti &&
+            (scritti > 0 || GetLastError() == ERROR_SUCCESS))
+            break; /* valore letto, vuoto compreso */
+        dante_libera(valore_w);
+        valore_w = NULL;
+        if (scritti == 0) break; /* sparita tra le chiamate: niente */
+        quanti = scritti; /* cresciuta tra le chiamate: riprova */
+    }
+    dante_libera(nome_w);
+    if (!valore_w) return dante_forse_assente();
+    char* utf8 = dante_win_utf8_da_wide(valore_w);
+    dante_libera(valore_w);
+    if (!utf8) return dante_forse_assente();
+    DanteValore r = dante_como_forse(dante_testo_prendi(
+        dante_testo_sanitizzato((const unsigned char*)utf8, strlen(utf8))));
+    dante_libera(utf8);
+    return r;
+#else
+    const char* valore = getenv(n);
+    if (!valore) return dante_forse_assente();
+    return dante_como_forse(dante_testo_prendi(dante_testo_sanitizzato(
+        (const unsigned char*)valore, strlen(valore))));
+#endif
+}
+DANTE_RUNTIME DanteValore dante_scrivi_errore(DanteValore messaggio) {
+    fflush(stdout); /* l'output gia' prodotto precede l'errore anche su pipe */
+    fputs(messaggio.v.oggetto->v.testo, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+    return dante_niente();
+}
+DANTE_RUNTIME DanteValore dante_esci(DanteValore codice, const char* file,
+                                     int riga, int colonna) {
+    double v = codice.v.numero;
+    if (!(v >= 0 && v <= 255 && v == floor(v))) {
+        char* numero = dante_formatta_numero(v);
+        dante_prefisso_errore(file, riga, colonna);
+        fprintf(stderr,
+                "esci() vuole un codice intero tra 0 e 255, non %s\n", numero);
+        dante_libera(numero);
+        dante_uscita_errore();
+    }
+    fflush(stdout);
+    fflush(stderr);
+    if (getenv("DANTE_STATISTICHE_MEMORIA"))
+        fprintf(stderr, "allocazioni vive: %ld\n", dante_allocazioni_vive);
+    /* i valori ancora vivi li libera il registro (o il sistema
+       operativo a fine processo): esci non svolge gli scope */
+    dante_pulisci_tutto();
+    exit((int)v);
+    return dante_niente(); /* irraggiungibile */
+}
+DANTE_RUNTIME DanteValore dante_cartella_corrente(const char* file,
+                                                  int riga, int colonna) {
+#ifdef _WIN32
+    DWORD quanti = GetCurrentDirectoryW(0, NULL);
+    for (int tentativo = 0; quanti > 0 && tentativo < 16; tentativo++) {
+        wchar_t* w = (wchar_t*)dante_alloc_array(quanti, sizeof(wchar_t));
+        DWORD scritti = GetCurrentDirectoryW(quanti, w);
+        if (scritti > 0 && scritti < quanti) {
+            char* utf8 = dante_win_utf8_da_wide(w);
+            dante_libera(w);
+            if (utf8) {
+                char* pulito = dante_testo_sanitizzato(
+                    (const unsigned char*)utf8, strlen(utf8));
+                dante_libera(utf8);
+                return dante_testo_prendi(pulito);
+            }
+            break;
+        }
+        dante_libera(w);
+        if (scritti == 0) break;
+        quanti = scritti; /* cresciuta tra le chiamate: riprova */
+    }
+    dante_errore(file, riga, colonna,
+                 "non riesco a leggere la cartella corrente");
+    return dante_niente(); /* irraggiungibile */
+#else
+    size_t capacita = 256;
+    for (;;) {
+        char* buffer = (char*)dante_alloc(capacita);
+        if (getcwd(buffer, capacita)) {
+            char* pulito = dante_testo_sanitizzato(
+                (const unsigned char*)buffer, strlen(buffer));
+            dante_libera(buffer);
+            return dante_testo_prendi(pulito);
+        }
+        int errore = errno;
+        dante_libera(buffer);
+        if (errore != ERANGE) break;
+        capacita *= 2;
+    }
+    dante_errore(file, riga, colonna,
+                 "non riesco a leggere la cartella corrente");
+    return dante_niente(); /* irraggiungibile */
+#endif
+}
+
 DANTE_RUNTIME DanteValore dante_verifica(DanteValore condizione, DanteValore messaggio,
                                          const char* file, int riga, int colonna) {
     if (!condizione.v.booleano) {
@@ -1326,7 +2125,12 @@ const OPS_STD_C = {
   assoluto: 'dante_assoluto', pavimento: 'dante_pavimento',
   soffitto: 'dante_soffitto', seno: 'dante_seno', coseno: 'dante_coseno',
   potenza: 'dante_potenza', minimo: 'dante_minimo', massimo: 'dante_massimo',
-  ora: 'dante_ora', inverti: 'dante_inverti',
+  ora: 'dante_ora', ora_ms: 'dante_ora_ms', logaritmo: 'dante_logaritmo',
+  tangente: 'dante_tangente', carattere_da_codice: 'dante_carattere_da_codice',
+  numero_esito: 'dante_numero_esito', argomenti: 'dante_argomenti',
+  variabile_ambiente: 'dante_variabile_ambiente',
+  scrivi_errore: 'dante_scrivi_errore',
+  inverti: 'dante_inverti',
   ordina: 'dante_ordina', primo: 'dante_primo', ultimo: 'dante_ultimo',
 };
 
@@ -1342,6 +2146,12 @@ function istruzioneC(istr, pad, ctx) {
     return decl(`dante_dividi_testo(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
   if (istr.op === 'aspetta')
     return decl(`dante_aspetta(${ops[0]}, ${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'esci')
+    return decl(`dante_esci(${ops[0]}, ${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'cartella_corrente')
+    return decl(`dante_cartella_corrente(${file}, ${riga}, ${colonna})`);
+  if (istr.op === 'codice_carattere')
+    return decl(`dante_codice_carattere(${ops[0]}, ${file}, ${riga}, ${colonna})`);
   switch (istr.op) {
     case 'costante': return decl(costanteC(istr));
     case 'leggi_variabile':
@@ -1379,7 +2189,7 @@ function istruzioneC(istr, pad, ctx) {
     case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
     case 'arrotonda': return decl(`dante_arrotonda(${ops[0]})`);
     case 'oppure': return decl(`dante_oppure(${ops[0]}, ${ops[1]})`);
-    case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda)})`);
+    case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda || '')})`);
     case 'lista': {
       const righe = [decl('dante_lista_vuota()')];
       for (const op of ops) righe.push(`${pad}dante_lista_aggiungi_interno(${risultato}.v.oggetto, ${op});`);
@@ -1405,6 +2215,7 @@ function istruzioneC(istr, pad, ctx) {
     case 'imposta_chiave':
       return `${pad}dante_imposta_chiave(${ops[0]}, ${ops[1]}, ${ops[2]});`;
     case 'chiavi': return decl(`dante_chiavi(${ops[0]})`);
+    case 'caratteri': return decl(`dante_caratteri(${ops[0]})`);
     case 'contiene': return decl(`dante_contiene(${ops[0]}, ${ops[1]})`);
     case 'rimuovi': return decl(`dante_rimuovi(${ops[0]}, ${ops[1]})`);
     case 'struttura': {
@@ -1540,6 +2351,13 @@ function funzioneC(fn, globali, opzioni = {}) {
 
 function generaCDaIR(programma, opzioni = {}) {
   verificaIR(programma);
+  // nomeFile finisce come letterale C (posizione/#line): stessa forma
+  // sicura degli span verificati, niente NUL/surrogati/non-testi
+  const nomeFile = opzioni && opzioni.nomeFile;
+  if (nomeFile !== undefined && nomeFile !== null && !testoSicuroIR(nomeFile))
+    throw new ErroreDante(
+      'nomeFile non valido per il backend C: serve un testo senza NUL o surrogati solitari',
+      null, null, 'dante.ir-non-valida');
   const prototipi = programma.funzioni
     .filter((fn) => !fn.principale)
     .map((fn) => `DANTE_RUNTIME DanteValore ${nomeC('df_', fn.nome)}(${fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void'});`)
@@ -1550,11 +2368,14 @@ function generaCDaIR(programma, opzioni = {}) {
   const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
    memoria a conteggio dei riferimenti in docs/MEMORIA.md).
+   Runtime: Copyright (c) 2026 Tushi, licenza MIT (vedi LICENSE).
    Non modificare a mano: rigenera dal sorgente .dante. */
 ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
 
-int main(void) {
+int main(int argc, char** argv) {
+    dante_argc = argc;
+    dante_argv = argv;
     srand((unsigned)time(NULL));
     dante_principale();
     if (getenv("DANTE_STATISTICHE_MEMORIA"))
