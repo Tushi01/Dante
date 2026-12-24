@@ -161,7 +161,7 @@ function verificaProgettoDelFile(path, file) {
 // D-03: "costruisci" non sovrascrive mai il sorgente né file esistenti.
 // Unica eccezione: ricostruire lo stesso eseguibile Dante, riconosciuto
 // dalla coppia eseguibile + <eseguibile>.c con l'intestazione generata.
-function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
+function verificaUscitaCostruisci(fs, file, eseguibile, fileC, richiesto) {
   const path = require('path');
   const canonico = (percorso) => {
     let assoluto = path.resolve(percorso);
@@ -169,7 +169,11 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
     return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
   };
   const sorgente = canonico(file);
-  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente) {
+  // anche il nome richiesto prima dell'aggiunta di .exe su
+  // Windows: costruisci ok.dante ok.dante deve rifiutare, non
+  // compilare in ok.dante.exe in silenzio (CI Windows D-03)
+  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente ||
+      (richiesto && canonico(richiesto) === sorgente)) {
     console.error(
       `Errore: rifiuto di sovrascrivere il sorgente ${file}: scegli un altro nome per l'eseguibile (dante costruisci ${file} --uscita <nome>)`);
     process.exit(2);
@@ -254,7 +258,7 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   let eseguibile = eseguibileArg || file.replace(/\.dante$/i, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
-  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
   const codiceC = generaC(sorgente, file, { debug: !!opzioni.debug });
   try {
     fs.writeFileSync(fileC, codiceC);
