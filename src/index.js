@@ -18,6 +18,9 @@ const {
 } = require('./progetto.js');
 const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
 const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('./cli.js');
+const {
+  generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+} = require('./sistemi.js');
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
@@ -28,4 +31,5 @@ module.exports = {
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
   creaServerLSP, avviaLSP, percorsoDaUri,
+  generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
 };

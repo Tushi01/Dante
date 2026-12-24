@@ -7,6 +7,24 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [Non rilasciato] - Dante Systems (branch feat/systems-bare-metal)
+Profilo freestanding sperimentale x86_64-none: tipi fissi, puntatori
+raw, blocco `pericoloso`, intrinseci porta/volatile, IR systems
+verificata, emitter C senza libc, boot Multiboot1 in QEMU con seriale
+COM1 (test/sistemi.js). Breaking minore dichiarato: nomi dei tipi
+fissi/intrinseci e `pericoloso` riservati. Nessun merge/rilascio
+senza approvazione. M11: IDT/eccezioni, PIC/PIT/PS2, allocatore
+fisico Multiboot. M12: scheduler cooperativo (cambia_contesto,
+indirizzo_funzione riservati), task su stack separati, dormi su
+tick, output QEMU esatto in test/sistemi.js. M13: moduli Dante nel
+freestanding (nomi modulo codificati in C, globali systems di modulo
+riassegnabili), Dante OS modulare con driver seriale/tastiera e
+ramfs in RAM, RAMFS-OK in QEMU. M14: Dante OS composto con shell
+seriale IRQ (aiuto/elenco/crea/scrivi/leggi/tick/task/esci),
+scheduler+timer+tastiera+ramfs in un kernel, transcript QEMU
+esatta; globale systems riassegnata uguale in interprete/IR/
+freestanding (divergenza chiusa).
+
 ## [1.2.0] - 2026-12-24
 libreria standard JSON/CSV/testo/tempo; Milestone D: costanti, alias
 moduli, avvisi linter

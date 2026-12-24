@@ -1,0 +1,215 @@
+# Dante Systems — programmazione di sistema (sperimentale)
+
+Stato: branch `feat/systems-bare-metal`, profilo separato dal profilo
+standard. Niente in questo documento è supportato senza test: vedi
+`test/sistemi.js` e `docs/LIMITI.md`.
+
+## Obiettivo e confini
+
+Dante Systems aggiunge al linguaggio: tipi interi a dimensione fissa,
+puntatori raw, blocco `pericoloso` esplicito, intrinseci hardware
+verificati e un profilo freestanding `x86_64-none` senza libc e senza
+runtime standard. Il profilo standard (interprete, backend C hosted,
+refcount) non cambia semantica.
+
+Fuori ambito finché non provato: AArch64, RISC-V, LLVM, driver reali,
+hardware fisico. QEMU è la piattaforma di verifica corrente.
+
+## Sintassi sperimentale (dichiarata, può cambiare prima di una release)
+
+```dante
+funzione avvio() {
+    porta: u16 = u16(0x3F8)
+    pericoloso {
+        scrivi_porta_u8(porta, u8(65))
+    }
+}
+```
+
+- Tipi: `u8 u16 u32 u64 i8 i16 i32 i64 usize isize` più `booleano`
+  esistente. `u128/i128/f32/f64/char` sono pianificati, non implementati.
+- Conversioni esplicite: `u8(x)`, `u64(x)` ecc. Nessuna conversione
+  implicita tra tipi fissi diversi o da `numero`, letterali inclusi:
+  `x: u8 = u8(65)`, mai `x: u8 = 65`. Letterali oltre 2^53-1
+  rifiutati (limite dichiarato). Shift: conteggio mascherato modulo
+  larghezza, `>>` con segno aritmetico.
+- `puntatore[T]`: puntatore raw. Creazione da intero solo in
+  `pericoloso` con `puntatore[T](indirizzo)`; dereferenziazione `*p`
+  e scrittura `*p = v` solo in `pericoloso`.
+- `dimensione_di(T)` e `allineamento_di(T)` restituiscono `usize` e
+  sono costanti di compilazione per il target.
+- Intrinseci (solo in `pericoloso`): `leggi_porta_u8(u16) -> u8`,
+  `scrivi_porta_u8(u16, u8)`, `leggi_porta_u32(u16) -> u32`,
+  `scrivi_porta_u32(u16, u32)`, `leggi_volatile(puntatore[T]) -> T`,
+  `scrivi_volatile(puntatore[T], T)`, `carica_idt()`,
+  `abilita_interrupt()`, `disabilita_interrupt()`, `rimappa_pic()`,
+  `smaschera_irq(u8)`, `maschera_irq(u8)`, `info_multiboot() ->
+  puntatore[u8]`, `magic_multiboot() -> u32`, `inizio_heap() ->
+  usize`, `fine_heap() -> usize`, `cambia_contesto(puntatore[usize], usize)`,
+  `indirizzo_funzione(nome) -> usize` (nome nudo di funzione
+  `() -> niente`), `leggi_flag_interrupt() -> booleano`,
+  `in_handler() -> booleano`, `trampolino_fine() -> usize`. Conversione `usize(puntatore)`
+  solo in `pericoloso`.
+- Operatori bit a bit su interi fissi: `& | ^ << >>` e `~` unario.
+  Letterali esadecimali `0x...` e carattere `'A'` (tipo `u8`).
+
+## Entry freestanding
+
+`funzione avvio()` senza parametri e senza ritorno è l'entry del
+profilo freestanding. Nel profilo standard `avvio` è una funzione
+ordinaria. Costruisci con:
+
+```text
+dante costruisci kernel.dante --target x86_64-none --uscita kernel.elf
+```
+
+L'uscita è un ELF64 freestanding più un'immagine di boot Multiboot1
+per QEMU (`kernel.boot.elf`): QEMU `-kernel` accetta solo ELF32
+Multiboot1, quindi un wrapper minimo copia il payload x86-64 a
+0x100000 e salta allo stub che entra in long mode. Il kernel Dante è
+il payload ELF64; il wrapper non contiene logica del kernel.
+
+## Eccezioni e interrupt (M11a)
+
+`carica_idt()` installa una IDT a 256 vettori (interrupt gate ring 0,
+selettore codice del boot) e maschera tutti gli IRQ del PIC: senza
+rimappatura IRQ0-7 cadrebbero sui vettori eccezione 8-15. Stub
+assembly minimi (salvataggio registri, `iretq`) chiamano handler
+scritti in Dante, per convenzione di nome e firma fissa verificata:
+
+```dante
+funzione gestore_eccezione(vettore: u64, codice: u64) { ... }
+funzione gestore_interrupt(vettore: u64) { ... }
+```
+
+Vettori 0-31 vanno a `gestore_eccezione` (codice errore CPU, 0 se il
+vettore non ne ha); senza handler dichiarato il default è fermare la
+CPU (`cli; hlt`), mai continuare in silenzio. Se l'handler ritorna,
+`iretq` riesegue l'istruzione che ha faultato: per un page fault non
+risolto è un loop di eccezioni, responsabilità del kernel. Vettori
+32-255 vanno a `gestore_interrupt` se dichiarato; per IRQ PIC
+rimappati (32-47) il dispatcher manda EOI automatico dopo l'handler.
+Ordine dichiarato: `carica_idt()` poi `abilita_interrupt()`
+(quest'ultimo carica l'IDT se manca, mai `sti` a vuoto). Le globali
+systems sono `volatile` e riassegnabili in funzione: sono lo stato
+condiviso con gli handler (tick, contatori). Divisione per zero nel
+subset systems è un trap software (`cli; hlt`), non raggiunge
+`gestore_eccezione` vettore 0: dichiarato. Esempio provato in
+QEMU: `esempi/sistemi/eccezioni.dante` (page fault deliberato,
+seriale `ECCEZIONE-14-0`).
+
+## Timer e tastiera (M11b)
+
+`rimappa_pic()` rimappa il PIC 8259: IRQ0-15 su vettori 32-47, tutti
+mascherati; `smaschera_irq(n)`/`maschera_irq(n)` gestiscono la
+maschera (cascade slave inclusa). Ordine: `carica_idt()`,
+`rimappa_pic()`, configura il device, `smaschera_irq(n)`,
+`abilita_interrupt()`. EOI automatico del dispatcher dopo
+`gestore_interrupt`. Esempi provati in QEMU: `timer.dante` (PIT
+~100 Hz, 5 tick contati su globale volatile, `TIMER-5`),
+`tastiera.dante` (PS/2 IRQ1, scancode da porta 0x60, `TASTO-30`
+per il tasto A via monitor QEMU `sendkey`). APIC, scancode set
+completo e layout tastiera: non implementati, dichiarati. Gli
+handler devono essere corti: EOI parte dopo il ritorno, un handler
+più lento del periodo affama il main (semantica 8259 dichiarata).
+`smaschera_irq` prima di `rimappa_pic()` rimappa da solo; irq >= 16
+è un trap. `maschera_irq(2)` chiude la cascade slave.
+
+## Allocatore fisico (M11c)
+
+Lo stub di boot conserva magic e puntatore info Multiboot1
+(`magic_multiboot()`, `info_multiboot()`); il linker riserva 1 MiB
+di heap dopo `.bss` (`inizio_heap()`/`fine_heap()`).
+`esempi/sistemi/allocatore.dante` è un frame allocator in Dante:
+bitmap 1 bit/frame (max 1 GiB identity-map) all'inizio dell'heap,
+RAM utilizzabile dalla mappa Multiboot, frame sotto `fine_heap()`
+riservati. Provato in QEMU `-m 64`: allocazioni distinte allineate,
+riuso dopo free, esaurimento completo, `ALLOC-OK`. Allocatore
+heap generale (malloc) e memoria virtuale: non implementati.
+
+## Scheduler cooperativo (M12)
+
+`cambia_contesto(salva_rsp, nuovo_rsp)` è l'unico context switch:
+assembly giustificato (in C non si cambia `rsp`), salva
+rflags + registri callee-saved sul vecchio stack e ripristina dal
+nuovo. Frame iniziale di un task, verso l'alto: r15 r14 r13 r12
+rbx rbp rflags ingresso ritorno. `indirizzo_funzione(task_a)`
+dà l'ingresso senza puntatori a funzione nel linguaggio.
+
+`esempi/sistemi/scheduler.dante` è uno scheduler **cooperativo
+dichiarato, non preemptive**: task kernel con stack separati su
+heap (16 KiB, canarino a base stack: controllo diagnostico
+best-effort, rileva solo overflow che rientrano puliti a
+`cedi`/fine; overflow grandi corrompono in silenzio, niente
+guard page con identity-map 2 MiB), `cedi()` volontario
+round-robin che preserva l'IF del chiamante, `dormi(tick)`
+svegliato dal tick PIT (solo da task). L'handler IRQ conta solo
+i tick; `cedi()` dentro un handler è un trap dichiarato
+(`in_handler()`), perché l'EOI PIC parte dopo il ritorno
+dell'handler e switchare lì congelerebbe il tick. Un task che
+non cede affama gli altri (semantica cooperativa dichiarata).
+Il ritorno di un task passa da `trampolino_fine()` (riallinea
+rsp per l'ABI, chiama `task_fine`). Provato in QEMU con output
+seriale esatto `A1 B1 A2 B2 B3 A3 SCHED-OK`: A dorme 20 tick dopo
+A2, quindi B3 esce prima di A3; i locali sopravvivono a
+cedi/sleep. Processi utente, ring 3, preemption da timer e
+priorità: non implementati.
+
+## Driver e ramfs modulari (M13)
+
+I moduli Dante (`importa "file.dante"`, dichiarazioni `pubblica`)
+funzionano anche nel profilo freestanding: il caricamento appiattisce
+le dichiarazioni, i nomi privati di modulo (`ramfs.voce`) sono
+codificati in C in modo iniettivo. Una globale di modulo di tipo
+fisso/puntatore è stato kernel riassegnabile, come nel file singolo.
+
+`esempi/sistemi/dante-os/` è il seme di Dante OS: `seriale.dante`
+(driver COM1), `tastiera.dante` (driver PS/2 con stato privato,
+`tastiera_gestisci()` chiamata da `gestore_interrupt` su vettore
+33, prefisso 0xE0 tracciato, lettura atomica), `ramfs.dante`
+(filesystem in RAM: directory fissa 16 file, nome u64 con helper
+per 4 caratteri, 4096 byte per file azzerati alla creazione,
+crea/scrivi/leggi/dimensione/cancella/conta con errori come
+valori; prima di `ramfs_inizializza()` tutto è rifiutato e
+inizializzare due volte non formatta), `principale.dante`
+(kernel che li importa e cabla IRQ1). Layout heap a partizioni
+fisse dichiarato: bitmap allocatore e tabella/stack scheduler
+nei primi 96 KiB, ramfs a `inizio_heap()+128 KiB`. Provato in
+QEMU con sendkey: `RAMFS-OK` + `TASTO-30` esatti. Directory
+annidate, persistenza, permessi e nomi lunghi: non implementati.
+`gestore_*`/`task_fine` dichiarati in un modulo sono rifiutati con
+diagnostica: vanno nel file principale.
+
+## Dante OS composto e shell seriale (M14)
+
+`principale.dante` compone tutto in un kernel unico: scheduler
+cooperativo con task shell (slot 1) e task di fondo (slot 2, dorme
+30 tick e cede mentre la shell risponde), timer PIT IRQ0, tastiera
+PS/2 IRQ1, seriale COM1 con RX a interrupt IRQ4 e ring buffer da
+256 byte (produttore unico handler, consumatore unico shell,
+lettura atomica con IF preservato; ring pieno = byte scartato e
+contato, mai overflow), ramfs. La shell legge comandi reali dalla
+seriale: `aiuto`, `elenco`, `crea NOME`, `scrivi NOME TESTO`,
+`leggi NOME`, `tick`, `task`, `esci` (nomi ramfs 1-4 caratteri
+[a-z0-9]); errori come messaggi (argomenti extra e byte non validi inclusi),
+riga massima 63 byte con scarto oltre il limite e backspace che
+corregge anche l'eccesso, `task` mostra anche i byte RX persi. Layout
+heap a partizioni fisse: tabella/stack scheduler 0..96 KiB, ring
+RX e riga shell a 96 KiB, ramfs a 128 KiB. Provato in QEMU con
+input seriale via socket e sendkey PS/2: transcript esatta
+(tick/battiti asseriti per formato/minimo, sono valori temporali),
+input ostile e ramfs pieno inclusi, uscita pulita `DANTE-OS-OK`.
+Niente comando cancella in shell, niente directory/persistenza,
+scheduler cooperativo dichiarato: un task che non cede affama la
+shell (input IRQ resta nel ring finché non trabocca, poi scartato
+e contato).
+
+Semantica globale systems: una globale di tipo fisso/puntatore/
+booleano dichiarata prima della funzione e riassegnata in funzione
+scrive la globale in interprete, IR hosted e freestanding
+(divergenza storica dell'interprete chiusa in M14, revisione
+avversaria inclusa); dichiarata dopo la funzione è uno slot locale
+in tutti i motori, locale annotata omonima è ombra lecita,
+parametro omonimo idem, `per`/cattura omonimi sono errore statico,
+globale `numero` resta non riassegnabile in funzione. Dichiara lo
+stato kernel prima delle funzioni che lo usano.

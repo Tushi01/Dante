@@ -1,0 +1,634 @@
+# Dante OS M14: kernel composto unico.
+# Scheduler cooperativo (slot 1 shell, slot 2 fondo) + timer PIT
+# 100 Hz (IRQ0) + tastiera PS/2 (IRQ1) + seriale COM1 RX a IRQ4 con
+# ring buffer + ramfs + shell su seriale. Input seriale reale: i
+# comandi arrivano da IRQ4, la shell li legge dal ring del driver.
+# Riga shell max 63 byte in heap (partizione 96 KiB + 256, dopo il
+# ring RX): oltre, errore e scarto fino a fine riga, mai overflow.
+# Comandi: aiuto, elenco, crea NOME, scrivi NOME TESTO, leggi NOME,
+# tick, task, esci. Nomi ramfs 1-4 caratteri [a-z0-9].
+importa "seriale.dante"
+importa "tastiera.dante"
+importa "ramfs.dante"
+
+tick: u64 = u64(0)
+corrente: u64 = u64(0)
+tabella: usize = usize(0)
+riga: usize = usize(0)
+ok: booleano = vero
+finito: booleano = falso
+battiti: u64 = u64(0)
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        tick = tick + u64(1)
+    } altrimenti se vettore == u64(33) {
+        tastiera_gestisci()
+    } altrimenti se vettore == u64(36) {
+        seriale_gestisci()
+    }
+}
+
+funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) { seriale_scrivi_byte(a) }
+    se b != u8(0) { seriale_scrivi_byte(b) }
+    se c != u8(0) { seriale_scrivi_byte(c) }
+    se d != u8(0) { seriale_scrivi_byte(d) }
+}
+
+funzione prompt() {
+    stampa4('d', 'a', 'n', 't')
+    stampa4('e', '>', ' ', u8(0))
+}
+
+funzione byte_riga(indice: u64) -> u8 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u8](riga + usize(indice)))
+    }
+    restituisci u8(0)
+}
+
+funzione metti_byte_riga(indice: u64, valore: u8) {
+    pericoloso {
+        scrivi_volatile(puntatore[u8](riga + usize(indice)), valore)
+    }
+}
+
+funzione e_aiuto(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(5) e byte_riga(inizio + u64(0)) == 'a' e byte_riga(inizio + u64(1)) == 'i' e byte_riga(inizio + u64(2)) == 'u' e byte_riga(inizio + u64(3)) == 't' e byte_riga(inizio + u64(4)) == 'o'
+}
+funzione e_elenco(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(6) e byte_riga(inizio + u64(0)) == 'e' e byte_riga(inizio + u64(1)) == 'l' e byte_riga(inizio + u64(2)) == 'e' e byte_riga(inizio + u64(3)) == 'n' e byte_riga(inizio + u64(4)) == 'c' e byte_riga(inizio + u64(5)) == 'o'
+}
+funzione e_crea(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 'c' e byte_riga(inizio + u64(1)) == 'r' e byte_riga(inizio + u64(2)) == 'e' e byte_riga(inizio + u64(3)) == 'a'
+}
+funzione e_scrivi(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(6) e byte_riga(inizio + u64(0)) == 's' e byte_riga(inizio + u64(1)) == 'c' e byte_riga(inizio + u64(2)) == 'r' e byte_riga(inizio + u64(3)) == 'i' e byte_riga(inizio + u64(4)) == 'v' e byte_riga(inizio + u64(5)) == 'i'
+}
+funzione e_leggi(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(5) e byte_riga(inizio + u64(0)) == 'l' e byte_riga(inizio + u64(1)) == 'e' e byte_riga(inizio + u64(2)) == 'g' e byte_riga(inizio + u64(3)) == 'g' e byte_riga(inizio + u64(4)) == 'i'
+}
+funzione e_tick(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 't' e byte_riga(inizio + u64(1)) == 'i' e byte_riga(inizio + u64(2)) == 'c' e byte_riga(inizio + u64(3)) == 'k'
+}
+funzione e_task(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 't' e byte_riga(inizio + u64(1)) == 'a' e byte_riga(inizio + u64(2)) == 's' e byte_riga(inizio + u64(3)) == 'k'
+}
+funzione e_esci(inizio: u64, lung: u64) -> booleano {
+    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 'e' e byte_riga(inizio + u64(1)) == 's' e byte_riga(inizio + u64(2)) == 'c' e byte_riga(inizio + u64(3)) == 'i'
+}
+
+funzione nome_da_riga(inizio: u64, lung_riga: u64) -> u64 {
+    # token nome 1-4 caratteri [a-z0-9] impacchettato come ramfs_nome;
+    # 0 = non valido
+    se lung_riga < u64(1) o lung_riga > u64(4) {
+        restituisci u64(0)
+    }
+    nome: u64 = u64(0)
+    i: u64 = u64(0)
+    mentre i < lung_riga {
+        c: u8 = byte_riga(inizio + i)
+        se (c < 'a' o c > 'z') e (c < '0' o c > '9') {
+            restituisci u64(0)
+        }
+        nome = nome | (u64(c) << (i * u64(8)))
+        i = i + u64(1)
+    }
+    restituisci nome
+}
+
+funzione stampa_nome(nome: u64) {
+    i: u64 = u64(0)
+    mentre i < u64(4) {
+        c: u8 = u8((nome >> (i * u64(8))) & u64(255))
+        se c != u8(0) {
+            seriale_scrivi_byte(c)
+        }
+        i = i + u64(1)
+    }
+}
+
+funzione errore_comando() {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('c', 'o', 'm', 'a')
+    stampa4('n', 'd', 'o', ' ')
+    stampa4('s', 'c', 'o', 'n')
+    stampa4('o', 's', 'c', 'i')
+    stampa4('u', 't', 'o', '\n')
+}
+
+funzione salta_spazi(da: u64, lung_riga: u64) -> u64 {
+    i: u64 = da
+    mentre i < lung_riga e byte_riga(i) == ' ' {
+        i = i + u64(1)
+    }
+    restituisci i
+}
+
+funzione errore_argomenti() {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('a', 'r', 'g', 'o')
+    stampa4('m', 'e', 'n', 't')
+    stampa4('i', ' ', 'e', 'x')
+    stampa4('t', 'r', 'a', '\n')
+}
+
+funzione esegui_comando(lung_riga: u64) {
+    inizio: u64 = salta_spazi(u64(0), lung_riga)
+    parola: u64 = u64(0)
+    mentre inizio + parola < lung_riga e byte_riga(inizio + parola) != ' ' {
+        parola = parola + u64(1)
+    }
+    se parola == u64(0) {
+        restituisci
+    }
+    fine_parola: u64 = inizio + parola
+    senza_argomenti: booleano = salta_spazi(fine_parola, lung_riga) >= lung_riga
+    se e_aiuto(inizio, parola) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+    stampa4('c', 'o', 'm', 'a')
+    stampa4('n', 'd', 'i', ':')
+    stampa4(' ', 'a', 'i', 'u')
+    stampa4('t', 'o', ' ', 'e')
+    stampa4('l', 'e', 'n', 'c')
+    stampa4('o', ' ', 'c', 'r')
+    stampa4('e', 'a', ' ', 's')
+    stampa4('c', 'r', 'i', 'v')
+    stampa4('i', ' ', 'l', 'e')
+    stampa4('g', 'g', 'i', ' ')
+    stampa4('t', 'i', 'c', 'k')
+    stampa4(' ', 't', 'a', 's')
+    stampa4('k', ' ', 'e', 's')
+    stampa4('c', 'i', '\n', u8(0))
+        restituisci
+    }
+    se e_tick(inizio, parola) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+    stampa4('t', 'i', 'c', 'k')
+    stampa4(' ', u8(0), u8(0), u8(0))
+        seriale_scrivi_u64(tick)
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    se e_task(inizio, parola) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+    stampa4('t', 'a', 's', 'k')
+    stampa4(' ', 's', 'h', 'e')
+    stampa4('l', 'l', ' ', 'p')
+    stampa4('r', 'o', 'n', 't')
+    stampa4('o', '\n', u8(0), u8(0))
+    stampa4('t', 'a', 's', 'k')
+    stampa4(' ', 'f', 'o', 'n')
+    stampa4('d', 'o', ' ', 'b')
+    stampa4('a', 't', 't', 'i')
+    stampa4('t', 'i', ' ', u8(0))
+        seriale_scrivi_u64(battiti)
+        seriale_scrivi_byte('\n')
+    stampa4('t', 'a', 's', 't')
+    stampa4('o', ' ', u8(0), u8(0))
+        seriale_scrivi_u64(tastiera_ultimo())
+        seriale_scrivi_byte('\n')
+    stampa4('p', 'e', 'r', 's')
+    stampa4('i', ' ', u8(0), u8(0))
+        seriale_scrivi_u64(seriale_persi())
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    se e_elenco(inizio, parola) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        i: u64 = u64(0)
+        mentre i < u64(16) {
+            nome: u64 = ramfs_voce_nome(i)
+            se nome != u64(0) {
+                stampa_nome(nome)
+                seriale_scrivi_byte(' ')
+                seriale_scrivi_u64(ramfs_voce_dimensione(i))
+                seriale_scrivi_byte('\n')
+            }
+            i = i + u64(1)
+        }
+        restituisci
+    }
+    se e_esci(inizio, parola) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+    stampa4('f', 'i', 'n', 'e')
+    stampa4('\n', u8(0), u8(0), u8(0))
+        finito = vero
+        restituisci
+    }
+    # comandi con nome: crea/scrivi/leggi NOME [TESTO]
+    se e_crea(inizio, parola) == falso e e_scrivi(inizio, parola) == falso e e_leggi(inizio, parola) == falso {
+        errore_comando()
+        restituisci
+    }
+    se fine_parola >= lung_riga {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('m', 'a', 'n', 'c')
+    stampa4('a', ' ', 'i', 'l')
+    stampa4(' ', 'n', 'o', 'm')
+    stampa4('e', '\n', u8(0), u8(0))
+        restituisci
+    }
+    inizio_nome: u64 = salta_spazi(fine_parola, lung_riga)
+    fine_nome: u64 = inizio_nome
+    mentre fine_nome < lung_riga e byte_riga(fine_nome) != ' ' {
+        fine_nome = fine_nome + u64(1)
+    }
+    nome: u64 = nome_da_riga(inizio_nome, fine_nome - inizio_nome)
+    se nome == u64(0) {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('n', 'o', 'm', 'e')
+    stampa4(' ', 'n', 'o', 'n')
+    stampa4(' ', 'v', 'a', 'l')
+    stampa4('i', 'd', 'o', '\n')
+        restituisci
+    }
+    se e_crea(inizio, parola) {
+        se salta_spazi(fine_nome, lung_riga) < lung_riga {
+            errore_argomenti()
+            restituisci
+        }
+        se ramfs_crea(nome) {
+    stampa4('c', 'r', 'e', 'a')
+    stampa4('t', 'o', ' ', u8(0))
+            stampa_nome(nome)
+            seriale_scrivi_byte('\n')
+        } altrimenti {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('c', 'r', 'e', 'a')
+    stampa4('\n', u8(0), u8(0), u8(0))
+        }
+        restituisci
+    }
+    se e_leggi(inizio, parola) {
+        se salta_spazi(fine_nome, lung_riga) < lung_riga {
+            errore_argomenti()
+            restituisci
+        }
+        se ramfs_voce_nome(u64(0)) == u64(0) e ramfs_conta() == u64(0) {
+            ok = falso
+        }
+        dimensione: u64 = ramfs_dimensione(nome)
+        se dimensione == u64(0) e ramfs_esiste(nome) == falso {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('l', 'e', 'g', 'g')
+    stampa4('i', '\n', u8(0), u8(0))
+            restituisci
+        }
+        i: u64 = u64(0)
+        mentre i < dimensione {
+            seriale_scrivi_byte(ramfs_leggi(nome, i))
+            i = i + u64(1)
+        }
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    # scrivi NOME TESTO: sostituisce il contenuto
+    se fine_nome >= lung_riga {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('m', 'a', 'n', 'c')
+    stampa4('a', ' ', 'i', 'l')
+    stampa4(' ', 't', 'e', 's')
+    stampa4('t', 'o', '\n', u8(0))
+        restituisci
+    }
+    inizio_testo: u64 = salta_spazi(fine_nome, lung_riga)
+    se ramfs_esiste(nome) == falso {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4('s', 'c', 'r', 'i')
+    stampa4('v', 'i', '\n', u8(0))
+        restituisci
+    }
+    i: u64 = inizio_testo
+    mentre i < lung_riga {
+        se ramfs_scrivi(nome, i - inizio_testo, byte_riga(i)) == falso {
+            ok = falso
+        }
+        i = i + u64(1)
+    }
+    se ramfs_tronca(nome, lung_riga - inizio_testo) == falso {
+        ok = falso
+    }
+    stampa4('s', 'c', 'r', 'i')
+    stampa4('t', 't', 'o', ' ')
+    stampa_nome(nome)
+    seriale_scrivi_byte(' ')
+    seriale_scrivi_u64(lung_riga - inizio_testo)
+    seriale_scrivi_byte('\n')
+}
+
+funzione task_shell() {
+    lung_riga: u64 = u64(0)
+    eccesso: u64 = u64(0)
+    invalida: booleano = falso
+    salta_lf: booleano = falso
+    prompt()
+    mentre finito == falso {
+        valore: u64 = seriale_leggi()
+        se valore == u64(256) {
+            cedi()
+        } altrimenti {
+            c: u8 = u8(valore)
+            se c == '\n' e salta_lf {
+                salta_lf = falso
+            } altrimenti se c == '\n' o c == u8(13) {
+                salta_lf = c == u8(13)
+                seriale_scrivi_byte('\n')
+                se eccesso > u64(0) {
+                    stampa4('e', 'r', 'r', 'o')
+                    stampa4('r', 'e', ':', ' ')
+                    stampa4('r', 'i', 'g', 'a')
+                    stampa4(' ', 't', 'r', 'o')
+                    stampa4('p', 'p', 'o', ' ')
+                    stampa4('l', 'u', 'n', 'g')
+                    stampa4('a', '\n', u8(0), u8(0))
+                } altrimenti se invalida {
+                    stampa4('e', 'r', 'r', 'o')
+                    stampa4('r', 'e', ':', ' ')
+                    stampa4('b', 'y', 't', 'e')
+                    stampa4(' ', 'n', 'o', 'n')
+                    stampa4(' ', 'v', 'a', 'l')
+                    stampa4('i', 'd', 'o', '\n')
+                } altrimenti {
+                    esegui_comando(lung_riga)
+                }
+                lung_riga = u64(0)
+                eccesso = u64(0)
+                invalida = falso
+                se finito == falso {
+                    prompt()
+                }
+            } altrimenti se c == u8(8) o c == u8(127) {
+                se eccesso > u64(0) {
+                    eccesso = eccesso - u64(1)
+                } altrimenti se invalida {
+                    invalida = falso
+                } altrimenti se lung_riga > u64(0) {
+                    lung_riga = lung_riga - u64(1)
+                    seriale_scrivi_byte(u8(8))
+                    seriale_scrivi_byte(' ')
+                    seriale_scrivi_byte(u8(8))
+                }
+            } altrimenti se c == u8(9) o (c >= u8(32) e c < u8(127)) {
+                salta_lf = falso
+                se c == u8(9) {
+                    c = ' '
+                }
+                se lung_riga < u64(63) {
+                    metti_byte_riga(lung_riga, c)
+                    lung_riga = lung_riga + u64(1)
+                    seriale_scrivi_byte(c)
+                } altrimenti {
+                    eccesso = eccesso + u64(1)
+                }
+            } altrimenti {
+                # byte di controllo o non-ASCII: errore esplicito a
+                # fine riga, mai perdita silenziosa nel testo
+                invalida = vero
+            }
+        }
+    }
+}
+
+funzione task_fondo() {
+    mentre finito == falso {
+        dormi(u64(30))
+        battiti = battiti + u64(1)
+        cedi()
+    }
+}
+
+funzione leggi_campo(slot: u64, offset: usize) -> usize {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset))
+    }
+    restituisci usize(0)
+}
+
+funzione scrivi_campo(slot: u64, offset: usize, valore: usize) {
+    pericoloso {
+        scrivi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset), valore)
+    }
+}
+
+funzione stato(slot: u64) -> usize {
+    restituisci leggi_campo(slot, usize(8))
+}
+
+funzione sveglia_scaduti() {
+    i: u64 = u64(1)
+    mentre i <= u64(2) {
+        se stato(i) == usize(2) e tick >= u64(leggi_campo(i, usize(16))) {
+            scrivi_campo(i, usize(8), usize(1))
+        }
+        i = i + u64(1)
+    }
+}
+
+funzione prossimo_pronto() -> u64 {
+    k: u64 = u64(1)
+    mentre k <= u64(3) {
+        candidato: u64 = (corrente + k) % u64(3)
+        se candidato != u64(0) e stato(candidato) == usize(1) {
+            restituisci candidato
+        }
+        k = k + u64(1)
+    }
+    restituisci u64(0)
+}
+
+funzione controlla_canarino(slot: u64) {
+    se slot != u64(0) {
+        pericoloso {
+            base: usize = leggi_campo(slot, usize(24))
+            se leggi_volatile(puntatore[usize](base)) != usize(0xC0FFEE) {
+                ok = falso
+            }
+        }
+    }
+}
+
+funzione cambia_a(prossimo: u64) {
+    vecchio: u64 = corrente
+    corrente = prossimo
+    pericoloso {
+        cambia_contesto(
+            puntatore[usize](tabella + usize(vecchio) * usize(32)),
+            leggi_campo(prossimo, usize(0)))
+    }
+}
+
+funzione cedi() {
+    prima: booleano = falso
+    pericoloso {
+        se in_handler() {
+            disabilita_interrupt()
+            mentre vero {
+            }
+        }
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    controlla_canarino(corrente)
+    sveglia_scaduti()
+    prossimo: u64 = prossimo_pronto()
+    se prossimo != corrente {
+        cambia_a(prossimo)
+    }
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        } altrimenti {
+            disabilita_interrupt()
+        }
+    }
+}
+
+funzione dormi(tick_attesa: u64) {
+    # Solo da task (corrente != 0): dallo scheduler ritorna subito.
+    se corrente == u64(0) {
+        restituisci
+    }
+    prima: booleano = falso
+    pericoloso {
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    scrivi_campo(corrente, usize(16), usize(tick + tick_attesa))
+    scrivi_campo(corrente, usize(8), usize(2))
+    cedi()
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        }
+    }
+}
+
+funzione task_fine() {
+    controlla_canarino(corrente)
+    scrivi_campo(corrente, usize(8), usize(3))
+    mentre vero {
+        cedi()
+    }
+}
+
+funzione crea_task(slot: u64, ingresso: usize) {
+    se slot < u64(1) o slot > u64(2) {
+        ok = falso
+        restituisci
+    }
+    pericoloso {
+        se inizio_heap() + usize(65536) + usize(slot) * usize(16384) > fine_heap() {
+            ok = falso
+            restituisci
+        }
+        base: usize = inizio_heap() + usize(65536) + usize(slot - u64(1)) * usize(16384)
+        cima: usize = base + usize(16384)
+        scrivi_volatile(puntatore[usize](base), usize(0xC0FFEE))
+        # Frame iniziale per cambia_contesto, verso l'alto:
+        # r15 r14 r13 r12 rbx rbp rflags(IF=1) ingresso ritorno(task_fine)
+        rsp: usize = cima - usize(72)
+        i: usize = usize(0)
+        mentre i < usize(48) {
+            scrivi_volatile(puntatore[usize](rsp + i), usize(0))
+            i = i + usize(8)
+        }
+        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(0x202))
+        scrivi_volatile(puntatore[usize](rsp + usize(56)), ingresso)
+        scrivi_volatile(puntatore[usize](rsp + usize(64)), trampolino_fine())
+        scrivi_campo(slot, usize(0), rsp)
+        scrivi_campo(slot, usize(8), usize(1))
+        scrivi_campo(slot, usize(16), usize(0))
+        scrivi_campo(slot, usize(24), base)
+    }
+}
+
+
+funzione avvio() {
+    ramfs_inizializza()
+    nota: u64 = ramfs_nome('n', 'o', 't', 'a')
+    log: u64 = ramfs_nome('l', 'o', 'g', u8(0))
+    se ramfs_crea(nota) == falso o ramfs_crea(log) == falso {
+        ok = falso
+    }
+    se ramfs_scrivi(nota, u64(0), 'C') == falso o ramfs_scrivi(nota, u64(1), 'I') == falso o ramfs_scrivi(nota, u64(2), 'A') == falso o ramfs_scrivi(nota, u64(3), 'O') == falso {
+        ok = falso
+    }
+    seriale_inizializza()
+    pericoloso {
+        tabella = inizio_heap()
+        riga = inizio_heap() + usize(98560)
+        carica_idt()
+        rimappa_pic()
+        scrivi_porta_u8(u16(0x43), u8(0x36))
+        scrivi_porta_u8(u16(0x40), u8(0x9C))
+        scrivi_porta_u8(u16(0x40), u8(0x2E))
+        smaschera_irq(u8(0))
+        smaschera_irq(u8(1))
+        smaschera_irq(u8(4))
+        crea_task(u64(1), indirizzo_funzione(task_shell))
+        crea_task(u64(2), indirizzo_funzione(task_fondo))
+        abilita_interrupt()
+    }
+    stampa4('D', 'a', 'n', 't')
+    stampa4('e', ' ', 'O', 'S')
+    stampa4(' ', 'M', '1', '4')
+    stampa4('\n', u8(0), u8(0), u8(0))
+    mentre stato(u64(1)) != usize(3) o stato(u64(2)) != usize(3) {
+        pericoloso {
+            disabilita_interrupt()
+        }
+        sveglia_scaduti()
+        prossimo: u64 = prossimo_pronto()
+        se prossimo != u64(0) {
+            cambia_a(prossimo)
+            pericoloso {
+                abilita_interrupt()
+            }
+        } altrimenti {
+            prima: u64 = tick
+            pericoloso {
+                abilita_interrupt()
+            }
+            mentre tick == prima {
+            }
+        }
+    }
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se ok e finito {
+    stampa4('D', 'A', 'N', 'T')
+    stampa4('E', '-', 'O', 'S')
+    stampa4('-', 'O', 'K', '\n')
+    } altrimenti {
+    stampa4('D', 'A', 'N', 'T')
+    stampa4('E', '-', 'O', 'S')
+    stampa4('-', 'F', 'A', 'I')
+    stampa4('L', '\n', u8(0), u8(0))
+    }
+}

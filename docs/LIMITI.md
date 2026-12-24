@@ -197,3 +197,17 @@ supportata senza implementazione, documentazione e test
   (gate anti-drift), non che la pagina funzioni in un browser.
 - **npm**: pubblicazione su npm e `npm link`/`npm install` dal
   pacchetto sono NOT TESTED (nessun canale npm attivo).
+- **Dante Systems (sperimentale, non rilasciato)**: profilo
+  freestanding `x86_64-none` con subset systems (tipi fissi,
+  puntatori, `pericoloso`, intrinseci porta/volatile, IDT/eccezioni
+  con handler Dante M11a, scheduler cooperativo M12, Dante OS
+  composto con shell seriale M14), boot QEMU
+  Multiboot1 con wrapper ELF32, seriale COM1 verificata da
+  `test/sistemi.js`. NON supportati e rifiutati con diagnostica:
+  tipi heap/`numero`/`testo` nel freestanding, allocazione, strutture
+  come valori systems completi, malloc/memoria virtuale, APIC, layout tastiera, scheduler preemptive/processi ring 3,
+  IST per double fault, CR2/registri CPU come intrinseci,
+  AArch64/RISC-V (pianificati), LLVM. Identity-map 1 GiB, stack
+  64 KiB fisso, mappa Multiboot letta dall'allocatore esempio: adatto a QEMU,
+  non ancora a hardware reale. Letterali interi oltre 2^53-1 rifiutati in conversione (niente letterali 64-bit pieni). Niente `&variabile`, `p[i]`. Ownership/borrowing: proposta
+  documentata in docs/MEMORY_MODEL.md, non implementata.

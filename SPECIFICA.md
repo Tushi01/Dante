@@ -808,3 +808,30 @@ Elenco completo e onesto (inclusi NOT TESTED: Windows nativo in
 verifica in CI, firma GPG delle release) in `docs/LIMITI.md`.
 L'interprete è il riferimento semantico per playground e sviluppo;
 la produzione è il nativo.
+
+## Dante Systems (sperimentale, branch feat/systems-bare-metal)
+
+Profilo separato, sintassi sperimentale che può cambiare prima di un
+rilascio. Tipi fissi `u8 u16 u32 u64 i8 i16 i32 i64 usize isize`
+(`usize`/`isize` 64 bit su x86_64-none), `bool` alias di `booleano`,
+`puntatore[T]`. Conversioni solo esplicite (`u8(x)`), letterali fuori
+intervallo rifiutati staticamente, nessun mixing tra tipi fissi.
+Overflow: wrap in complemento a due definito; divisione/modulo per
+zero nel profilo freestanding: trap (halt), mai UB. Conversione da
+`numero`: troncamento verso zero poi wrap. Operatori bitwise
+`& | ^ << >>` e unario `~`, letterali esadecimali `0x...`, carattere
+`'A'` di tipo `u8`. `dimensione_di(T)`/`allineamento_di(T)` per tipi
+fissi, `booleano`, puntatori e strutture di campi fissi: layout C
+SysV x86-64. Blocco `pericoloso { ... }`: solo lì dereferenziazione
+`*p`, assegnazione `*p = v`, conversione `puntatore[T](indirizzo)` e
+intrinseci `leggi_porta_u8`/`scrivi_porta_u8`/`leggi_volatile`/
+`scrivi_volatile`; fuori, diagnostica italiana. Dereferenziabili solo
+tipi fissi e puntatori. Entry freestanding: `funzione avvio()` senza
+parametri né ritorno; primo livello solo funzioni, globali systems
+costanti e definizioni di tipo. CLI:
+`dante costruisci kernel.dante --target x86_64-none --uscita kernel.elf`
+produce ELF64 freestanding (niente libc/runtime/refcount) più
+`kernel.boot.elf` Multiboot1 per QEMU. I nomi dei tipi fissi e degli
+intrinseci sono riservati: breaking minore dichiarato per programmi
+che li usavano come identificatori. Dettagli: docs/SYSTEMS_PROGRAMMING.md,
+docs/UNSAFE_MODEL.md, docs/TARGET_ARCHITECTURE.md.

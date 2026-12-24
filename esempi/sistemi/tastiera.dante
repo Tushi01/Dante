@@ -1,0 +1,46 @@
+# Dante Systems M11b: tastiera PS/2 (IRQ1 -> vettore 33).
+# Handler legge lo scancode da porta 0x60, main stampa TASTO-<n>.
+tasto: u64 = u64(0)
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
+        }
+        scrivi_porta_u8(u16(0x3F8), valore)
+    }
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(33) {
+        pericoloso {
+            codice: u8 = leggi_porta_u8(u16(0x60))
+            # solo make code: break (>= 0x80) e prefisso 0xE0 ignorati
+            se codice < u8(0x80) {
+                tasto = u64(codice)
+            }
+        }
+    }
+}
+
+funzione avvio() {
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        smaschera_irq(u8(1))
+        abilita_interrupt()
+    }
+    mentre tasto == u64(0) {
+    }
+    pericoloso {
+        disabilita_interrupt()
+    }
+    scrivi_byte('T')
+    scrivi_byte('A')
+    scrivi_byte('S')
+    scrivi_byte('T')
+    scrivi_byte('O')
+    scrivi_byte('-')
+    scrivi_byte(u8(48) + u8(tasto / u64(10)))
+    scrivi_byte(u8(48) + u8(tasto % u64(10)))
+    scrivi_byte('\n')
+}

@@ -1,0 +1,43 @@
+# Dante Systems M11b: timer PIT (IRQ0 -> vettore 32), handler Dante.
+# Conta 5 tick su globale volatile, stampa TIMER-5 su COM1, esce.
+tick: u64 = u64(0)
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
+        }
+        scrivi_porta_u8(u16(0x3F8), valore)
+    }
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        tick = tick + u64(1)
+    }
+}
+
+funzione avvio() {
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        # PIT canale 0, onda quadra, divisore 11932 (~100 Hz)
+        scrivi_porta_u8(u16(0x43), u8(0x36))
+        scrivi_porta_u8(u16(0x40), u8(0x9C))
+        scrivi_porta_u8(u16(0x40), u8(0x2E))
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    mentre tick < u64(5) {
+    }
+    pericoloso {
+        disabilita_interrupt()
+    }
+    scrivi_byte('T')
+    scrivi_byte('I')
+    scrivi_byte('M')
+    scrivi_byte('E')
+    scrivi_byte('R')
+    scrivi_byte('-')
+    scrivi_byte(u8(48) + u8(tick % u64(10)))
+    scrivi_byte('\n')
+}

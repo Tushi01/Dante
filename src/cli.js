@@ -19,6 +19,10 @@ const {
   trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
+const {
+  generaIRSystems, generaCFreestanding, BOOT_ASM, LINKER_SCRIPT,
+  WRAPPER_ASM, WRAPPER_LINKER,
+} = require('./sistemi.js');
 
 const VERSIONE = 'Dante 1.2.0';
 const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
@@ -31,7 +35,7 @@ Uso:
                                                flag Dante: argomenti() di
                                                std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none]
                                                compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
@@ -161,7 +165,7 @@ function verificaProgettoDelFile(path, file) {
 // D-03: "costruisci" non sovrascrive mai il sorgente né file esistenti.
 // Unica eccezione: ricostruire lo stesso eseguibile Dante, riconosciuto
 // dalla coppia eseguibile + <eseguibile>.c con l'intestazione generata.
-function verificaUscitaCostruisci(fs, file, eseguibile, fileC, richiesto) {
+function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
   const path = require('path');
   const canonico = (percorso) => {
     let assoluto = path.resolve(percorso);
@@ -169,11 +173,7 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC, richiesto) {
     return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
   };
   const sorgente = canonico(file);
-  // anche il nome richiesto prima dell'aggiunta di .exe su
-  // Windows: costruisci ok.dante ok.dante deve rifiutare, non
-  // compilare in ok.dante.exe in silenzio (CI Windows D-03)
-  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente ||
-      (richiesto && canonico(richiesto) === sorgente)) {
+  if (canonico(eseguibile) === sorgente || canonico(fileC) === sorgente) {
     console.error(
       `Errore: rifiuto di sovrascrivere il sorgente ${file}: scegli un altro nome per l'eseguibile (dante costruisci ${file} --uscita <nome>)`);
     process.exit(2);
@@ -210,25 +210,6 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC, richiesto) {
     console.error(
       `Errore: rifiuto di sovrascrivere ${fileC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
     process.exit(2);
-  }
-  // Windows: fileC e' <nome>.exe.c, ma un <nome>.c scritto a mano
-  // accanto all'uscita resta protetto come su POSIX (D-03 uniforme)
-  const baseC = eseguibile.replace(/\.exe$/i, '') + '.c';
-  if (baseC !== fileC && stato(baseC)) {
-    let generato = false;
-    try {
-      const fd = fs.openSync(baseC, 'r');
-      const buf = Buffer.alloc(200);
-      const letti = fs.readSync(fd, buf, 0, 200, 0);
-      fs.closeSync(fd);
-      generato = buf.slice(0, letti).toString('utf8')
-        .includes('Generato dal compilatore Dante');
-    } catch { generato = false; }
-    if (!generato) {
-      console.error(
-        `Errore: rifiuto di sovrascrivere ${baseC}: esiste già e non è il sorgente C generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
-      process.exit(2);
-    }
   }
   if (statoExe && !cGenerato) {
     console.error(
@@ -277,7 +258,7 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   let eseguibile = eseguibileArg || file.replace(/\.dante$/i, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
-  verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
   const codiceC = generaC(sorgente, file, { debug: !!opzioni.debug });
   try {
     fs.writeFileSync(fileC, codiceC);
@@ -314,6 +295,65 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
     (opzioni.debug ? ' [debug: simboli -g, righe Dante con #line]' : ''));
 }
 
+// Profilo freestanding systems: ELF64 x86-64 senza libc/runtime +
+// immagine di boot Multiboot1 per QEMU (<uscita>.boot.elf).
+function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
+  const fileC = eseguibile + '.c';
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC);
+  const ir = generaIRSystems(sorgente, file);
+  const dir = path.dirname(path.resolve(eseguibile));
+  const base = path.basename(eseguibile);
+  const bootS = path.join(dir, base + '.boot.S');
+  const linker = path.join(dir, base + '.ld');
+  const oggetto = path.join(dir, base + '.o');
+  const bootOggetto = path.join(dir, base + '.boot.o');
+  const payload = path.join(dir, base + '.payload.bin');
+  const wrapperS = path.join(dir, base + '.wrapper.S');
+  const wrapperLd = path.join(dir, base + '.wrapper.ld');
+  const wrapperO = path.join(dir, base + '.wrapper.o');
+  const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
+  fs.writeFileSync(fileC, generaCFreestanding(ir));
+  fs.writeFileSync(bootS, BOOT_ASM);
+  fs.writeFileSync(linker, LINKER_SCRIPT);
+  fs.writeFileSync(wrapperS, WRAPPER_ASM.replace('payload.bin', base + '.payload.bin'));
+  fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  const esegui = (cmd, args, cwd) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
+    if (r.error || r.status !== 0) {
+      console.error(`Errore: comando freestanding fallito: ${cmd} ${args.join(' ')}`);
+      if (r.stderr) console.error(r.stderr.trimEnd());
+      if (r.error) console.error(r.error.message);
+      process.exit(1);
+    }
+    return r;
+  };
+  const haClang = !spawnSync('clang', ['--version'], { encoding: 'utf8' }).error;
+  const cc64 = haClang
+    ? ['clang', ['--target=x86_64-none-elf']]
+    : ['gcc', ['-m64']];
+  const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
+    '-mno-red-zone', '-mcmodel=small', '-std=c11', '-O2', '-Wall', '-Wextra'];
+  esegui(cc64[0], [...cc64[1], ...flag, '-c', fileC, '-o', oggetto]);
+  esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only', '-c', bootS, '-o', bootOggetto]);
+  esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
+    '-o', eseguibile, bootOggetto, oggetto]);
+  esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
+  if (fs.statSync(payload).size > 0x300000) {
+    console.error('Errore: payload freestanding oltre 3 MiB: il wrapper Multiboot1 lo sovrascriverebbe; limite dichiarato, serve un bootloader vero');
+    process.exit(1);
+  }
+  const cc32 = haClang
+    ? ['clang', ['--target=i386-none-elf']]
+    : ['gcc', ['-m32']];
+  esegui(cc32[0], [...cc32[1], '-ffreestanding', '-fno-pic', '-c', wrapperS, '-o', wrapperO], dir);
+  esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
+    '-o', bootElf, wrapperO]);
+  console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC})`);
+}
+
 function erroreUso(messaggio) {
   if (messaggio) console.error(`Errore: ${messaggio}\n`);
   console.error(AIUTO);
@@ -339,6 +379,13 @@ function leggiArgomenti(argv) {
     if (booleane.includes(arg)) {
       flag[arg.slice(2)] = true;
       if (!flagPresenti.includes(arg)) flagPresenti.push(arg);
+    } else if (arg === '--target') {
+      if (flag.target !== undefined)
+        erroreUso('--target è stato dato due volte');
+      if (!argv[i + 1] || argv[i + 1].startsWith('-'))
+        erroreUso('--target vuole il nome del target, esempio --target x86_64-none');
+      flag.target = argv[++i];
+      flagPresenti.push('--target');
     } else if (arg === '--uscita' || arg === '-o') {
       if (flag.uscita !== undefined)
         erroreUso('--uscita è stata data due volte: scegli un solo nome per l\'eseguibile');
@@ -443,7 +490,7 @@ function avviaCLIInterna(argv) {
     analizza: ['--json'],
     formatta: ['--scrivi', '--verifica'],
     ir: [],
-    costruisci: ['--debug', '--uscita'],
+    costruisci: ['--debug', '--uscita', '--target'],
   };
   let comando, file, eseguibileArg;
   if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
@@ -535,7 +582,13 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'costruisci') {
       const uscita = flag.uscita || eseguibileArg ||
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
-      compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      if (flag.target !== undefined && flag.target !== 'x86_64-none')
+        erroreUso(`target non supportato: "${flag.target}" (supportato: x86_64-none; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+      if (flag.target === 'x86_64-none') {
+        if (flag.debug)
+          erroreUso('--debug non è supportato col target x86_64-none');
+        compilaFreestanding(fs, file, sorgente, uscita);
+      } else compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,

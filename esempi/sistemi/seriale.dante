@@ -1,0 +1,36 @@
+# Dante Systems: primo programma freestanding x86_64-none.
+# Scrive su seriale COM1 (0x3F8) e ritorna; lo stub di boot esce in QEMU.
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
+        }
+        scrivi_porta_u8(u16(0x3F8), valore)
+    }
+}
+
+funzione scrivi_testo_sistemi() {
+    scrivi_byte('D')
+    scrivi_byte('A')
+    scrivi_byte('N')
+    scrivi_byte('T')
+    scrivi_byte('E')
+    scrivi_byte('-')
+    scrivi_byte('S')
+    scrivi_byte('Y')
+    scrivi_byte('S')
+    scrivi_byte('T')
+    scrivi_byte('E')
+    scrivi_byte('M')
+    scrivi_byte('S')
+    scrivi_byte('-')
+    scrivi_byte('O')
+    scrivi_byte('K')
+    scrivi_byte('\n')
+}
+
+funzione avvio() {
+    dimensione: usize = dimensione_di(u64)
+    se dimensione == usize(8) {
+        scrivi_testo_sistemi()
+    }
+}

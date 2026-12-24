@@ -11,6 +11,22 @@ const { ErroreDante } = require('./errori.js');
 const { caricaProgramma } = require('./moduli.js');
 
 const TIPI_BASE = new Set(['numero', 'testo', 'booleano']);
+// Systems (sperimentale): interi a dimensione fissa. usize/isize hanno
+// la larghezza del puntatore del target (x86_64-none: 64 bit).
+const TIPI_BASSI = {
+  u8: { bit: 8, segno: false }, u16: { bit: 16, segno: false },
+  u32: { bit: 32, segno: false }, u64: { bit: 64, segno: false },
+  i8: { bit: 8, segno: true }, i16: { bit: 16, segno: true },
+  i32: { bit: 32, segno: true }, i64: { bit: 64, segno: true },
+  usize: { bit: 64, segno: false }, isize: { bit: 64, segno: true },
+};
+const eBasso = (t) => Object.prototype.hasOwnProperty.call(TIPI_BASSI, t);
+const ePuntatore = (t) => typeof t === 'string' && t.startsWith('puntatore[');
+const dentroPuntatore = (t) => t.slice(10, -1);
+function intervalloBasso(t) {
+  const { bit, segno } = TIPI_BASSI[t];
+  return segno ? [-(2 ** (bit - 1)), 2 ** (bit - 1) - 1] : [0, 2 ** bit - 1];
+}
 const NOMI_RISERVATI = new Set([
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
   'booleano', 'lista',
@@ -18,6 +34,15 @@ const NOMI_RISERVATI = new Set([
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi', 'dizionario', 'esito',
   // 0.7/0.8 (verifica + primitive interne con prefisso _)
   'verifica',
+  // systems: nomi dei tipi fissi e degli intrinseci (rottura minore dichiarata)
+  ...Object.keys(TIPI_BASSI), 'bool', 'puntatore', 'dimensione_di',
+  'allineamento_di', 'leggi_porta_u8', 'scrivi_porta_u8',
+  'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
+  'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
+  'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
+  'fine_heap', 'cambia_contesto', 'indirizzo_funzione',
+  'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
@@ -120,6 +145,7 @@ function analizzaTipo(t) {
   t = String(t).trim();
   if (t.startsWith('forse ')) return { k: 'forse', dentro: analizzaTipo(t.slice(6)) };
   if (eLista(t)) return { k: 'lista', dentro: analizzaTipo(dentroLista(t)) };
+  if (ePuntatore(t)) return { k: 'puntatore', dentro: analizzaTipo(dentroPuntatore(t)) };
   if (eEsito(t)) return { k: 'esito', dentro: analizzaTipo(dentroEsito(t)) };
   if (eDizionario(t)) {
     const [chiave, valore] = partiDizionario(t);
@@ -135,6 +161,7 @@ function stampaTipo(n) {
     return `forse ${stampaTipo(dentro)}`;
   }
   if (n.k === 'lista') return `lista[${stampaTipo(n.dentro)}]`;
+  if (n.k === 'puntatore') return `puntatore[${stampaTipo(n.dentro)}]`;
   if (n.k === 'esito') return `esito[${stampaTipo(n.dentro)}]`;
   if (n.k === 'dizionario') return `dizionario[${stampaTipo(n.chiave)}, ${stampaTipo(n.valore)}]`;
   return n.nome;
@@ -385,6 +412,8 @@ class ControlloreTipi {
       return this.assegnabile(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
     if (a.k === 'lista' && o.k === 'lista')
       return this.uguaglia(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
+    if (a.k === 'puntatore' && o.k === 'puntatore')
+      return this.uguaglia(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
     if (a.k === 'dizionario' && o.k === 'dizionario')
       return this.uguaglia(stampaTipo(a.chiave), stampaTipo(o.chiave), nodo, descrizione) &&
         this.uguaglia(stampaTipo(a.valore), stampaTipo(o.valore), nodo, descrizione);
@@ -406,6 +435,10 @@ class ControlloreTipi {
     if (na.k === 'lista' && nb.k === 'lista') {
       const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
       return dentro ? `lista[${dentro}]` : null;
+    }
+    if (na.k === 'puntatore' && nb.k === 'puntatore') {
+      const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
+      return dentro ? `puntatore[${dentro}]` : null;
     }
     if (na.k === 'dizionario' && nb.k === 'dizionario') {
       const chiave = this.joinTipi(stampaTipo(na.chiave), stampaTipo(nb.chiave), nodo, descrizione);
@@ -495,7 +528,7 @@ class ControlloreTipi {
         if (chiave === 'span' || chiave === 'definizioni') continue;
         if (typeof valore === 'string' &&
             (chiave.startsWith('tipo') || chiave === 'restituisce') &&
-            /^(numero|testo|booleano|niente|forse |lista\[|dizionario\[|esito\[|\?\d+$)/.test(valore))
+            /^(numero|testo|booleano|niente|forse |lista\[|dizionario\[|esito\[|puntatore\[|u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|\?\d+$)/.test(valore))
           v[chiave] = this.zonka(valore);
         else if (Array.isArray(valore) && (chiave === 'tipiValori' || chiave === 'tipi'))
           v[chiave] = valore.map((t) => (typeof t === 'string' && contieneMeta(t) ? this.zonka(t) : t));
@@ -569,7 +602,7 @@ class ControlloreTipi {
       istr.firma = { parametri: istr.parametri.map((p) => p.tipoRisolto), restituisce };
       this.funzioni.set(istr.nome, { ...istr.firma, nodo: istr });
     }
-    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set() };
+    const contesto = { inFunzione: false, cicli: 0, pericoloso: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set(), globaliSystems: new Set(), localiDichiarate: new Set(), parametri: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
     this.risolviEVerifica(istruzioni);
     istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
@@ -607,7 +640,7 @@ class ControlloreTipi {
         if (istr.rami.some((r) => this.haRestituzioneConValore(r.corpo))) return true;
         if (istr.altrimenti && this.haRestituzioneConValore(istr.altrimenti)) return true;
       }
-      if (['mentre', 'ripeti', 'per'].includes(istr.tipo) && this.haRestituzioneConValore(istr.corpo)) return true;
+      if (['mentre', 'ripeti', 'per', 'pericoloso'].includes(istr.tipo) && this.haRestituzioneConValore(istr.corpo)) return true;
       if (istr.tipo === 'scegli' && istr.casi.some((c) => this.haRestituzioneConValore(c.corpo))) return true;
     }
     return false;
@@ -615,6 +648,7 @@ class ControlloreTipi {
   garantisceRestituzione(istruzioni) {
     for (const istr of istruzioni) {
       if (istr.tipo === 'restituisci' && istr.valore) return true;
+      if (istr.tipo === 'pericoloso' && this.garantisceRestituzione(istr.corpo)) return true;
       if (istr.tipo === 'se' && istr.altrimenti &&
           istr.rami.every((r) => this.garantisceRestituzione(r.corpo)) &&
           this.garantisceRestituzione(istr.altrimenti)) return true;
@@ -643,13 +677,29 @@ class ControlloreTipi {
       `"${mostrato}" è una costante: ${azione}. Il legame è fisso, ma il contenuto resta modificabile (esempio aggiungi su una lista costante)`,
       nodo);
   }
-  controllaNomeVariabile(nome, nodo, contesto) {
+  // F2 revisione M14: per/cattura omonimi di una globale systems
+  // creerebbero uno slot locale che dirotta le letture mentre le
+  // scritture marcate vanno alla globale: due storage, errore statico.
+  erroreSeGlobaleSystems(nome, ambiente, contesto, nodo, azione) {
+    if (!contesto.inFunzione || !contesto.globali.has(nome) ||
+        contesto.parametri.has(nome) || contesto.localiDichiarate.has(nome))
+      return;
+    const tipo = ambiente.get(nome);
+    if (contesto.globaliSystems.has(nome) || eBasso(tipo || '') ||
+        ePuntatore(tipo || '') || tipo === 'booleano')
+      this.errore(`"${nome}" è una globale systems (stato kernel): ${azione} creerebbe uno slot locale che nasconde la globale, usa un altro nome`, nodo);
+  }
+  controllaNomeVariabile(nome, nodo, contesto, tipoEsistente) {
     this.controllaNomeDichiarabile(nome, nodo, 'la variabile');
     if (this.funzioni.has(nome))
       this.errore(`"${nome}" è già il nome di una funzione: una variabile non può chiamarsi così`, nodo);
     if (this.strutture.has(nome) || this.enumerazioni.has(nome))
       this.errore(`"${nome}" è già il nome di un tipo: una variabile non può chiamarsi così`, nodo);
-    if (contesto.inFunzione && contesto.globali.has(nome) && !contesto.locali.has(nome))
+    // Eccezione systems dichiarata: globali di tipo fisso/puntatore sono
+    // stato kernel (tick, contatori handler) e si riassegnano in funzione.
+    if (contesto.inFunzione && contesto.globali.has(nome) && !contesto.locali.has(nome) &&
+        !eBasso(tipoEsistente || '') && !ePuntatore(tipoEsistente || '') &&
+        tipoEsistente !== 'booleano')
       this.errore(`"${nome}" è una variabile globale: dentro una funzione le globali si leggono ma non si riassegnano, usa un altro nome per la variabile locale`, nodo);
   }
   blocco(istruzioni, ambiente, contesto, primoLivello = false) {
@@ -669,6 +719,10 @@ class ControlloreTipi {
         this.errore('"importa" si usa solo a primo livello del programma', istr);
         break;
       case 'scegli': this.controllaScegli(istr, ambiente, contesto); break;
+      case 'pericoloso':
+        this.blocco(istr.corpo, ambiente,
+          { ...contesto, pericoloso: (contesto.pericoloso || 0) + 1 });
+        break;
       case 'assegna': {
         if (istr.destinazione) {
           // campo di struttura o elemento di lista/dizionario: si modifica
@@ -677,7 +731,7 @@ class ControlloreTipi {
           const tipoDest = this.tipoDestinazione(istr, ambiente, contesto);
           const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
           if (istr.operatore !== '=') {
-            const risultato = this.tipoBinaria(istr.operatore[0], tipoDest, ottenuto, istr);
+            const risultato = this.tipoBinaria(istr.operatore.slice(0, -1), tipoDest, ottenuto, istr);
             if (!this.assegnabile(tipoDest, risultato, istr, 'aggiornamento di elemento/campo'))
               this.errore(`questa destinazione è di tipo ${this.mostraTipo(tipoDest)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
           } else if (!this.assegnabile(tipoDest, ottenuto, istr, 'assegnazione a elemento/campo')) {
@@ -688,12 +742,34 @@ class ControlloreTipi {
         const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
+        // Globale systems (tipo fisso/puntatore/booleano) riassegnata in
+        // funzione: scrive la globale in TUTTI i motori (interprete, IR
+        // hosted, freestanding), mai un'ombra locale. Il primo uso la
+        // registra; i successivi restano globali anche se il nome è
+        // ormai in contesto.locali.
+        if (contesto.inFunzione && contesto.globali.has(istr.nome) &&
+            !contesto.parametri.has(istr.nome) &&
+            !contesto.localiDichiarate.has(istr.nome) &&
+            (eBasso(esistente || '') || ePuntatore(esistente || '') ||
+             esistente === 'booleano')) {
+          if (istr.tipoDichiarato && contesto.globaliSystems.has(istr.nome))
+            this.errore(`"${istr.nome}" è già usata come globale systems in questa funzione: non puoi ridichiararla locale annotata, usa un altro nome`, istr);
+          if (istr.tipoDichiarato) {
+            // dichiarazione locale esplicita annotata: ombra lecita,
+            // la globale non viene toccata (F3 revisione M14)
+            contesto.localiDichiarate.add(istr.nome);
+          } else if (contesto.globaliSystems.has(istr.nome) ||
+                     !contesto.locali.has(istr.nome)) {
+            istr.globaleSystems = true;
+            contesto.globaliSystems.add(istr.nome);
+          }
+        }
         if (istr.operatore !== '=') {
           this.erroreSeCostante(istr.nome, istr, contesto,
             `non si può aggiornare con ${istr.operatore}`);
           if (!esistente)
             this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr, 'dante.nome-non-definito');
-          const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
+          const risultato = this.tipoBinaria(istr.operatore.slice(0, -1), esistente, ottenuto, istr);
           if (!this.assegnabile(esistente, risultato, istr, `aggiornamento di "${istr.nome}"`))
             this.errore(`"${istr.nome}" è di tipo ${this.mostraTipo(esistente)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
           istr.tipoVariabile = (ambiente.dichiarati && ambiente.dichiarati.get(istr.nome)) || esistente;
@@ -704,7 +780,7 @@ class ControlloreTipi {
           this.errore(`"${istr.nomeVisualizzato || istr.nome}" esiste già: una costante si dichiara una volta sola nello stesso scope e non si può ridichiarare`, istr);
         if (!istr.costante)
           this.erroreSeCostante(istr.nome, istr, contesto, 'non si può riassegnare');
-        this.controllaNomeVariabile(istr.nome, istr, contesto);
+        this.controllaNomeVariabile(istr.nome, istr, contesto, esistente);
         if (contesto.inFunzione) contesto.locali.add(istr.nome);
         const dichiaratoSlot = ambiente.dichiarati && ambiente.dichiarati.get(istr.nome);
         const tipoSlot = dichiaratoSlot || esistente;
@@ -805,6 +881,8 @@ class ControlloreTipi {
         }
         else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${this.mostraTipo(t)}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
+        this.erroreSeGlobaleSystems(istr.variabile, ambiente, contesto, istr,
+          'usarla come variabile del ciclo "per"');
         this.erroreSeCostante(istr.variabile, istr, contesto,
           'non si può usare come variabile del ciclo "per"');
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
@@ -832,12 +910,14 @@ class ControlloreTipi {
         const locale = copiaAmbiente(ambiente); // vede le globali dichiarate prima
         istr.parametri.forEach((p) => locale.set(p.nome, p.tipoRisolto));
         const ctx = {
-          inFunzione: true, cicli: 0,
+          inFunzione: true, cicli: 0, pericoloso: 0,
           tipoRestituito: istr.firma.restituisce, nomeFunzione: istr.nome,
           globali: new Set(contesto.globali),
           locali: new Set(istr.parametri.map((p) => p.nome)),
           costanti: new Set(),
           costantiGlobali: new Set(contesto.costanti || []),
+          globaliSystems: new Set(), localiDichiarate: new Set(),
+          parametri: new Set(istr.parametri.map((p) => p.nome)),
         };
         this.blocco(istr.corpo, locale, ctx);
         if (istr.firma.restituisce !== 'niente' && !this.garantisceRestituzione(istr.corpo))
@@ -869,6 +949,18 @@ class ControlloreTipi {
   // istr.tipoDestinazione e i tipi di oggetto/indice per IR e interprete
   tipoDestinazione(istr, ambiente, contesto) {
     const dest = istr.destinazione;
+    if (dest.tipo === 'unaria' && dest.op === '*') {
+      if (!contesto.pericoloso)
+        this.errore('scrivere attraverso un puntatore è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', dest);
+      const t = this.tipoDi(dest.expr, ambiente, contesto);
+      if (!ePuntatore(t))
+        this.errore(`puoi scrivere attraverso solo un puntatore, non ${this.mostraTipo(t)}`, dest);
+      const dentro = dentroPuntatore(t);
+      if (!eBasso(dentro) && !ePuntatore(dentro))
+        this.errore(`scrivere un puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori`, dest);
+      istr.tipoDestinazione = dentro;
+      return dentro;
+    }
     if (dest.tipo === 'campo') {
       const tOggetto = this.tipoDi(dest.oggetto, ambiente, contesto);
       const def = this.strutture.get(tOggetto);
@@ -923,6 +1015,8 @@ class ControlloreTipi {
   }
   registraCattura(nome, tipo, ambiente, contesto, nodo) {
     if (nome === '_') return;
+    this.erroreSeGlobaleSystems(nome, ambiente, contesto, nodo,
+      'usarla come nome catturato in "scegli"');
     this.erroreSeCostante(nome, nodo, contesto,
       'non si può usare come nome catturato in "scegli"');
     this.controllaNomeVariabile(nome, nodo, contesto);
@@ -1083,7 +1177,8 @@ class ControlloreTipi {
         this.errore(`tipo non valido "${t}": dopo "forse" serve un tipo vero, esempio forse numero`, nodo);
       this.validaTipo(dentro, nodo); return;
     }
-    if (TIPI_BASE.has(t)) return;
+    if (TIPI_BASE.has(t) || eBasso(t)) return;
+    if (ePuntatore(t)) { this.validaTipo(dentroPuntatore(t), nodo); return; }
     if (eLista(t)) {
       const dentro = dentroLista(t);
       if (dentro === 'niente')
@@ -1117,6 +1212,7 @@ class ControlloreTipi {
   tipoDiInterno(expr, ambiente, contesto) {
     switch (expr.tipo) {
       case 'letterale':
+        if (expr.carattere) return 'u8';
         return expr.valore === null ? 'niente'
           : typeof expr.valore === 'number' ? 'numero'
           : typeof expr.valore === 'string' ? 'testo' : 'booleano';
@@ -1289,10 +1385,30 @@ class ControlloreTipi {
       }
       case 'unaria': {
         const t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (expr.op === '*') {
+          if (!contesto.pericoloso)
+            this.errore('leggere attraverso un puntatore è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', expr);
+          if (!ePuntatore(t))
+            this.errore(`puoi dereferenziare solo un puntatore, non ${this.mostraTipo(t)}`, expr);
+          const dentro = dentroPuntatore(t);
+          if (!eBasso(dentro) && !ePuntatore(dentro))
+            this.errore(`dereferenziare un puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori (i tipi heap fabbricerebbero riferimenti invalidi)`, expr);
+          return dentro;
+        }
+        if (expr.op === '~') {
+          if (!eBasso(t))
+            this.errore(`"~" (negazione bit a bit) vuole un intero a dimensione fissa, non ${this.mostraTipo(t)}`, expr);
+          return t;
+        }
         if (expr.op === 'non') {
           if (!this.assegnabile('booleano', t, expr, '"non"'))
             this.errore(`"non" vuole un booleano, non ${this.mostraTipo(t)}`, expr);
           return 'booleano';
+        }
+        if (eBasso(t)) {
+          if (!TIPI_BASSI[t].segno)
+            this.errore(`non posso cambiare segno a ${t}: è senza segno, converti prima a un tipo con segno`, expr);
+          return t;
         }
         if (!this.assegnabile('numero', t, expr, 'cambio di segno'))
           this.errore(`non posso cambiare segno a ${this.mostraTipo(t)}`, expr);
@@ -1312,6 +1428,15 @@ class ControlloreTipi {
         const sx = this.tipoDi(expr.sx, ambiente, contesto);
         const dx = this.tipoDi(expr.dx, ambiente, contesto);
         return this.tipoBinaria(expr.op, sx, dx, expr);
+      }
+      case 'conversione_puntatore': {
+        if (!contesto.pericoloso)
+          this.errore('creare un puntatore da un indirizzo è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', expr);
+        this.validaTipo(expr.tipoPuntatore, expr);
+        const t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (t !== 'usize' && t !== 'numero')
+          this.errore(`l'indirizzo per ${expr.tipoPuntatore} deve essere usize, non ${this.mostraTipo(t)}: converti con usize(...)`, expr.expr);
+        return expr.tipoPuntatore;
       }
       case 'chiamata': return this.tipoChiamata(expr, ambiente, contesto);
     }
@@ -1347,6 +1472,24 @@ class ControlloreTipi {
     if (eForse(sx) || eForse(dx) || sx === 'niente' || dx === 'niente') {
       const colpevole = eForse(sx) ? sx : eForse(dx) ? dx : 'niente';
       this.errore(`questo valore è "${this.mostraTipo(colpevole)}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }" oppure usa oppure(x, valore_di_riserva)`, nodo);
+    }
+    if (['&', '|', '^', '<<', '>>'].includes(op)) {
+      if (eBasso(sx) && sx === dx) return sx;
+      if (['<<', '>>'].includes(op) && eBasso(sx) && eBasso(dx)) return sx;
+      this.errore(`l'operazione bit a bit "${op}" vuole interi a dimensione fissa dello stesso tipo, non ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}`, nodo);
+    }
+    if (ePuntatore(sx) || ePuntatore(dx)) {
+      if ((op === '+' && ePuntatore(sx) && dx === 'isize') ||
+          (op === '-' && ePuntatore(sx) && dx === 'isize')) return sx;
+      if (op === '-' && ePuntatore(sx) && sx === dx) return 'isize';
+      this.errore(`aritmetica dei puntatori: puntatore + isize, puntatore - isize o puntatore - puntatore dello stesso tipo, non ${this.mostraTipo(sx)} ${op} ${this.mostraTipo(dx)}`, nodo);
+    }
+    if (eBasso(sx) || eBasso(dx)) {
+      if (sx !== dx)
+        this.errore(`non posso operare tra ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}: i tipi fissi non si mescolano, converti esplicitamente (esempio u16(x))`, nodo);
+      if (['>', '<', '>=', '<='].includes(op)) return 'booleano';
+      if (['+', '-', '*', '/', '%'].includes(op)) return sx;
+      this.errore(`operazione "${op}" non ammessa tra ${sx}`, nodo);
     }
     if (op === '+') {
       const risultato = (a, b) =>
@@ -1447,6 +1590,98 @@ class ControlloreTipi {
     }
     if (this.enumerazioni.has(expr.nome))
       this.errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.${this.enumerazioni.get(expr.nome).varianti[0].nome}`, expr);
+    // systems: forme speciali prima di valutare gli argomenti
+    if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+      if (expr.argomenti.length !== 1 || expr.argomenti[0].tipo !== 'nome')
+        this.errore(`${expr.nome}(T) vuole un tipo, esempio ${expr.nome}(u64)`, expr);
+      const nomeTipo = expr.argomenti[0].nome === 'bool' ? 'booleano' : expr.argomenti[0].nome;
+      if (!eBasso(nomeTipo) && nomeTipo !== 'booleano' && !this.strutture.has(nomeTipo))
+        this.errore(`${expr.nome} è definito per tipi fissi, booleano e strutture, non per ${nomeTipo} (i tipi heap non hanno dimensione stabile)`, expr);
+      expr.tipoArgomento = nomeTipo;
+      return 'usize';
+    }
+    if (eBasso(expr.nome)) {
+      if (expr.argomenti.length !== 1)
+        this.errore(`la conversione ${expr.nome}(x) vuole un argomento`, expr);
+      const t = this.tipoDi(expr.argomenti[0], ambiente, contesto);
+      if (ePuntatore(t)) {
+        // puntatore -> intero solo usize/isize e solo in pericoloso
+        if (!contesto.pericoloso)
+          this.errore('convertire un puntatore a intero è pericoloso: mettilo in un blocco pericoloso { ... }', expr);
+        if (expr.nome !== 'usize' && expr.nome !== 'isize')
+          this.errore(`un puntatore si converte solo a usize/isize, non a ${expr.nome}`, expr);
+        expr.conversioneBassa = expr.nome;
+        return expr.nome;
+      }
+      if (!eBasso(t) && t !== 'numero' && t !== 'booleano')
+        this.errore(`non posso convertire ${this.mostraTipo(t)} a ${expr.nome}: servono un numero o un intero fisso`, expr.argomenti[0]);
+      const arg = expr.argomenti[0];
+      if (arg.tipo === 'letterale' && typeof arg.valore === 'number') {
+        const [min, max] = intervalloBasso(expr.nome);
+        if (!Number.isSafeInteger(arg.valore))
+          this.errore(`il letterale ${arg.valore} supera gli interi esatti (2^53-1): i letterali 64-bit pieni non sono ancora supportati, dichiarato in docs/LIMITI.md`, arg);
+        if (!Number.isInteger(arg.valore) || arg.valore < min || arg.valore > max)
+          this.errore(`il letterale ${arg.valore} non sta in ${expr.nome} (${min}..${max}): la conversione non tronca in silenzio`, arg);
+      }
+      expr.conversioneBassa = expr.nome;
+      return expr.nome;
+    }
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
+        'maschera_irq', 'info_multiboot', 'magic_multiboot',
+        'inizio_heap', 'fine_heap', 'cambia_contesto',
+        'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+        'trampolino_fine'].includes(expr.nome)) {
+      if (!contesto.pericoloso)
+        this.errore(`"${expr.nome}" è un intrinseco hardware pericoloso: mettilo in un blocco pericoloso { ... }`, expr);
+      // indirizzo_funzione prende un nome nudo: non è un'espressione.
+      const tipi = expr.nome === 'indirizzo_funzione' ? ['usize']
+        : expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
+      const vuole = (n, attesi) => {
+        if (tipi.length !== n || attesi.some((a, i) => a && tipi[i] !== a))
+          this.errore(`"${expr.nome}" vuole (${attesi.filter(Boolean).join(', ')}), hai dato (${tipi.map((t) => this.mostraTipo(t)).join(', ')})`, expr);
+      };
+      if (expr.nome === 'leggi_porta_u8') { vuole(1, ['u16']); return 'u8'; }
+      if (expr.nome === 'scrivi_porta_u8') { vuole(2, ['u16', 'u8']); return 'niente'; }
+      if (expr.nome === 'leggi_porta_u32') { vuole(1, ['u16']); return 'u32'; }
+      if (expr.nome === 'scrivi_porta_u32') { vuole(2, ['u16', 'u32']); return 'niente'; }
+      if (['carica_idt', 'abilita_interrupt', 'disabilita_interrupt',
+          'rimappa_pic'].includes(expr.nome)) {
+        vuole(0, []); return 'niente';
+      }
+      if (expr.nome === 'smaschera_irq' || expr.nome === 'maschera_irq') {
+        vuole(1, ['u8']); return 'niente';
+      }
+      if (expr.nome === 'info_multiboot') { vuole(0, []); return 'puntatore[u8]'; }
+      if (expr.nome === 'magic_multiboot') { vuole(0, []); return 'u32'; }
+      if (expr.nome === 'inizio_heap' || expr.nome === 'fine_heap') {
+        vuole(0, []); return 'usize';
+      }
+      if (expr.nome === 'leggi_flag_interrupt' || expr.nome === 'in_handler') {
+        vuole(0, []); return 'booleano';
+      }
+      if (expr.nome === 'trampolino_fine') { vuole(0, []); return 'usize'; }
+      if (expr.nome === 'cambia_contesto') {
+        vuole(2, ['puntatore[usize]', 'usize']); return 'niente';
+      }
+      if (expr.nome === 'indirizzo_funzione') {
+        // Argomento: nome nudo di una funzione () -> niente dichiarata.
+        const arg = expr.argomenti[0];
+        const firma = arg && arg.tipo === 'nome' && this.funzioni.get(arg.nome);
+        if (expr.argomenti.length !== 1 || !firma || firma.parametri.length ||
+            firma.restituisce !== 'niente' || arg.nome === 'avvio')
+          this.errore('"indirizzo_funzione" vuole il nome di una funzione dichiarata senza parametri e senza ritorno, esempio indirizzo_funzione(task_a)', expr);
+        return 'usize';
+      }
+      if (!ePuntatore(tipi[0] || ''))
+        this.errore(`"${expr.nome}" vuole un puntatore[T] come primo argomento, non ${this.mostraTipo(tipi[0] || 'niente')}`, expr);
+      const dentro = dentroPuntatore(tipi[0]);
+      if (!eBasso(dentro) && !ePuntatore(dentro))
+        this.errore(`"${expr.nome}" su puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori`, expr);
+      if (expr.nome === 'leggi_volatile') { vuole(1, [null]); return dentro; }
+      vuole(2, [null, dentro]); return 'niente';
+    }
     if (expr.argomentiNominati && expr.argomentiNominati.length)
       this.errore('gli argomenti con nome servono solo per creare una struttura, esempio Persona(eta: 20)', expr);
     const tipiArg = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
@@ -1658,6 +1893,7 @@ function controllaTipi(sorgente, nomeFile, opzioni = {}) {
 
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
+  TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, intervalloBasso,
   eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
   eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI, PRIMITIVE,
 };

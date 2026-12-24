@@ -56,7 +56,7 @@ function numeroStampato(valore) {
 }
 
 const PRECEDENZA = { o: 1, e: 2, '==': 3, '!=': 3, '>': 3, '<': 3, '>=': 3, '<=': 3,
-  '+': 4, '-': 4, '*': 5, '/': 5, '%': 5 };
+  '&': 4, '|': 4, '^': 4, '<<': 5, '>>': 5, '+': 6, '-': 6, '*': 7, '/': 7, '%': 7 };
 
 function espressione(expr, contesto = 0) {
   switch (expr.tipo) {
@@ -64,6 +64,10 @@ function espressione(expr, contesto = 0) {
       if (expr.valore === null) return 'niente';
       if (expr.valore === true) return 'vero';
       if (expr.valore === false) return 'falso';
+      if (expr.carattere) {
+        const speciali = { 10: '\\n', 13: '\\r', 9: '\\t', 92: '\\\\', 39: "\\'", 0: '\\0' };
+        return `'${speciali[expr.valore] ?? String.fromCharCode(expr.valore)}'`;
+      }
       if (typeof expr.valore === 'string') return testoCitato(expr.valore);
       return numeroStampato(expr.valore);
     case 'nome': return expr.nome;
@@ -72,25 +76,27 @@ function espressione(expr, contesto = 0) {
     case 'dizionario':
       return `{${expr.coppie.map((c) =>
         `${espressione(c.chiave)}: ${espressione(c.valore)}`).join(', ')}}`;
-    case 'campo': return `${espressione(expr.oggetto, 7)}.${expr.campo}`;
-    case 'indice': return `${espressione(expr.lista, 7)}[${espressione(expr.indice)}]`;
+    case 'campo': return `${espressione(expr.oggetto, 9)}.${expr.campo}`;
+    case 'indice': return `${espressione(expr.lista, 9)}[${espressione(expr.indice)}]`;
     case 'chiamata': {
       const argomenti = [
         ...expr.argomenti.map((a) => espressione(a)),
         ...(expr.argomentiNominati || []).map((a) => `${a.nome}: ${espressione(a.valore)}`),
       ].join(', ');
-      if (expr.oggetto) return `${espressione(expr.oggetto, 7)}.${expr.variante}(${argomenti})`;
+      if (expr.oggetto) return `${espressione(expr.oggetto, 9)}.${expr.variante}(${argomenti})`;
       return `${expr.nome}(${argomenti})`;
     }
     case 'unaria': {
-      const p = 6;
+      const p = 8;
       const testo = expr.op === 'non'
-        ? `non ${espressione(expr.expr, p)}` : `-${espressione(expr.expr, p)}`;
+        ? `non ${espressione(expr.expr, p)}` : `${expr.op}${espressione(expr.expr, p)}`;
       return p < contesto ? `(${testo})` : testo;
     }
+    case 'conversione_puntatore':
+      return `${expr.tipoPuntatore}(${espressione(expr.expr)})`;
     case 'prova': {
-      const testo = `prova ${espressione(expr.expr, 6)}`;
-      return 6 < contesto ? `(${testo})` : testo;
+      const testo = `prova ${espressione(expr.expr, 8)}`;
+      return 8 < contesto ? `(${testo})` : testo;
     }
     case 'binaria': {
       const p = PRECEDENZA[expr.op];
@@ -223,6 +229,9 @@ class Formattatore {
         this.ultimaRigaOriginale = rigaFine(istr);
         break;
       }
+      case 'pericoloso':
+        this.corpoConGraffe('pericoloso', istr.corpo, livello, istr);
+        break;
       case 'mentre':
         this.corpoConGraffe(`mentre ${espressione(istr.condizione)}`, istr.corpo, livello, istr);
         break;

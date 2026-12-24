@@ -1,0 +1,188 @@
+# Dante OS M13: filesystem minimo in RAM (ramfs), modulo Dante.
+# Directory fissa in heap: 16 voci da 64 byte (nome u64, helper
+# ramfs_nome per 4 caratteri), dati 4096 byte per file dopo la
+# directory. Layout heap dichiarato: ramfs a inizio_heap+128 KiB
+# (tabella+stack scheduler occupano i primi 96 KiB, bitmap
+# allocatore a inizio_heap: partizioni fisse, niente proprietà
+# dinamica). Niente directory annidate/persistenza: dichiarato.
+# Errori come valori (falso/0); prima di ramfs_inizializza ogni
+# operazione è rifiutata, inizializza ripetuta non formatta.
+base_ramfs: usize = usize(0)
+inizializzato: booleano = falso
+
+pubblica funzione ramfs_nome(a: u8, b: u8, c: u8, d: u8) -> u64 {
+    restituisci u64(a) | (u64(b) << u64(8)) | (u64(c) << u64(16)) | (u64(d) << u64(24))
+}
+
+funzione voce(indice: u64) -> usize {
+    restituisci base_ramfs + usize(indice) * usize(64)
+}
+
+funzione leggi_u64(indirizzo: usize) -> u64 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u64](indirizzo))
+    }
+    restituisci u64(0)
+}
+
+funzione scrivi_u64(indirizzo: usize, valore: u64) {
+    pericoloso {
+        scrivi_volatile(puntatore[u64](indirizzo), valore)
+    }
+}
+
+funzione trova(nome: u64) -> u64 {
+    i: u64 = u64(0)
+    mentre i < u64(16) {
+        se leggi_u64(voce(i) + usize(16)) == u64(1) e leggi_u64(voce(i)) == nome {
+            restituisci i
+        }
+        i = i + u64(1)
+    }
+    restituisci u64(16)
+}
+
+pubblica funzione ramfs_inizializza() {
+    se inizializzato {
+        restituisci
+    }
+    pericoloso {
+        base_ramfs = inizio_heap() + usize(131072)
+        se base_ramfs + usize(66560) > fine_heap() {
+            restituisci
+        }
+    }
+    inizializzato = vero
+    i: u64 = u64(0)
+    mentre i < u64(16) {
+        scrivi_u64(voce(i), u64(0))
+        scrivi_u64(voce(i) + usize(8), u64(0))
+        scrivi_u64(voce(i) + usize(16), u64(0))
+        i = i + u64(1)
+    }
+}
+
+pubblica funzione ramfs_crea(nome: u64) -> booleano {
+    se inizializzato == falso o nome == u64(0) o trova(nome) != u64(16) {
+        restituisci falso
+    }
+    i: u64 = u64(0)
+    mentre i < u64(16) {
+        se leggi_u64(voce(i) + usize(16)) == u64(0) {
+            scrivi_u64(voce(i), nome)
+            scrivi_u64(voce(i) + usize(8), u64(0))
+            scrivi_u64(voce(i) + usize(16), u64(1))
+            # azzera i dati: niente buchi con contenuto cancellato
+            j: u64 = u64(0)
+            mentre j < u64(4096) {
+                pericoloso {
+                    scrivi_volatile(puntatore[u8](base_ramfs + usize(1024) + usize(i) * usize(4096) + usize(j)), u8(0))
+                }
+                j = j + u64(1)
+            }
+            restituisci vero
+        }
+        i = i + u64(1)
+    }
+    restituisci falso
+}
+
+pubblica funzione ramfs_scrivi(nome: u64, offset: u64, valore: u8) -> booleano {
+    se inizializzato == falso {
+        restituisci falso
+    }
+    indice: u64 = trova(nome)
+    se indice == u64(16) o offset >= u64(4096) {
+        restituisci falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_ramfs + usize(1024) + usize(indice) * usize(4096) + usize(offset)), valore)
+    }
+    se offset >= leggi_u64(voce(indice) + usize(8)) {
+        scrivi_u64(voce(indice) + usize(8), offset + u64(1))
+    }
+    restituisci vero
+}
+
+pubblica funzione ramfs_leggi(nome: u64, offset: u64) -> u8 {
+    se inizializzato == falso {
+        restituisci u8(0)
+    }
+    indice: u64 = trova(nome)
+    se indice == u64(16) o offset >= leggi_u64(voce(indice) + usize(8)) {
+        restituisci u8(0)
+    }
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u8](base_ramfs + usize(1024) + usize(indice) * usize(4096) + usize(offset)))
+    }
+    restituisci u8(0)
+}
+
+pubblica funzione ramfs_dimensione(nome: u64) -> u64 {
+    se inizializzato == falso {
+        restituisci u64(0)
+    }
+    indice: u64 = trova(nome)
+    se indice == u64(16) {
+        restituisci u64(0)
+    }
+    restituisci leggi_u64(voce(indice) + usize(8))
+}
+
+pubblica funzione ramfs_cancella(nome: u64) -> booleano {
+    se inizializzato == falso {
+        restituisci falso
+    }
+    indice: u64 = trova(nome)
+    se indice == u64(16) {
+        restituisci falso
+    }
+    scrivi_u64(voce(indice) + usize(16), u64(0))
+    scrivi_u64(voce(indice) + usize(8), u64(0))
+    restituisci vero
+}
+
+pubblica funzione ramfs_conta() -> u64 {
+    se inizializzato == falso {
+        restituisci u64(0)
+    }
+    totale: u64 = u64(0)
+    i: u64 = u64(0)
+    mentre i < u64(16) {
+        se leggi_u64(voce(i) + usize(16)) == u64(1) {
+            totale = totale + u64(1)
+        }
+        i = i + u64(1)
+    }
+    restituisci totale
+}
+
+pubblica funzione ramfs_voce_nome(indice: u64) -> u64 {
+    se inizializzato == falso o indice >= u64(16) o leggi_u64(voce(indice) + usize(16)) != u64(1) {
+        restituisci u64(0)
+    }
+    restituisci leggi_u64(voce(indice))
+}
+
+pubblica funzione ramfs_voce_dimensione(indice: u64) -> u64 {
+    se inizializzato == falso o indice >= u64(16) o leggi_u64(voce(indice) + usize(16)) != u64(1) {
+        restituisci u64(0)
+    }
+    restituisci leggi_u64(voce(indice) + usize(8))
+}
+
+pubblica funzione ramfs_tronca(nome: u64, dimensione: u64) -> booleano {
+    se inizializzato == falso o dimensione > u64(4096) {
+        restituisci falso
+    }
+    indice: u64 = trova(nome)
+    se indice == u64(16) {
+        restituisci falso
+    }
+    scrivi_u64(voce(indice) + usize(8), dimensione)
+    restituisci vero
+}
+
+pubblica funzione ramfs_esiste(nome: u64) -> booleano {
+    restituisci inizializzato e trova(nome) != u64(16)
+}

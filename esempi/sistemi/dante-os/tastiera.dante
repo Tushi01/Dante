@@ -1,0 +1,46 @@
+# Dante OS M13: driver tastiera PS/2 (modulo Dante).
+# gestore_interrupt del kernel chiama tastiera_gestisci() su vettore 33;
+# il driver conserva l'ultimo make code, leggi_tasto() lo consuma.
+ultimo_scancode: u64 = u64(0)
+esteso: booleano = falso
+
+pubblica funzione tastiera_gestisci() {
+    pericoloso {
+        codice: u8 = leggi_porta_u8(u16(0x60))
+        # prefisso 0xE0: il make code seguente vale 0x100+codice
+        se codice == u8(0xE0) {
+            esteso = vero
+        } altrimenti {
+            se codice < u8(0x80) {
+                se esteso {
+                    ultimo_scancode = u64(256) + u64(codice)
+                } altrimenti {
+                    ultimo_scancode = u64(codice)
+                }
+            }
+            esteso = falso
+        }
+    }
+}
+
+pubblica funzione tastiera_leggi() -> u64 {
+    # leggi-e-azzera atomico rispetto a IRQ1, IF del chiamante preservato
+    prima: booleano = falso
+    pericoloso {
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    codice: u64 = ultimo_scancode
+    ultimo_scancode = u64(0)
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        }
+    }
+    restituisci codice
+}
+
+pubblica funzione tastiera_ultimo() -> u64 {
+    # ultimo scancode senza consumarlo (per comando task della shell)
+    restituisci ultimo_scancode
+}

@@ -1,0 +1,22 @@
+# Sviluppo kernel con Dante
+
+Primo risultato (M9): programma Dante freestanding x86-64 avviato in
+QEMU che scrive su seriale COM1. Esempio: `esempi/sistemi/seriale.dante`.
+
+```text
+dante costruisci esempi/sistemi/seriale.dante --target x86_64-none --uscita /tmp/kernel.elf
+qemu-system-x86_64 -kernel /tmp/kernel.boot.elf -serial stdio -display none \
+  -device isa-debug-exit,iobase=0x501,iosize=4
+```
+
+Fatto: M10 kernel minimo seriale; M11a IDT/eccezioni; M11b timer
+PIT + tastiera PS/2 con rimappatura PIC; M11c allocatore fisico
+da mappa Multiboot; M12 scheduler cooperativo con task su stack
+separati, cedi/dormi su tick; M13 Dante OS modulare
+(`esempi/sistemi/dante-os/`: driver seriale/tastiera e ramfs come
+moduli Dante importati); M14 Dante OS composto: shell su seriale
+COM1 (RX a IRQ4 con ring buffer) che compone scheduler, timer,
+tastiera e ramfs, transcript QEMU esatta in `test/sistemi.js`.
+Prossimo: M15 stabilizzazione/rapporto.
+Bootloader dedicato (Limine o proprio) solo dopo la base stabile:
+oggi boot Multiboot1 via QEMU, dichiarato.

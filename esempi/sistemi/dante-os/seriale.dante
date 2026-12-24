@@ -1,0 +1,100 @@
+# Dante OS M13/M14: driver seriale COM1 (modulo Dante, freestanding).
+# TX polling; RX a interrupt (IRQ4) con ring buffer 256 byte in heap
+# (partizione fissa inizio_heap+96 KiB: tabella/stack scheduler
+# 0..96 KiB, ramfs da 128 KiB). Produttore unico = handler IRQ,
+# consumatore unico = shell: leggi-e-azzera atomico con IF preservato.
+# Ring pieno: byte scartato e contato (seriale_persi), mai overflow.
+base_rx: usize = usize(0)
+testa_rx: u64 = u64(0)
+coda_rx: u64 = u64(0)
+persi_rx: u64 = u64(0)
+pronto_rx: booleano = falso
+
+pubblica funzione seriale_scrivi_byte(valore: u8) {
+    pericoloso {
+        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
+        }
+        scrivi_porta_u8(u16(0x3F8), valore)
+    }
+}
+
+pubblica funzione seriale_scrivi_cifra(cifra: u8) {
+    seriale_scrivi_byte(u8(48) + cifra)
+}
+
+pubblica funzione seriale_scrivi_u64(valore: u64) {
+    se valore >= u64(10) {
+        seriale_scrivi_u64(valore / u64(10))
+    }
+    seriale_scrivi_cifra(u8(valore % u64(10)))
+}
+
+pubblica funzione seriale_inizializza() {
+    se pronto_rx {
+        restituisci
+    }
+    pericoloso {
+        base_rx = inizio_heap() + usize(98304)
+        se base_rx + usize(256) > fine_heap() {
+            restituisci
+        }
+        # UART 16550: 115200 8N1, FIFO on, IRQ RX, OUT2 per IRQ su bus ISA
+        scrivi_porta_u8(u16(0x3F9), u8(0x00))
+        scrivi_porta_u8(u16(0x3FB), u8(0x80))
+        scrivi_porta_u8(u16(0x3F8), u8(0x01))
+        scrivi_porta_u8(u16(0x3F9), u8(0x00))
+        scrivi_porta_u8(u16(0x3FB), u8(0x03))
+        scrivi_porta_u8(u16(0x3FA), u8(0xC7))
+        scrivi_porta_u8(u16(0x3FC), u8(0x0B))
+        scrivi_porta_u8(u16(0x3F9), u8(0x01))
+    }
+    pronto_rx = vero
+}
+
+pubblica funzione seriale_gestisci() {
+    # chiamato da gestore_interrupt su vettore 36 (IRQ4)
+    se pronto_rx == falso {
+        restituisci
+    }
+    pericoloso {
+        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x01)) != u8(0) {
+            byte: u8 = leggi_porta_u8(u16(0x3F8))
+            prossimo: u64 = (testa_rx + u64(1)) % u64(256)
+            se prossimo == coda_rx {
+                persi_rx = persi_rx + u64(1)
+            } altrimenti {
+                scrivi_volatile(puntatore[u8](base_rx + usize(testa_rx)), byte)
+                testa_rx = prossimo
+            }
+        }
+    }
+}
+
+pubblica funzione seriale_leggi() -> u64 {
+    # 256 = nessun byte; altrimenti il byte (0..255)
+    se pronto_rx == falso {
+        restituisci u64(256)
+    }
+    prima: booleano = falso
+    pericoloso {
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    valore: u64 = u64(256)
+    se coda_rx != testa_rx {
+        pericoloso {
+            valore = u64(leggi_volatile(puntatore[u8](base_rx + usize(coda_rx))))
+        }
+        coda_rx = (coda_rx + u64(1)) % u64(256)
+    }
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        }
+    }
+    restituisci valore
+}
+
+pubblica funzione seriale_persi() -> u64 {
+    restituisci persi_rx
+}

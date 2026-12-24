@@ -73,6 +73,19 @@ function globaliModulo(istruzioni, mappa = new Map()) {
 }
 // nomi locali di una funzione con il loro ruolo (per ombre e conflitti
 // con nomi importati piatti / alias)
+// Globale systems: stato kernel riassegnabile (tipo fisso/puntatore/
+// booleano, annotato o inferito da conversione/letterale).
+function eGlobaleSystems(voce) {
+  if (!voce || voce.tipo !== 'variabile' || voce.costante || !voce.nodo) return false;
+  const t = voce.nodo.tipoDichiarato;
+  if (t) return /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|booleano)$/.test(t) ||
+    t.startsWith('puntatore[');
+  const v = voce.nodo.valore;
+  return !!(v && ((v.tipo === 'chiamata' &&
+    /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize)$/.test(v.nome)) ||
+    (v.tipo === 'letterale' && typeof v.valore === 'boolean')));
+}
+
 function localiFunzione(fn) {
   const dettaglio = { nomi: new Set(), parametri: [], assegnazioni: [], cicli: [], catture: [] };
   const segna = (elenco, nome, nodo) => {
@@ -578,6 +591,9 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         // precede nel testo e resta lecita (semantica storica)
         if (voce.proprio && voce.tipo === 'variabile' && voce.nodo && voce.nodo.span &&
             fn.span && voce.nodo.span.inizio > fn.span.inizio) continue;
+        // Eccezione systems (come in tipi.js): globale di tipo
+        // fisso/puntatore/booleano è stato kernel, riassegnabile.
+        if (eGlobaleSystems(voce)) continue;
         const span = locale.nodo && locale.nodo.span;
         if (voce.costante)
           throw new ErroreDante(
@@ -766,6 +782,17 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
       return expr;
     }
     function riscriviArgomenti(expr, locali) {
+      // indirizzo_funzione(nome): argomento nome nudo di funzione, non
+      // un'espressione variabile; riscrivi sul nome interno del modulo
+      if (expr.nome === 'indirizzo_funzione' && expr.argomenti.length === 1 &&
+          expr.argomenti[0].tipo === 'nome') {
+        const voce = scope.nomiPiatti.get(expr.argomenti[0].nome);
+        if (voce && voce.tipo === 'funzione') {
+          registraUsoPiatto(voce, expr.argomenti[0]);
+          expr.argomenti[0].nome = internoVoce(voce);
+        }
+        return;
+      }
       expr.argomenti = expr.argomenti.map((a) => riscriviEspressione(a, locali));
       (expr.argomentiNominati || []).forEach((a) => {
         a.valore = riscriviEspressione(a.valore, locali);
@@ -891,7 +918,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           expr.sx = riscriviEspressione(expr.sx, locali);
           expr.dx = riscriviEspressione(expr.dx, locali);
           return expr;
-        case 'unaria': case 'prova':
+        case 'unaria': case 'prova': case 'conversione_puntatore':
           expr.expr = riscriviEspressione(expr.expr, locali);
           return expr;
         case 'lista':
@@ -949,8 +976,14 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
             istr.nome = record.interni.get(istr.nome);
           }
           const dettaglio = scope.localiPerFunzione.find((l) => l.fn === istr);
-          riscriviBlocco(istr.corpo,
-            dettaglio ? dettaglio.dettaglio.nomi : localiFunzione(istr).nomi, false);
+          const det = dettaglio ? dettaglio.dettaglio : localiFunzione(istr);
+          const localiEffettivi = new Set(det.nomi);
+          const ombre = new Set([...det.parametri, ...det.cicli, ...det.catture]
+            .map((l) => l.nome));
+          for (const nome of localiEffettivi)
+            if (!ombre.has(nome) && eGlobaleSystems(scope.nomiPiatti.get(nome)))
+              localiEffettivi.delete(nome);
+          riscriviBlocco(istr.corpo, localiEffettivi, false);
           return;
         }
         case 'struttura': {
@@ -972,7 +1005,12 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           istr.tipoDichiarato = riscriviTipo(istr.tipoDichiarato, istr, pubblicaDi);
           istr.valore = riscriviEspressione(istr.valore, locali);
           if (istr.destinazione) riscriviDestinazione(istr, locali);
-          else if (!locali && istr.nome && record.interni.has(istr.nome)) {
+          else if (locali && istr.nome && !locali.has(istr.nome) &&
+              eGlobaleSystems(scope.nomiPiatti.get(istr.nome))) {
+            const interno = internoVoce(scope.nomiPiatti.get(istr.nome));
+            if (interno !== istr.nome) istr.nomeVisualizzato = istr.nome;
+            istr.nome = interno;
+          } else if (!locali && istr.nome && record.interni.has(istr.nome)) {
             if (record.interni.get(istr.nome) !== istr.nome)
               istr.nomeVisualizzato = istr.nome;
             istr.nome = record.interni.get(istr.nome);
@@ -1019,6 +1057,9 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           return;
         case 'ripeti':
           istr.volte = riscriviEspressione(istr.volte, locali);
+          riscriviBlocco(istr.corpo, locali, false);
+          return;
+        case 'pericoloso':
           riscriviBlocco(istr.corpo, locali, false);
           return;
         case 'scrivi':

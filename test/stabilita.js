@@ -129,8 +129,8 @@ function eseguiStabilita() {
 
   prova('stabilita F-04/F-10: manifest release esplicito, argomenti rigorosi', () => {
     const { ELENCO_RELEASE } = require('../rilascio.js');
-    assert.strictEqual(ELENCO_RELEASE.length, 121,
-      'la release ha 121 file (119 con progetti realistici: 100 + 17 file in esempi/progetti/ + test/progetti.js + test/fuzz.js; +2 perf: test/benchmark.js + docs/PERFORMANCE.md): aggiunte solo deliberate nel manifest');
+    assert.strictEqual(ELENCO_RELEASE.length, 139,
+      'la release ha 139 file (121 + 18 Dante Systems: src/sistemi.js, test/sistemi.js, 10 esempi sistemi, 6 doc systems): aggiunte solo deliberate nel manifest');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-manifest-'));
     try {
       const copia = path.join(dir, 'copia');
