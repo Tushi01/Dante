@@ -20,9 +20,10 @@ supportata senza implementazione, documentazione e test
   progetti `dante.toml` con dipendenze percorso/git bloccate in
   `dante.blocco`, tutorial con snippet eseguiti dai test.
 - Piattaforma nativa verificata localmente: **Linux** (gcc/clang).
-  CI multipiattaforma definita in `.github/workflows/ci.yml`
-  (ubuntu/macos/windows × Node 20/22): finché non gira su GitHub, i
-  suoi risultati sono **NOT TESTED** (vedi sotto).
+  CI multipiattaforma definita localmente in `.github/workflows/ci.yml`
+  (ubuntu/macos/windows × Node 20/22), ma il workflow **non è presente
+  su GitHub** (il push non ha il permesso Workflows) e non è mai stata
+  eseguita: i suoi risultati sono **NOT TESTED** (vedi sotto).
 
 ## Limiti del linguaggio
 
@@ -83,15 +84,18 @@ supportata senza implementazione, documentazione e test
 ## NOT TESTED (dichiarato, non nascosto)
 
 - **CI su GitHub**: workflow scritto e YAML validato localmente, ma
-  non ancora eseguito su GitHub (serve il push). Fino ad allora
-  macOS e Windows restano NOT TESTED.
-- **macOS nativo**: C11 portabile e CI con clang+ASan/UBSan pronti
-  (LSan non esiste su macOS), ma nessuna esecuzione verificata.
+  **non presente nel repository GitHub** (l'app che fa il push non ha
+  il permesso Workflows) e mai eseguito. Per attivarla Tushi deve
+  aggiungere `.github/workflows/ci.yml` manualmente su GitHub. Fino
+  ad allora macOS e Windows restano NOT TESTED.
+- **macOS nativo**: C11 portabile e CI locale con clang+ASan/UBSan
+  pronta (LSan non esiste su macOS), ma nessuna esecuzione verificata.
 - **Windows nativo**: interprete e strumenti girano con Node; la
   compilazione nativa è NOT TESTED e `elenca_cartella` /
   `crea_cartella` nel runtime C sono stub che restituiscono errore
   su Windows (`#ifdef _WIN32` in `src/backend-c.js`). La CI Windows
-  testa interprete/strumenti/installatore e salta il nativo con SKIP
+  definita localmente, se attivata, testerebbe
+  interprete/strumenti/installatore saltando il nativo con SKIP
   dichiarato finché il runtime Win32 non è implementato.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).

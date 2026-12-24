@@ -14,7 +14,7 @@ Provalo subito: apri `playground.html` nel browser, oppure da terminale:
 node dante.js esegui esempi/spesa.dante     # interprete
 node dante.js controlla esempi/voto.dante   # solo sintassi + tipi
 node dante.js costruisci esempi/spesa.dante # eseguibile nativo via C
-node dante.js versione                      # Dante 1.0.0
+node dante.js versione                      # Dante 1.0.1
 ```
 
 ## 1. Scrivi, variabili, chiedi

@@ -21,7 +21,11 @@ const FILE = [
   'rilascio.js', 'installa.sh', 'installa.ps1', 'playground.html',
   '.gitattributes',
 ];
-const CARTELLE = ['bin', 'src', 'libreria', 'esempi', 'docs', 'test', '.github'];
+// .github esclusa di proposito: la CI non fa parte della release e su
+// GitHub il workflow puo' non esserci (permesso Workflows): includerla
+// rompeva la generazione in clone pulito (ENOENT) e rendeva gli
+// artefatti dipendenti dalla sua presenza. Regressione: test/stabilita.js.
+const CARTELLE = ['bin', 'src', 'libreria', 'esempi', 'docs', 'test'];
 const ESEGUIBILI = new Set(['installa.sh', 'bin/dante.js', 'rilascio.js', 'costruisci.js']);
 
 function elencoFile() {

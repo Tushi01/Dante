@@ -7,6 +7,23 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.0.1] - 2026-12-24
+
+Patch correttiva dopo audit esterno sulla 1.0.0 pubblicata su GitHub.
+
+### Corretto
+- `rilascio.js` includeva `.github` tra le cartelle della release:
+  in un clone pulito da GitHub, dove il workflow non è presente (il
+  push non ha il permesso Workflows), la generazione crashava con
+  `ENOENT` e `test/stabilita.js` falliva. `.github` è ora esclusa
+  dagli artefatti (la CI non fa parte della release), con test di
+  regressione in `test/stabilita.js`.
+- Documentazione allineata sulla CI: il workflow è definito
+  localmente, **non è presente su GitHub e non è mai stato
+  eseguito**; macOS/Windows nativi restano **NOT TESTED**. Per
+  attivare la CI Tushi deve aggiungere `.github/workflows/ci.yml`
+  manualmente su GitHub.
+
 ## [1.0.0] - 2026-12-23
 
 Fase 1.0 stabilità: specifica versionata e API congelate, CI

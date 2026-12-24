@@ -17,8 +17,9 @@ sopra primitive interne `_nome` (interprete + IR + runtime C); toolchain
 automatica interprete ↔ nativo in `test/conformita.js` (casi golden in
 `test/conformita/`), sanitizer in `test/memoria.js`, strumenti in
 `test/strumenti.js`, ecosistema in `test/ecosistema.js`, stabilità
-1.0 in `test/stabilita.js`; CI in `.github/workflows/ci.yml` (non
-ancora eseguita su GitHub). Linux verificata; macOS/Windows NOT TESTED.
+1.0 in `test/stabilita.js`; CI definita localmente in
+`.github/workflows/ci.yml` (workflow non presente su GitHub, mai
+eseguita). Linux verificata; macOS/Windows NOT TESTED.
 LLVM resta futuro. Generics definiti dall'utente rimandati (decisione in
 `SPECIFICA.md`).
 

@@ -8,7 +8,7 @@ policy in questo file nella stessa modifica, o non si fa.
 ## Versioni
 
 - La versione del linguaggio/strumenti è quella di `dante versione`
-  (`Dante 1.0.0`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
+  (`Dante 1.0.1`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
   allineata a `package.json` e alla versione specifica in
   `SPECIFICA.md` (v1.0); `test/stabilita.js` verifica l'allineamento.
 - **Pre-1.0 (storia)**: le minori `0.X` potevano contenere cambiamenti

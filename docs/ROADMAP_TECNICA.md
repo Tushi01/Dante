@@ -133,11 +133,13 @@ Specifica versionata (**specifica 1.0, linguaggio/strumenti 1.0.0**) e
 API pubbliche congelate in `docs/API.md` (CLI, superficie linguaggio,
 libreria standard, codici diagnostici, formati `dante.toml`/
 `dante.blocco`, LSP), policy 1.0 in `docs/COMPATIBILITA.md`. CI
-multipiattaforma `.github/workflows/ci.yml` (ubuntu/macos/windows ×
-Node 20/22: suite completa, formattazione, esempi, installatori,
-determinismo release; YAML validato localmente, **esecuzione su GitHub
-NOT TESTED fino al push** — macOS/Windows nativi restano NOT TESTED,
-Windows in CI testa interprete/strumenti con nativo SKIP dichiarato).
+multipiattaforma definita localmente `.github/workflows/ci.yml`
+(ubuntu/macos/windows × Node 20/22: suite completa, formattazione,
+esempi, installatori, determinismo release; YAML validato localmente,
+ma **workflow non presente su GitHub** — il push non ha il permesso
+Workflows — e **mai eseguita**: macOS/Windows nativi restano
+NOT TESTED, Windows in CI testerebbe interprete/strumenti con nativo
+SKIP dichiarato).
 Suite di regressione con gate unico `node test/test.js`, conformità
 con casi golden a output congelato in `test/conformita/` (interprete
 verificato contro i golden anche senza compilatore C). Installazione
@@ -156,10 +158,10 @@ caso di regressione in conformità.
 - Documentazione completa dei limiti e delle funzionalità supportate.
 
 **Completata quando:** specifica/API congelate e documentate, CI
-definita per le tre piattaforme, installazione e artefatti
+definita localmente per le tre piattaforme, installazione e artefatti
 riproducibili verificati dalla suite, limiti dichiarati. La verifica
 della CI su GitHub e delle piattaforme macOS/Windows resta NOT TESTED
-finché il workflow non gira dopo il push.
+finché il workflow non viene aggiunto manualmente su GitHub e gira.
 
 ## Regole di progetto
 
@@ -174,7 +176,7 @@ finché il workflow non gira dopo il push.
 Fasi 0.2–1.0 completate (v1.0.0) mantenendo la suite verde ed
 estendendola (conformità interprete ↔ nativo con golden, sanitizer,
 strumenti, ecosistema, stabilità/installazione/release inclusi).
-Prossimo: push e prima esecuzione CI su GitHub per chiudere i NOT
-TESTED macOS/Windows; poi rivalutare i generics definiti dall'utente
+Prossimo: aggiunta manuale del workflow su GitHub da parte di Tushi
+e prima esecuzione CI per chiudere i NOT TESTED macOS/Windows; poi rivalutare i generics definiti dall'utente
 e il runtime Win32 (`elenca_cartella`/`crea_cartella` nativi) con
 l'uso reale, dentro le garanzie di compatibilità 1.x.

@@ -15,7 +15,7 @@ se voto >= 18 {
 }
 ```
 
-**Versione 1.0.0** (specifica v1.0): API pubbliche congelate dentro la
+**Versione 1.0.1** (specifica v1.0): API pubbliche congelate dentro la
 major 1 ([docs/API.md](docs/API.md)), policy in
 [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
 TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
@@ -39,7 +39,7 @@ NOT TESTED, interprete e strumenti funzionano).
 ```sh
 # Linux/macOS, dal repository o dal tarball di release:
 ./installa.sh                 # in ~/.local (o --prefisso CARTELLA)
-dante versione                # Dante 1.0.0
+dante versione                # Dante 1.0.1
 
 # Windows (PowerShell), dal repository o dallo zip di release:
 # .\installa.ps1              # in %LOCALAPPDATA%\Dante
@@ -91,11 +91,11 @@ memoria automatica a conteggio dei riferimenti verificata con sanitizer.
 
 ## Stato e limiti
 
-**v1.0.0**: tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
+**v1.0.1** (patch correttiva della 1.0.0, vedi CHANGELOG): tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
 frontend modulare + IR, backend C, runtime/memoria a conteggio dei
 riferimenti, funzionalità general purpose, esperienza sviluppatore,
 ecosistema, stabilità con specifica/API congelate, CI multipiattaforma
-e installazione/release riproducibili). Interprete zero-dipendenze per
+definita localmente e installazione/release riproducibili). Interprete zero-dipendenze per
 il playground, bundle `dante.js` generato da `src/` con
 `node costruisci.js`. La suite (`node test/test.js`) include la
 **conformità automatica interprete ↔ nativo** con casi golden a output
@@ -107,8 +107,10 @@ generics definiti dall'utente rimandati, niente classi/metodi/rete/
 thread, cicli di riferimenti non raccolti, ownership esplicita solo
 design futuro, LSP minimo, niente debugger interattivo, niente registro
 pacchetti. Piattaforma nativa verificata localmente: **Linux**; CI
-ubuntu/macos/windows definita in `.github/workflows/ci.yml` ma non
-ancora eseguita su GitHub, quindi macOS/Windows nativi **NOT TESTED**
+ubuntu/macos/windows definita localmente in `.github/workflows/ci.yml`,
+ma il workflow **non è presente su GitHub** (il push non ha il permesso
+Workflows) e non è mai stata eseguita, quindi macOS/Windows nativi
+**NOT TESTED**
 (su Windows `elenca_cartella`/`crea_cartella` nativi sono stub).
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.

@@ -20,17 +20,17 @@ function leggi(rel) { return fs.readFileSync(path.join(RADICE, rel), 'utf8'); }
 function eseguiStabilita() {
   passati = 0;
 
-  prova('stabilita: versioni allineate a 1.0.0', () => {
-    assert.strictEqual(VERSIONE, 'Dante 1.0.0');
-    assert.strictEqual(VERSIONE_NUMERICA, '1.0.0');
-    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.0');
+  prova('stabilita: versioni allineate a 1.0.1', () => {
+    assert.strictEqual(VERSIONE, 'Dante 1.0.1');
+    assert.strictEqual(VERSIONE_NUMERICA, '1.0.1');
+    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.0.1');
     assert.ok(leggi('SPECIFICA.md').startsWith('# Specifica di Dante (v1.0)'),
       'SPECIFICA.md deve dichiarare v1.0');
-    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.0]'),
-      'CHANGELOG.md deve avere la sezione 1.0.0');
+    assert.ok(leggi('CHANGELOG.md').includes('## [1.0.1]'),
+      'CHANGELOG.md deve avere la sezione 1.0.1');
     const bin = spawnSync('node', [path.join(RADICE, 'bin', 'dante.js'), 'versione'],
       { encoding: 'utf8' });
-    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.0');
+    assert.strictEqual(bin.stdout.trim(), 'Dante 1.0.1');
   });
 
   prova('stabilita: API congelate documentate in docs/API.md', () => {
@@ -68,14 +68,23 @@ function eseguiStabilita() {
           crypto.createHash('sha256').update(contenuto).digest('hex'), impronta, nome);
       }
       const tar = zlib.gunzipSync(
-        fs.readFileSync(path.join(uscite[0], 'dante-1.0.0.tar.gz')));
-      assert.ok(tar.includes('dante-1.0.0/dante.js'), 'tarball senza dante.js');
-      assert.ok(tar.includes('dante-1.0.0/libreria/testo.dante'),
+        fs.readFileSync(path.join(uscite[0], 'dante-1.0.1.tar.gz')));
+      assert.ok(tar.includes('dante-1.0.1/dante.js'), 'tarball senza dante.js');
+      assert.ok(tar.includes('dante-1.0.1/libreria/testo.dante'),
         'tarball senza libreria standard');
-      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.0.zip'));
+      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.0.1.zip'));
       assert.strictEqual(zip.readUInt32LE(0), 0x04034b50, 'zip: firma locale');
-      assert.ok(zip.includes('dante-1.0.0/installa.ps1'), 'zip senza installa.ps1');
+      assert.ok(zip.includes('dante-1.0.1/installa.ps1'), 'zip senza installa.ps1');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('stabilita: release indipendente da .github (clone pulito)', () => {
+    // Regressione 1.0.1: con .github in CARTELLE, un clone senza
+    // workflow (come GitHub, permesso Workflows assente) crashava
+    // con ENOENT in rilascio.js; localmente il bug era mascherato.
+    const { elencoFile } = require('../rilascio.js');
+    assert.ok(!elencoFile().some((f) => f.startsWith('.github/')),
+      'la release non deve includere .github');
   });
 
   prova('stabilita: installa.sh installa comando e libreria standard', () => {
@@ -92,7 +101,7 @@ function eseguiStabilita() {
       assert.strictEqual(r.status, 0, r.stderr);
       const dante = path.join(prefisso, 'bin', 'dante');
       const versione = spawnSync(dante, ['versione'], { encoding: 'utf8' });
-      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.0');
+      assert.strictEqual(versione.stdout.trim(), 'Dante 1.0.1');
       const programma = path.join(dir, 'prova.dante');
       fs.writeFileSync(programma,
         'importa "std/testo.dante"\nscrivi maiuscolo("installato")\n');

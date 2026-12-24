@@ -10,7 +10,9 @@ node rilascio.js         # scrive dist/dante-<versione>.tar.gz, .zip, SHA256SUMS
 `rilascio.js` è deterministico (elenco file esplicito e ordinato,
 timestamp fissi da `SOURCE_DATE_EPOCH` o 0, uid/gid 0, modi
 normalizzati): due esecuzioni sullo stesso albero producono byte
-identici e quindi le stesse impronte in `dist/SHA256SUMS`. La suite
+identici e quindi le stesse impronte in `dist/SHA256SUMS`. La cartella
+`.github/` non fa parte degli artefatti: la generazione funziona anche
+in un clone senza workflow (come il repository GitHub attuale). La suite
 (`test/stabilita.js`) verifica determinismo e impronte a ogni run.
 Verifica da parte di chi scarica:
 
