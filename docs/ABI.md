@@ -118,7 +118,7 @@ controllati prima dell'operazione.
 
 `node dante.js --compila programma.dante [eseguibile]` genera
 `<eseguibile>.c` (deterministico: stesso sorgente → stesso C) e lo compila
-con `$DANTE_CC` o `$CC`; senza, `cc` su POSIX e `cc`/`gcc`/`clang`
+con `$DANTE_CC` o `$CC`, poi `cc`/`gcc`/`clang` provati in ordine (un valore configurato non funzionante è segnalato e ignorato se un compilatore vero esiste)
 provati in ordine su Windows:
 `-std=c11 -O2 -Wall -Wextra -Wno-infinite-recursion -o <exe> <exe>.c -lm`.
 Compilatore assente o fallito: diagnostica italiana (con i compilatori

@@ -85,7 +85,11 @@ supportata senza implementazione, documentazione e test
   come esito, chiavi duplicate: vince l'ultima; `serializza_json`
   è iterativa (pila esplicita, nessuna chiamata per livello), quindi
   un `Json` costruito più profondo dei 200 si serializza uguale in
-  interprete e nativo (verificato a 900 livelli) finché c'è memoria. CSV stretto: virgolette in un
+  interprete e nativo (verificato a 900 livelli) finché c'è memoria.
+  Un `Json` ciclico costruito a mano (impossibile da `analizza_json`)
+  non viene rilevato da `serializza_json`: l'interprete si ferma al
+  limite passi, il nativo continua a produrre output (limite dichiarato,
+  revisione finale 2026-12-24). CSV stretto: virgolette in un
   campo non quotato = errore esito (niente letterale stile Excel);
   una riga senza campi non è rappresentabile in serializzazione.
   Date solo UTC 1970..9999, niente fusi orari né parsing di date.

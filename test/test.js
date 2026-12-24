@@ -229,6 +229,33 @@ prova('IR verificatore: tipi operandi sbagliati', () => assert.throws(
 prova('IR verificatore: blocco senza terminatore', () => assert.throws(
   () => verificaIR(irMinima([{ nome: 'ingresso', istruzioni: [], terminatore: null }])),
   /senza terminatore/));
+prova('IR a mano: niente injection C da nomi tipo/globali (revisione finale F1/F3)', () => {
+  const ostile = 'x*/ int hacked(void){return 42;} /*';
+  const ir = irMinima([{ nome: 'ingresso', istruzioni: [], terminatore: { tipo: 'fine' } }]);
+  ir.globali = [{ nome: 'g', tipo: ostile }];
+  ir.definizioni = { strutture: [{ nome: ostile, campi: [] }], enumerazioni: [] };
+  assert.strictEqual(verificaIR(ir), true);
+  assert.ok(!generaCDaIR(ir).includes('hacked'), 'il tipo non deve finire interpolato nel C');
+  // costante testo con controllo C0 senza escape C valido: rifiutata
+  assert.throws(() => verificaIR(irMinima([{
+    nome: 'ingresso',
+    istruzioni: [{ op: 'costante', valore: 'a\x01b', operandi: [], tipiOperandi: [], tipo: 'testo', risultato: '%t1' }],
+    terminatore: { tipo: 'fine' },
+  }])), /costante testo/);
+  // etichette che collidono dopo punti->underscore: rifiutate
+  assert.throws(() => verificaIR(irMinima([
+    { nome: 'se.vero.3', istruzioni: [], terminatore: { tipo: 'fine' } },
+    { nome: 'se_vero_3', istruzioni: [], terminatore: { tipo: 'fine' } },
+  ])), /stessa etichetta C/);
+  // slot segnato parametro senza essere parametro: rifiutato
+  const fantasma = irMinima([{ nome: 'ingresso', istruzioni: [], terminatore: { tipo: 'fine' } }]);
+  fantasma.funzioni[0].locali = [{ nome: 'fantasma', tipo: 'numero', parametro: true }];
+  assert.throws(() => verificaIR(fantasma), /segnato parametro/);
+  // globali assenti: ErroreDante, non TypeError grezzo dal backend
+  const senzaGlobali = irMinima([{ nome: 'ingresso', istruzioni: [], terminatore: { tipo: 'fine' } }]);
+  delete senzaGlobali.globali;
+  assert.throws(() => verificaIR(senzaGlobali), /"globali" deve essere una lista/);
+});
 prova('bundle dante.js aggiornato rispetto a src/', () => {
   const { costruisciBundle } = require('../costruisci.js');
   assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'dante.js'), 'utf8'), costruisciBundle());
@@ -251,17 +278,50 @@ prova('CLI: --ir, --controlla, errori ed exit code', () => {
     const mancante = spawnSync('node', [dante, path.join(dir, 'mai.dante')], { encoding: 'utf8' });
     assert.strictEqual(mancante.status, 2);
     fs.writeFileSync(file, 'scrivi "ciao"\n');
-    const senzaCc = spawnSync('node', [dante, '--compila', file, path.join(dir, 'prova')], {
+    // DANTE_CC inesistente: avviso e ripiego su un compilatore vero se
+    // esiste (una variabile stantia non blocca); senza nessun
+    // compilatore raggiungibile (PATH vuoto) errore chiaro.
+    const ripiego = spawnSync('node', [dante, '--compila', file, path.join(dir, 'prova')], {
       encoding: 'utf8', env: { ...process.env, DANTE_CC: '/nonexistent/cc-dante' },
     });
-    assert.strictEqual(senzaCc.status, 1);
-    assert.ok(senzaCc.stderr.includes('compilatore C non trovato'));
+    if (scegliCompilatoreC().compilatore) {
+      assert.strictEqual(ripiego.status, 0, ripiego.stderr);
+      assert.ok(ripiego.stderr.includes('non utilizzabile'), ripiego.stderr);
+    } else {
+      assert.strictEqual(ripiego.status, 1);
+      assert.ok(ripiego.stderr.includes('compilatore C non trovato'));
+    }
+    const senzaCc = spawnSync(process.execPath, [dante, '--compila', file, path.join(dir, 'prova2')], {
+      encoding: 'utf8',
+      env: { ...process.env, DANTE_CC: '/nonexistent/cc-dante', CC: '', PATH: dir },
+    });
+    assert.strictEqual(senzaCc.status, 1, senzaCc.stderr);
+    assert.ok(senzaCc.stderr.includes('compilatore C non trovato'), senzaCc.stderr);
     // su Windows l'eseguibile prende .exe e il sorgente C e' prova.exe.c
     const nomeC = process.platform === 'win32' ? 'prova.exe.c' : 'prova.c';
     assert.ok(fs.existsSync(path.join(dir, nomeC)), 'sorgente C conservato');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+prova('scegliCompilatoreC: DANTE_CC rotto scartato, ripiego cc/gcc/clang', () => {
+  const ok = (n) => n === 'gcc';
+  const scelta = scegliCompilatoreC({
+    ambiente: { DANTE_CC: 'cc-non-disponibile-su-windows' }, prova: ok,
+  });
+  assert.strictEqual(scelta.compilatore, 'gcc');
+  assert.deepStrictEqual(scelta.scartati, ['cc-non-disponibile-su-windows', 'cc']);
+  const nessuno = scegliCompilatoreC({
+    ambiente: { DANTE_CC: 'x', CC: 'y' }, prova: () => false,
+  });
+  assert.strictEqual(nessuno.compilatore, null);
+  assert.deepStrictEqual(nessuno.tentati, ['x', 'y', 'cc', 'gcc', 'clang']);
+  const configurato = scegliCompilatoreC({
+    ambiente: { DANTE_CC: 'mio-cc' }, prova: (n) => n === 'mio-cc',
+  });
+  assert.strictEqual(configurato.compilatore, 'mio-cc');
+  assert.deepStrictEqual(configurato.scartati, []);
 });
 
 // ---------- 0.6: strutture, enumerazioni, scegli, dizionari, esito ----------

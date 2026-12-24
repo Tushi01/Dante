@@ -5813,6 +5813,9 @@ function testoSicuroIR(v) {
   if (typeof v !== 'string' || v.includes('\0')) return false;
   for (let i = 0; i < v.length; i++) {
     const c = v.charCodeAt(i);
+    // C0 senza escape C valido (JSON.stringify emette \u0001, che gcc
+    // rifiuta): ammessi solo \b \t \n \f \r
+    if (c < 0x20 && ![8, 9, 10, 12, 13].includes(c)) return false;
     if (c >= 0xd800 && c <= 0xdbff) {
       const d = v.charCodeAt(i + 1);
       if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
@@ -5831,7 +5834,7 @@ function validaStrutturaIR(programma, errore) {
   const temporaneo = (v) => typeof v === 'string' && /^%t\d+$/.test(v);
   const nomeBlocco = (v) => typeof v === 'string' &&
     /^([A-Za-z_][A-Za-z0-9_]*|[a-z]+(\.[a-z]+)*\.\d+)$/.test(v);
-  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0;
+  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0 && v <= 2147483647;
   // span (dove presente): riga/colonna e affini interi >= 0, nomeFile
   // testo sicuro o null; finiscono interpolati nel C (posizione, #line)
   const validaSpan = (span, dove) => {
@@ -5847,8 +5850,8 @@ function validaStrutturaIR(programma, errore) {
   if (!oggetto(programma)) errore('struttura malformata: atteso un oggetto programma');
   if (!Array.isArray(programma.funzioni) || !programma.funzioni.length)
     errore('nessuna funzione');
-  if (programma.globali !== undefined && !Array.isArray(programma.globali))
-    errore('struttura malformata: "globali" deve essere una lista');
+  if (!Array.isArray(programma.globali))
+    errore('struttura malformata: "globali" deve essere una lista (anche vuota)');
   for (const g of programma.globali || [])
     if (!oggetto(g) || !nomeSicuro(g.nome) || !stringa(g.tipo))
       errore('struttura malformata: variabile globale senza nome/tipo testuali');
@@ -5916,9 +5919,14 @@ function validaStrutturaIR(programma, errore) {
       if (parametri.has(p.nome)) errore(`parametro "${p.nome}" duplicato in "${fn.nome}"`, fn.span);
       parametri.add(p.nome);
     }
-    for (const l of fn.locali)
+    for (const l of fn.locali) {
       if (!oggetto(l) || !nomeSicuro(l.nome) || !stringa(l.tipo))
         errore(`struttura malformata: slot locale di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+      if (l.parametro !== undefined && typeof l.parametro !== 'boolean')
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" con "parametro" non booleano`, fn.span);
+      if (l.parametro && !parametri.has(l.nome))
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" segnato parametro ma non e' un parametro`, fn.span);
+    }
     if (fn.principale) {
       principali++;
       if (fn.nome !== 'principale')
@@ -5930,7 +5938,14 @@ function validaStrutturaIR(programma, errore) {
     } else if (fn.nome === 'principale') {
       errore('funzione "principale" senza il contrassegno principale', fn.span);
     }
+    const etichetteC = new Set();
     for (const b of fn.blocchi) {
+      if (oggetto(b) && typeof b.nome === 'string') {
+        const etichetta = b.nome.replace(/\./g, '_');
+        if (etichetteC.has(etichetta))
+          errore(`struttura malformata: blocchi di "${fn.nome}" con la stessa etichetta C "${etichetta}"`, fn.span);
+        etichetteC.add(etichetta);
+      }
       if (!oggetto(b) || !nomeBlocco(b.nome) || !Array.isArray(b.istruzioni))
         errore(`struttura malformata: blocco di "${fn.nome}" senza nome valido (ingresso, base.N o identificatore) o senza istruzioni`, fn.span);
       for (const istr of b.istruzioni) {
@@ -8827,7 +8842,7 @@ function generaCDaIR(programma, opzioni = {}) {
     .map((fn) => `DANTE_RUNTIME DanteValore ${nomeC('df_', fn.nome)}(${fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void'});`)
     .join('\n');
   const globali = programma.globali
-    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
+    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)};`)
     .join('\n');
   const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,

@@ -83,10 +83,14 @@ privati (vedi sotto e `docs/COMPATIBILITA.md`).
   (niente busy-wait), argomenti da `CommandLineToArgvW` (ripiego argv
   ANSI), ambiente/cartella corrente wide. `main` C sempre
   `main(int argc, char** argv)`.
-- Compilatore C su Windows senza `DANTE_CC`/`CC`: prova `cc`, `gcc`,
-  `clang` (`--version`), errore italiano con i tentati; POSIX invariato
-  (`cc`). CI Windows senza `DANTE_CC` finto: conformità e memoria in
-  build normale devono girare davvero, SKIP contati solo sanitizer
+- Scelta del compilatore C robusta: candidati `DANTE_CC`, `CC`, `cc`,
+  `gcc`, `clang` sondati con `--version`; un `DANTE_CC`/`CC` che punta
+  a un eseguibile inesistente o non funzionante viene segnalato
+  (avviso) e ignorato se un compilatore vero esiste, invece di
+  bloccare la compilazione. Cambio di comportamento dichiarato:
+  prima un `DANTE_CC` invalido era un errore anche con `cc` presente.
+  Così anche un workflow CI con `DANTE_CC` stantio compila davvero
+  (MinGW `gcc` su windows-latest) invece di saltare il nativo.
   MinGW e `installa.sh`. Windows nativo **in verifica in CI su questo
   branch, non dichiarato supportato** finché la CI non è verde.
 - `std/json.dante` (puro Dante): enumerazione `Json`, `analizza_json`

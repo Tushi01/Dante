@@ -2363,7 +2363,7 @@ function generaCDaIR(programma, opzioni = {}) {
     .map((fn) => `DANTE_RUNTIME DanteValore ${nomeC('df_', fn.nome)}(${fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void'});`)
     .join('\n');
   const globali = programma.globali
-    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
+    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)};`)
     .join('\n');
   const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,

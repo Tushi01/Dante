@@ -52,8 +52,9 @@ Senza file, esegui/controlla/costruisci/testa usano il progetto dante.toml
 trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
 Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 --versione funzionano ancora.
-Il compilatore C si sceglie con la variabile DANTE_CC (o CC); senza,
-su POSIX si usa "cc", su Windows si provano "cc", "gcc" e "clang".
+Il compilatore C si sceglie con la variabile DANTE_CC (o CC), poi
+provando "cc", "gcc" e "clang": un DANTE_CC non funzionante viene
+segnalato e ignorato se un compilatore vero esiste.
 Gli argomenti del programma si passano solo a "esegui", dopo "--"
 (dante esegui programma.dante -- a b; nel progetto: dante esegui -- a b);
 "testa" non riceve argomenti del programma. Senza "--" argomenti() è [].
@@ -213,22 +214,17 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
   }
 }
 
-// Scelta del compilatore C: DANTE_CC, poi CC, altrimenti "cc" su POSIX
-// e "cc" -> "gcc" -> "clang" su Windows (dove "cc" spesso non esiste:
-// MinGW fornisce gcc). La sonda è --version con stato di uscita 0 e
-// timeout (un eseguibile omonimo che fallisce o si blocca non è un
-// compilatore: prima bastava che esistesse); opzioni.prova e
-// opzioni.timeoutSonda sono iniettabili per i test. Restituisce
-// { compilatore, tentati }: compilatore null se su Windows nessuno
-// dei tre risponde.
+// Scelta del compilatore C: DANTE_CC, poi CC, poi "cc" -> "gcc" ->
+// "clang". Ogni candidato è sondato con --version (stato 0, timeout):
+// un DANTE_CC/CC che punta a un eseguibile inesistente o non
+// funzionante NON blocca la compilazione se un compilatore vero
+// esiste (avviso in compilaNativo, campo "scartati"): una variabile
+// d'ambiente stantia non deve rendere Dante inutilizzabile.
+// opzioni.prova e opzioni.timeoutSonda sono iniettabili per i test.
+// Restituisce { compilatore, tentati, scartati }: compilatore null
+// se nessun candidato risponde.
 function scegliCompilatoreC(opzioni = {}) {
   const ambiente = opzioni.ambiente || process.env;
-  const piattaforma = opzioni.piattaforma || process.platform;
-  if (ambiente.DANTE_CC)
-    return { compilatore: ambiente.DANTE_CC, tentati: [ambiente.DANTE_CC] };
-  if (ambiente.CC)
-    return { compilatore: ambiente.CC, tentati: [ambiente.CC] };
-  if (piattaforma !== 'win32') return { compilatore: 'cc', tentati: ['cc'] };
   const prova = opzioni.prova || ((nome) => {
     const { spawnSync } = require('child_process');
     const r = spawnSync(nome, ['--version'], {
@@ -237,12 +233,20 @@ function scegliCompilatoreC(opzioni = {}) {
     });
     return !r.error && r.status === 0;
   });
+  const candidati = [];
+  if (ambiente.DANTE_CC) candidati.push(ambiente.DANTE_CC);
+  if (ambiente.CC && ambiente.CC !== ambiente.DANTE_CC)
+    candidati.push(ambiente.CC);
+  for (const nome of ['cc', 'gcc', 'clang'])
+    if (!candidati.includes(nome)) candidati.push(nome);
   const tentati = [];
-  for (const nome of ['cc', 'gcc', 'clang']) {
+  const scartati = [];
+  for (const nome of candidati) {
     tentati.push(nome);
-    if (prova(nome)) return { compilatore: nome, tentati };
+    if (prova(nome)) return { compilatore: nome, tentati, scartati };
+    scartati.push(nome);
   }
-  return { compilatore: null, tentati };
+  return { compilatore: null, tentati, scartati };
 }
 
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
@@ -260,8 +264,10 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   }
   const scelta = scegliCompilatoreC();
   const compilatore = scelta.compilatore;
+  if (compilatore && scelta.scartati.length)
+    console.error(`Avviso: compilatore configurato non utilizzabile (${scelta.scartati.join(', ')}): uso "${compilatore}". Correggi DANTE_CC/CC per togliere questo avviso.`);
   if (!compilatore) {
-    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc (MinGW) o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
   }
   const argomenti = opzioni.debug

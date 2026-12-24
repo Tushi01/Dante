@@ -265,8 +265,11 @@ function eseguiStrumenti() {
       fs.writeFileSync(path.join(dir, 'dati.bin'), dati);
       fs.mkdirSync(path.join(dir, 'cartella'));
       fs.writeFileSync(path.join(dir, 'cartella', 'normale.txt'), 'x');
-      if (process.platform !== 'win32') {
-        // nome file non UTF-8: a<0xFF>b -> a<U+FFFD>b in entrambi
+      if (process.platform === 'linux') {
+        // nome file non UTF-8: a<0xFF>b -> a<U+FFFD>b in entrambi.
+        // Solo Linux: APFS (macOS) rifiuta nomi non UTF-8 con EILSEQ
+        // e Windows li vieta, quindi li' il caso non puo' esistere
+        // (CI macOS run 51623080862); il resto del test gira ovunque
         const percorso = Buffer.concat([
           Buffer.from(path.join(dir, 'cartella') + path.sep + 'a'),
           Buffer.from([0xff]), Buffer.from('b')]);

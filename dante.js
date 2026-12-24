@@ -5773,6 +5773,9 @@ function testoSicuroIR(v) {
   if (typeof v !== 'string' || v.includes('\0')) return false;
   for (let i = 0; i < v.length; i++) {
     const c = v.charCodeAt(i);
+    // C0 senza escape C valido (JSON.stringify emette \u0001, che gcc
+    // rifiuta): ammessi solo \b \t \n \f \r
+    if (c < 0x20 && ![8, 9, 10, 12, 13].includes(c)) return false;
     if (c >= 0xd800 && c <= 0xdbff) {
       const d = v.charCodeAt(i + 1);
       if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
@@ -5791,7 +5794,7 @@ function validaStrutturaIR(programma, errore) {
   const temporaneo = (v) => typeof v === 'string' && /^%t\d+$/.test(v);
   const nomeBlocco = (v) => typeof v === 'string' &&
     /^([A-Za-z_][A-Za-z0-9_]*|[a-z]+(\.[a-z]+)*\.\d+)$/.test(v);
-  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0;
+  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0 && v <= 2147483647;
   // span (dove presente): riga/colonna e affini interi >= 0, nomeFile
   // testo sicuro o null; finiscono interpolati nel C (posizione, #line)
   const validaSpan = (span, dove) => {
@@ -5807,8 +5810,8 @@ function validaStrutturaIR(programma, errore) {
   if (!oggetto(programma)) errore('struttura malformata: atteso un oggetto programma');
   if (!Array.isArray(programma.funzioni) || !programma.funzioni.length)
     errore('nessuna funzione');
-  if (programma.globali !== undefined && !Array.isArray(programma.globali))
-    errore('struttura malformata: "globali" deve essere una lista');
+  if (!Array.isArray(programma.globali))
+    errore('struttura malformata: "globali" deve essere una lista (anche vuota)');
   for (const g of programma.globali || [])
     if (!oggetto(g) || !nomeSicuro(g.nome) || !stringa(g.tipo))
       errore('struttura malformata: variabile globale senza nome/tipo testuali');
@@ -5876,9 +5879,14 @@ function validaStrutturaIR(programma, errore) {
       if (parametri.has(p.nome)) errore(`parametro "${p.nome}" duplicato in "${fn.nome}"`, fn.span);
       parametri.add(p.nome);
     }
-    for (const l of fn.locali)
+    for (const l of fn.locali) {
       if (!oggetto(l) || !nomeSicuro(l.nome) || !stringa(l.tipo))
         errore(`struttura malformata: slot locale di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+      if (l.parametro !== undefined && typeof l.parametro !== 'boolean')
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" con "parametro" non booleano`, fn.span);
+      if (l.parametro && !parametri.has(l.nome))
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" segnato parametro ma non e' un parametro`, fn.span);
+    }
     if (fn.principale) {
       principali++;
       if (fn.nome !== 'principale')
@@ -5890,7 +5898,14 @@ function validaStrutturaIR(programma, errore) {
     } else if (fn.nome === 'principale') {
       errore('funzione "principale" senza il contrassegno principale', fn.span);
     }
+    const etichetteC = new Set();
     for (const b of fn.blocchi) {
+      if (oggetto(b) && typeof b.nome === 'string') {
+        const etichetta = b.nome.replace(/\./g, '_');
+        if (etichetteC.has(etichetta))
+          errore(`struttura malformata: blocchi di "${fn.nome}" con la stessa etichetta C "${etichetta}"`, fn.span);
+        etichetteC.add(etichetta);
+      }
       if (!oggetto(b) || !nomeBlocco(b.nome) || !Array.isArray(b.istruzioni))
         errore(`struttura malformata: blocco di "${fn.nome}" senza nome valido (ingresso, base.N o identificatore) o senza istruzioni`, fn.span);
       for (const istr of b.istruzioni) {
@@ -8787,7 +8802,7 @@ function generaCDaIR(programma, opzioni = {}) {
     .map((fn) => `DANTE_RUNTIME DanteValore ${nomeC('df_', fn.nome)}(${fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void'});`)
     .join('\n');
   const globali = programma.globali
-    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
+    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)};`)
     .join('\n');
   const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
@@ -10341,8 +10356,9 @@ Senza file, esegui/controlla/costruisci/testa usano il progetto dante.toml
 trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
 Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 --versione funzionano ancora.
-Il compilatore C si sceglie con la variabile DANTE_CC (o CC); senza,
-su POSIX si usa "cc", su Windows si provano "cc", "gcc" e "clang".
+Il compilatore C si sceglie con la variabile DANTE_CC (o CC), poi
+provando "cc", "gcc" e "clang": un DANTE_CC non funzionante viene
+segnalato e ignorato se un compilatore vero esiste.
 Gli argomenti del programma si passano solo a "esegui", dopo "--"
 (dante esegui programma.dante -- a b; nel progetto: dante esegui -- a b);
 "testa" non riceve argomenti del programma. Senza "--" argomenti() è [].
@@ -10502,22 +10518,17 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
   }
 }
 
-// Scelta del compilatore C: DANTE_CC, poi CC, altrimenti "cc" su POSIX
-// e "cc" -> "gcc" -> "clang" su Windows (dove "cc" spesso non esiste:
-// MinGW fornisce gcc). La sonda è --version con stato di uscita 0 e
-// timeout (un eseguibile omonimo che fallisce o si blocca non è un
-// compilatore: prima bastava che esistesse); opzioni.prova e
-// opzioni.timeoutSonda sono iniettabili per i test. Restituisce
-// { compilatore, tentati }: compilatore null se su Windows nessuno
-// dei tre risponde.
+// Scelta del compilatore C: DANTE_CC, poi CC, poi "cc" -> "gcc" ->
+// "clang". Ogni candidato è sondato con --version (stato 0, timeout):
+// un DANTE_CC/CC che punta a un eseguibile inesistente o non
+// funzionante NON blocca la compilazione se un compilatore vero
+// esiste (avviso in compilaNativo, campo "scartati"): una variabile
+// d'ambiente stantia non deve rendere Dante inutilizzabile.
+// opzioni.prova e opzioni.timeoutSonda sono iniettabili per i test.
+// Restituisce { compilatore, tentati, scartati }: compilatore null
+// se nessun candidato risponde.
 function scegliCompilatoreC(opzioni = {}) {
   const ambiente = opzioni.ambiente || process.env;
-  const piattaforma = opzioni.piattaforma || process.platform;
-  if (ambiente.DANTE_CC)
-    return { compilatore: ambiente.DANTE_CC, tentati: [ambiente.DANTE_CC] };
-  if (ambiente.CC)
-    return { compilatore: ambiente.CC, tentati: [ambiente.CC] };
-  if (piattaforma !== 'win32') return { compilatore: 'cc', tentati: ['cc'] };
   const prova = opzioni.prova || ((nome) => {
     const { spawnSync } = require('child_process');
     const r = spawnSync(nome, ['--version'], {
@@ -10526,12 +10537,20 @@ function scegliCompilatoreC(opzioni = {}) {
     });
     return !r.error && r.status === 0;
   });
+  const candidati = [];
+  if (ambiente.DANTE_CC) candidati.push(ambiente.DANTE_CC);
+  if (ambiente.CC && ambiente.CC !== ambiente.DANTE_CC)
+    candidati.push(ambiente.CC);
+  for (const nome of ['cc', 'gcc', 'clang'])
+    if (!candidati.includes(nome)) candidati.push(nome);
   const tentati = [];
-  for (const nome of ['cc', 'gcc', 'clang']) {
+  const scartati = [];
+  for (const nome of candidati) {
     tentati.push(nome);
-    if (prova(nome)) return { compilatore: nome, tentati };
+    if (prova(nome)) return { compilatore: nome, tentati, scartati };
+    scartati.push(nome);
   }
-  return { compilatore: null, tentati };
+  return { compilatore: null, tentati, scartati };
 }
 
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
@@ -10549,8 +10568,10 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   }
   const scelta = scegliCompilatoreC();
   const compilatore = scelta.compilatore;
+  if (compilatore && scelta.scartati.length)
+    console.error(`Avviso: compilatore configurato non utilizzabile (${scelta.scartati.join(', ')}): uso "${compilatore}". Correggi DANTE_CC/CC per togliere questo avviso.`);
   if (!compilatore) {
-    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc (MinGW) o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+    console.error(`Errore: compilatore C non trovato (provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
   }
   const argomenti = opzioni.debug
