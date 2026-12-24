@@ -12,9 +12,8 @@ pronto_rx: booleano = falso
 
 pubblica funzione seriale_scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
@@ -39,14 +38,14 @@ pubblica funzione seriale_inizializza() {
             restituisci
         }
         # UART 16550: 115200 8N1, FIFO on, IRQ RX, OUT2 per IRQ su bus ISA
-        scrivi_porta_u8(u16(0x3F9), u8(0x00))
-        scrivi_porta_u8(u16(0x3FB), u8(0x80))
-        scrivi_porta_u8(u16(0x3F8), u8(0x01))
-        scrivi_porta_u8(u16(0x3F9), u8(0x00))
-        scrivi_porta_u8(u16(0x3FB), u8(0x03))
-        scrivi_porta_u8(u16(0x3FA), u8(0xC7))
-        scrivi_porta_u8(u16(0x3FC), u8(0x0B))
-        scrivi_porta_u8(u16(0x3F9), u8(0x01))
+        scrivi_porta_u8(u16(1017), u8(0))
+        scrivi_porta_u8(u16(1019), u8(128))
+        scrivi_porta_u8(u16(1016), u8(1))
+        scrivi_porta_u8(u16(1017), u8(0))
+        scrivi_porta_u8(u16(1019), u8(3))
+        scrivi_porta_u8(u16(1018), u8(199))
+        scrivi_porta_u8(u16(1020), u8(11))
+        scrivi_porta_u8(u16(1017), u8(1))
     }
     pronto_rx = vero
 }
@@ -57,8 +56,8 @@ pubblica funzione seriale_gestisci() {
         restituisci
     }
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x01)) != u8(0) {
-            byte: u8 = leggi_porta_u8(u16(0x3F8))
+        mentre leggi_porta_u8(u16(1021)) & u8(1) != u8(0) {
+            byte: u8 = leggi_porta_u8(u16(1016))
             prossimo: u64 = (testa_rx + u64(1)) % u64(256)
             se prossimo == coda_rx {
                 persi_rx = persi_rx + u64(1)

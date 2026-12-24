@@ -2,9 +2,8 @@
 # Scrive su seriale COM1 (0x3F8) e ritorna; lo stub di boot esce in QEMU.
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 

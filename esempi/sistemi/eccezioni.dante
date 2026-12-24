@@ -3,9 +3,8 @@
 # gestore_eccezione stampa vettore/codice su COM1 ed esce da QEMU.
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
@@ -32,16 +31,15 @@ funzione gestore_eccezione(vettore: u64, codice: u64) {
     scrivi_numero(codice)
     scrivi_byte('\n')
     pericoloso {
-        scrivi_porta_u32(u16(0x501), u32(0))
+        scrivi_porta_u32(u16(1281), u32(0))
     }
-    mentre vero {
-    }
+    mentre vero { }
 }
 
 funzione avvio() {
     pericoloso {
         carica_idt()
-        x: u8 = leggi_volatile(puntatore[u8](usize(0x80000000)))
-        scrivi_porta_u8(u16(0x3F8), x)
+        x: u8 = leggi_volatile(puntatore[u8](usize(2147483648)))
+        scrivi_porta_u8(u16(1016), x)
     }
 }

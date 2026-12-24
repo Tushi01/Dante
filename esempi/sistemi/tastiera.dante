@@ -4,18 +4,17 @@ tasto: u64 = u64(0)
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
 funzione gestore_interrupt(vettore: u64) {
     se vettore == u64(33) {
         pericoloso {
-            codice: u8 = leggi_porta_u8(u16(0x60))
+            codice: u8 = leggi_porta_u8(u16(96))
             # solo make code: break (>= 0x80) e prefisso 0xE0 ignorati
-            se codice < u8(0x80) {
+            se codice < u8(128) {
                 tasto = u64(codice)
             }
         }
@@ -29,8 +28,7 @@ funzione avvio() {
         smaschera_irq(u8(1))
         abilita_interrupt()
     }
-    mentre tasto == u64(0) {
-    }
+    mentre tasto == u64(0) { }
     pericoloso {
         disabilita_interrupt()
     }

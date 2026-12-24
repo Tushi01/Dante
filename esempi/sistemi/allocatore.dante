@@ -7,9 +7,8 @@ suggerimento: u64 = u64(0)
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
@@ -23,7 +22,7 @@ funzione leggi_u32(indirizzo: usize) -> u32 {
 funzione leggi_u64(indirizzo: usize) -> u64 {
     basso: u64 = u64(leggi_u32(indirizzo))
     alto: u64 = u64(leggi_u32(indirizzo + usize(4)))
-    restituisci basso | (alto << u64(32))
+    restituisci basso | alto << u64(32)
 }
 
 funzione bitmap() -> usize {
@@ -40,12 +39,12 @@ funzione segna(frame: u64, usato: booleano) {
         prima: u8 = leggi_volatile(p)
         se usato {
             scrivi_volatile(p, prima | bit)
-            se (prima & bit) == u8(0) {
+            se prima & bit == u8(0) {
                 liberi = liberi - u64(1)
             }
         } altrimenti {
             scrivi_volatile(p, prima & ~bit)
-            se (prima & bit) != u8(0) {
+            se prima & bit != u8(0) {
                 liberi = liberi + u64(1)
             }
         }
@@ -53,12 +52,12 @@ funzione segna(frame: u64, usato: booleano) {
 }
 
 funzione riserva_intervallo(base: u64, estensione: u64) {
-    se base >= u64(0x40000000) {
+    se base >= u64(1073741824) {
         restituisci
     }
     fine_intervallo: u64 = base + estensione
-    se fine_intervallo > u64(0x40000000) o fine_intervallo < base {
-        fine_intervallo = u64(0x40000000)
+    se fine_intervallo > u64(1073741824) o fine_intervallo < base {
+        fine_intervallo = u64(1073741824)
     }
     frame: u64 = base / u64(4096)
     mentre frame * u64(4096) < fine_intervallo {
@@ -74,7 +73,7 @@ funzione inizializza_allocatore() {
     inizializzato = vero
     liberi = u64(0)
     pericoloso {
-        se magic_multiboot() != u32(0x2BADB002) {
+        se magic_multiboot() != u32(732803074) {
             restituisci
         }
         info: usize = usize(info_multiboot())
@@ -83,10 +82,10 @@ funzione inizializza_allocatore() {
         }
         i: usize = usize(0)
         mentre i < usize(32768) {
-            scrivi_volatile(puntatore[u8](bitmap() + i), u8(0xFF))
+            scrivi_volatile(puntatore[u8](bitmap() + i), u8(255))
             i = i + usize(1)
         }
-        se (leggi_u32(info) & u32(64)) == u32(0) {
+        se leggi_u32(info) & u32(64) == u32(0) {
             restituisci
         }
         lunghezza_mappa: u64 = u64(leggi_u32(info + usize(44)))
@@ -105,10 +104,10 @@ funzione inizializza_allocatore() {
             base: u64 = leggi_u64(voce + usize(4))
             estensione: u64 = leggi_u64(voce + usize(12))
             tipo: u32 = leggi_u32(voce + usize(20))
-            se tipo == u32(1) e base < u64(0x40000000) {
+            se tipo == u32(1) e base < u64(1073741824) {
                 fine_intervallo: u64 = base + estensione
-                se fine_intervallo > u64(0x40000000) o fine_intervallo < base {
-                    fine_intervallo = u64(0x40000000)
+                se fine_intervallo > u64(1073741824) o fine_intervallo < base {
+                    fine_intervallo = u64(1073741824)
                 }
                 primo: u64 = (base + u64(4095)) / u64(4096)
                 ultimo: u64 = fine_intervallo / u64(4096)
@@ -132,8 +131,7 @@ funzione inizializza_allocatore() {
                 fermati
             }
             se leggi_u32(voce + usize(20)) != u32(1) {
-                riserva_intervallo(leggi_u64(voce + usize(4)),
-                    leggi_u64(voce + usize(12)))
+                riserva_intervallo(leggi_u64(voce + usize(4)), leggi_u64(voce + usize(12)))
             }
             voce = voce + usize(dimensione_voce) + usize(4)
         }
@@ -149,10 +147,10 @@ funzione alloca_frame() -> usize {
         giri: u64 = u64(0)
         mentre giri < u64(32768) {
             byte: u8 = leggi_volatile(puntatore[u8](bitmap() + i))
-            se byte != u8(0xFF) {
+            se byte != u8(255) {
                 bit: u64 = u64(0)
                 mentre bit < u64(8) {
-                    se (byte & (u8(1) << u8(bit))) == u8(0) {
+                    se byte & u8(1) << u8(bit) == u8(0) {
                         frame: u64 = u64(i) * u64(8) + bit
                         segna(frame, vero)
                         suggerimento = u64(i)
@@ -181,7 +179,7 @@ funzione libera_frame(indirizzo: usize) {
     # solo transizioni, quindi doppia free non falsa liberi).
     pericoloso {
         riservati: usize = (fine_heap() + usize(4095)) / usize(4096) * usize(4096)
-        se indirizzo >= riservati e indirizzo < usize(0x40000000) e (indirizzo & usize(4095)) == usize(0) {
+        se indirizzo >= riservati e indirizzo < usize(1073741824) e indirizzo & usize(4095) == usize(0) {
             segna(u64(indirizzo) / u64(4096), falso)
         }
     }
@@ -190,7 +188,7 @@ funzione libera_frame(indirizzo: usize) {
 funzione avvio() {
     ok: booleano = vero
     pericoloso {
-        se magic_multiboot() != u32(0x2BADB002) {
+        se magic_multiboot() != u32(732803074) {
             ok = falso
         }
     }
@@ -204,7 +202,7 @@ funzione avvio() {
     se a == b o b == c o a == c {
         ok = falso
     }
-    se (a & usize(4095)) != usize(0) {
+    se a & usize(4095) != usize(0) {
         ok = falso
     }
     libera_frame(b)

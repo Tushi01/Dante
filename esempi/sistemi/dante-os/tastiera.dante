@@ -6,12 +6,12 @@ esteso: booleano = falso
 
 pubblica funzione tastiera_gestisci() {
     pericoloso {
-        codice: u8 = leggi_porta_u8(u16(0x60))
+        codice: u8 = leggi_porta_u8(u16(96))
         # prefisso 0xE0: il make code seguente vale 0x100+codice
-        se codice == u8(0xE0) {
+        se codice == u8(224) {
             esteso = vero
         } altrimenti {
-            se codice < u8(0x80) {
+            se codice < u8(128) {
                 se esteso {
                     ultimo_scancode = u64(256) + u64(codice)
                 } altrimenti {

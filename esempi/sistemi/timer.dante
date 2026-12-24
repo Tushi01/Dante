@@ -4,9 +4,8 @@ tick: u64 = u64(0)
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
@@ -21,14 +20,13 @@ funzione avvio() {
         carica_idt()
         rimappa_pic()
         # PIT canale 0, onda quadra, divisore 11932 (~100 Hz)
-        scrivi_porta_u8(u16(0x43), u8(0x36))
-        scrivi_porta_u8(u16(0x40), u8(0x9C))
-        scrivi_porta_u8(u16(0x40), u8(0x2E))
+        scrivi_porta_u8(u16(67), u8(54))
+        scrivi_porta_u8(u16(64), u8(156))
+        scrivi_porta_u8(u16(64), u8(46))
         smaschera_irq(u8(0))
         abilita_interrupt()
     }
-    mentre tick < u64(5) {
-    }
+    mentre tick < u64(5) { }
     pericoloso {
         disabilita_interrupt()
     }

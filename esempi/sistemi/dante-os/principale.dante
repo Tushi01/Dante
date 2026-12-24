@@ -30,10 +30,18 @@ funzione gestore_interrupt(vettore: u64) {
 }
 
 funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
-    se a != u8(0) { seriale_scrivi_byte(a) }
-    se b != u8(0) { seriale_scrivi_byte(b) }
-    se c != u8(0) { seriale_scrivi_byte(c) }
-    se d != u8(0) { seriale_scrivi_byte(d) }
+    se a != u8(0) {
+        seriale_scrivi_byte(a)
+    }
+    se b != u8(0) {
+        seriale_scrivi_byte(b)
+    }
+    se c != u8(0) {
+        seriale_scrivi_byte(c)
+    }
+    se d != u8(0) {
+        seriale_scrivi_byte(d)
+    }
 }
 
 funzione prompt() {
@@ -92,7 +100,7 @@ funzione nome_da_riga(inizio: u64, lung_riga: u64) -> u64 {
         se (c < 'a' o c > 'z') e (c < '0' o c > '9') {
             restituisci u64(0)
         }
-        nome = nome | (u64(c) << (i * u64(8)))
+        nome = nome | u64(c) << i * u64(8)
         i = i + u64(1)
     }
     restituisci nome
@@ -101,7 +109,7 @@ funzione nome_da_riga(inizio: u64, lung_riga: u64) -> u64 {
 funzione stampa_nome(nome: u64) {
     i: u64 = u64(0)
     mentre i < u64(4) {
-        c: u8 = u8((nome >> (i * u64(8))) & u64(255))
+        c: u8 = u8(nome >> i * u64(8) & u64(255))
         se c != u8(0) {
             seriale_scrivi_byte(c)
         }
@@ -152,20 +160,20 @@ funzione esegui_comando(lung_riga: u64) {
             errore_argomenti()
             restituisci
         }
-    stampa4('c', 'o', 'm', 'a')
-    stampa4('n', 'd', 'i', ':')
-    stampa4(' ', 'a', 'i', 'u')
-    stampa4('t', 'o', ' ', 'e')
-    stampa4('l', 'e', 'n', 'c')
-    stampa4('o', ' ', 'c', 'r')
-    stampa4('e', 'a', ' ', 's')
-    stampa4('c', 'r', 'i', 'v')
-    stampa4('i', ' ', 'l', 'e')
-    stampa4('g', 'g', 'i', ' ')
-    stampa4('t', 'i', 'c', 'k')
-    stampa4(' ', 't', 'a', 's')
-    stampa4('k', ' ', 'e', 's')
-    stampa4('c', 'i', '\n', u8(0))
+        stampa4('c', 'o', 'm', 'a')
+        stampa4('n', 'd', 'i', ':')
+        stampa4(' ', 'a', 'i', 'u')
+        stampa4('t', 'o', ' ', 'e')
+        stampa4('l', 'e', 'n', 'c')
+        stampa4('o', ' ', 'c', 'r')
+        stampa4('e', 'a', ' ', 's')
+        stampa4('c', 'r', 'i', 'v')
+        stampa4('i', ' ', 'l', 'e')
+        stampa4('g', 'g', 'i', ' ')
+        stampa4('t', 'i', 'c', 'k')
+        stampa4(' ', 't', 'a', 's')
+        stampa4('k', ' ', 'e', 's')
+        stampa4('c', 'i', '\n', u8(0))
         restituisci
     }
     se e_tick(inizio, parola) {
@@ -173,8 +181,8 @@ funzione esegui_comando(lung_riga: u64) {
             errore_argomenti()
             restituisci
         }
-    stampa4('t', 'i', 'c', 'k')
-    stampa4(' ', u8(0), u8(0), u8(0))
+        stampa4('t', 'i', 'c', 'k')
+        stampa4(' ', u8(0), u8(0), u8(0))
         seriale_scrivi_u64(tick)
         seriale_scrivi_byte('\n')
         restituisci
@@ -184,24 +192,24 @@ funzione esegui_comando(lung_riga: u64) {
             errore_argomenti()
             restituisci
         }
-    stampa4('t', 'a', 's', 'k')
-    stampa4(' ', 's', 'h', 'e')
-    stampa4('l', 'l', ' ', 'p')
-    stampa4('r', 'o', 'n', 't')
-    stampa4('o', '\n', u8(0), u8(0))
-    stampa4('t', 'a', 's', 'k')
-    stampa4(' ', 'f', 'o', 'n')
-    stampa4('d', 'o', ' ', 'b')
-    stampa4('a', 't', 't', 'i')
-    stampa4('t', 'i', ' ', u8(0))
+        stampa4('t', 'a', 's', 'k')
+        stampa4(' ', 's', 'h', 'e')
+        stampa4('l', 'l', ' ', 'p')
+        stampa4('r', 'o', 'n', 't')
+        stampa4('o', '\n', u8(0), u8(0))
+        stampa4('t', 'a', 's', 'k')
+        stampa4(' ', 'f', 'o', 'n')
+        stampa4('d', 'o', ' ', 'b')
+        stampa4('a', 't', 't', 'i')
+        stampa4('t', 'i', ' ', u8(0))
         seriale_scrivi_u64(battiti)
         seriale_scrivi_byte('\n')
-    stampa4('t', 'a', 's', 't')
-    stampa4('o', ' ', u8(0), u8(0))
+        stampa4('t', 'a', 's', 't')
+        stampa4('o', ' ', u8(0), u8(0))
         seriale_scrivi_u64(tastiera_ultimo())
         seriale_scrivi_byte('\n')
-    stampa4('p', 'e', 'r', 's')
-    stampa4('i', ' ', u8(0), u8(0))
+        stampa4('p', 'e', 'r', 's')
+        stampa4('i', ' ', u8(0), u8(0))
         seriale_scrivi_u64(seriale_persi())
         seriale_scrivi_byte('\n')
         restituisci
@@ -229,8 +237,8 @@ funzione esegui_comando(lung_riga: u64) {
             errore_argomenti()
             restituisci
         }
-    stampa4('f', 'i', 'n', 'e')
-    stampa4('\n', u8(0), u8(0), u8(0))
+        stampa4('f', 'i', 'n', 'e')
+        stampa4('\n', u8(0), u8(0), u8(0))
         finito = vero
         restituisci
     }
@@ -240,12 +248,12 @@ funzione esegui_comando(lung_riga: u64) {
         restituisci
     }
     se fine_parola >= lung_riga {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('m', 'a', 'n', 'c')
-    stampa4('a', ' ', 'i', 'l')
-    stampa4(' ', 'n', 'o', 'm')
-    stampa4('e', '\n', u8(0), u8(0))
+        stampa4('e', 'r', 'r', 'o')
+        stampa4('r', 'e', ':', ' ')
+        stampa4('m', 'a', 'n', 'c')
+        stampa4('a', ' ', 'i', 'l')
+        stampa4(' ', 'n', 'o', 'm')
+        stampa4('e', '\n', u8(0), u8(0))
         restituisci
     }
     inizio_nome: u64 = salta_spazi(fine_parola, lung_riga)
@@ -255,12 +263,12 @@ funzione esegui_comando(lung_riga: u64) {
     }
     nome: u64 = nome_da_riga(inizio_nome, fine_nome - inizio_nome)
     se nome == u64(0) {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('n', 'o', 'm', 'e')
-    stampa4(' ', 'n', 'o', 'n')
-    stampa4(' ', 'v', 'a', 'l')
-    stampa4('i', 'd', 'o', '\n')
+        stampa4('e', 'r', 'r', 'o')
+        stampa4('r', 'e', ':', ' ')
+        stampa4('n', 'o', 'm', 'e')
+        stampa4(' ', 'n', 'o', 'n')
+        stampa4(' ', 'v', 'a', 'l')
+        stampa4('i', 'd', 'o', '\n')
         restituisci
     }
     se e_crea(inizio, parola) {
@@ -269,15 +277,15 @@ funzione esegui_comando(lung_riga: u64) {
             restituisci
         }
         se ramfs_crea(nome) {
-    stampa4('c', 'r', 'e', 'a')
-    stampa4('t', 'o', ' ', u8(0))
+            stampa4('c', 'r', 'e', 'a')
+            stampa4('t', 'o', ' ', u8(0))
             stampa_nome(nome)
             seriale_scrivi_byte('\n')
         } altrimenti {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('c', 'r', 'e', 'a')
-    stampa4('\n', u8(0), u8(0), u8(0))
+            stampa4('e', 'r', 'r', 'o')
+            stampa4('r', 'e', ':', ' ')
+            stampa4('c', 'r', 'e', 'a')
+            stampa4('\n', u8(0), u8(0), u8(0))
         }
         restituisci
     }
@@ -291,10 +299,10 @@ funzione esegui_comando(lung_riga: u64) {
         }
         dimensione: u64 = ramfs_dimensione(nome)
         se dimensione == u64(0) e ramfs_esiste(nome) == falso {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('l', 'e', 'g', 'g')
-    stampa4('i', '\n', u8(0), u8(0))
+            stampa4('e', 'r', 'r', 'o')
+            stampa4('r', 'e', ':', ' ')
+            stampa4('l', 'e', 'g', 'g')
+            stampa4('i', '\n', u8(0), u8(0))
             restituisci
         }
         i: u64 = u64(0)
@@ -307,20 +315,20 @@ funzione esegui_comando(lung_riga: u64) {
     }
     # scrivi NOME TESTO: sostituisce il contenuto
     se fine_nome >= lung_riga {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('m', 'a', 'n', 'c')
-    stampa4('a', ' ', 'i', 'l')
-    stampa4(' ', 't', 'e', 's')
-    stampa4('t', 'o', '\n', u8(0))
+        stampa4('e', 'r', 'r', 'o')
+        stampa4('r', 'e', ':', ' ')
+        stampa4('m', 'a', 'n', 'c')
+        stampa4('a', ' ', 'i', 'l')
+        stampa4(' ', 't', 'e', 's')
+        stampa4('t', 'o', '\n', u8(0))
         restituisci
     }
     inizio_testo: u64 = salta_spazi(fine_nome, lung_riga)
     se ramfs_esiste(nome) == falso {
-    stampa4('e', 'r', 'r', 'o')
-    stampa4('r', 'e', ':', ' ')
-    stampa4('s', 'c', 'r', 'i')
-    stampa4('v', 'i', '\n', u8(0))
+        stampa4('e', 'r', 'r', 'o')
+        stampa4('r', 'e', ':', ' ')
+        stampa4('s', 'c', 'r', 'i')
+        stampa4('v', 'i', '\n', u8(0))
         restituisci
     }
     i: u64 = inizio_testo
@@ -393,7 +401,7 @@ funzione task_shell() {
                     seriale_scrivi_byte(' ')
                     seriale_scrivi_byte(u8(8))
                 }
-            } altrimenti se c == u8(9) o (c >= u8(32) e c < u8(127)) {
+            } altrimenti se c == u8(9) o c >= u8(32) e c < u8(127) {
                 salta_lf = falso
                 se c == u8(9) {
                     c = ' '
@@ -465,7 +473,7 @@ funzione controlla_canarino(slot: u64) {
     se slot != u64(0) {
         pericoloso {
             base: usize = leggi_campo(slot, usize(24))
-            se leggi_volatile(puntatore[usize](base)) != usize(0xC0FFEE) {
+            se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
                 ok = falso
             }
         }
@@ -476,9 +484,7 @@ funzione cambia_a(prossimo: u64) {
     vecchio: u64 = corrente
     corrente = prossimo
     pericoloso {
-        cambia_contesto(
-            puntatore[usize](tabella + usize(vecchio) * usize(32)),
-            leggi_campo(prossimo, usize(0)))
+        cambia_contesto(puntatore[usize](tabella + usize(vecchio) * usize(32)), leggi_campo(prossimo, usize(0)))
     }
 }
 
@@ -487,8 +493,7 @@ funzione cedi() {
     pericoloso {
         se in_handler() {
             disabilita_interrupt()
-            mentre vero {
-            }
+            mentre vero { }
         }
         prima = leggi_flag_interrupt()
         disabilita_interrupt()
@@ -548,7 +553,7 @@ funzione crea_task(slot: u64, ingresso: usize) {
         }
         base: usize = inizio_heap() + usize(65536) + usize(slot - u64(1)) * usize(16384)
         cima: usize = base + usize(16384)
-        scrivi_volatile(puntatore[usize](base), usize(0xC0FFEE))
+        scrivi_volatile(puntatore[usize](base), usize(12648430))
         # Frame iniziale per cambia_contesto, verso l'alto:
         # r15 r14 r13 r12 rbx rbp rflags(IF=1) ingresso ritorno(task_fine)
         rsp: usize = cima - usize(72)
@@ -557,7 +562,7 @@ funzione crea_task(slot: u64, ingresso: usize) {
             scrivi_volatile(puntatore[usize](rsp + i), usize(0))
             i = i + usize(8)
         }
-        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(0x202))
+        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(514))
         scrivi_volatile(puntatore[usize](rsp + usize(56)), ingresso)
         scrivi_volatile(puntatore[usize](rsp + usize(64)), trampolino_fine())
         scrivi_campo(slot, usize(0), rsp)
@@ -566,7 +571,6 @@ funzione crea_task(slot: u64, ingresso: usize) {
         scrivi_campo(slot, usize(24), base)
     }
 }
-
 
 funzione avvio() {
     ramfs_inizializza()
@@ -584,9 +588,9 @@ funzione avvio() {
         riga = inizio_heap() + usize(98560)
         carica_idt()
         rimappa_pic()
-        scrivi_porta_u8(u16(0x43), u8(0x36))
-        scrivi_porta_u8(u16(0x40), u8(0x9C))
-        scrivi_porta_u8(u16(0x40), u8(0x2E))
+        scrivi_porta_u8(u16(67), u8(54))
+        scrivi_porta_u8(u16(64), u8(156))
+        scrivi_porta_u8(u16(64), u8(46))
         smaschera_irq(u8(0))
         smaschera_irq(u8(1))
         smaschera_irq(u8(4))
@@ -614,21 +618,20 @@ funzione avvio() {
             pericoloso {
                 abilita_interrupt()
             }
-            mentre tick == prima {
-            }
+            mentre tick == prima { }
         }
     }
     pericoloso {
         disabilita_interrupt()
     }
     se ok e finito {
-    stampa4('D', 'A', 'N', 'T')
-    stampa4('E', '-', 'O', 'S')
-    stampa4('-', 'O', 'K', '\n')
+        stampa4('D', 'A', 'N', 'T')
+        stampa4('E', '-', 'O', 'S')
+        stampa4('-', 'O', 'K', '\n')
     } altrimenti {
-    stampa4('D', 'A', 'N', 'T')
-    stampa4('E', '-', 'O', 'S')
-    stampa4('-', 'F', 'A', 'I')
-    stampa4('L', '\n', u8(0), u8(0))
+        stampa4('D', 'A', 'N', 'T')
+        stampa4('E', '-', 'O', 'S')
+        stampa4('-', 'F', 'A', 'I')
+        stampa4('L', '\n', u8(0), u8(0))
     }
 }

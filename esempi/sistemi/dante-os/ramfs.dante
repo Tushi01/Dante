@@ -11,7 +11,7 @@ base_ramfs: usize = usize(0)
 inizializzato: booleano = falso
 
 pubblica funzione ramfs_nome(a: u8, b: u8, c: u8, d: u8) -> u64 {
-    restituisci u64(a) | (u64(b) << u64(8)) | (u64(c) << u64(16)) | (u64(d) << u64(24))
+    restituisci u64(a) | u64(b) << u64(8) | u64(c) << u64(16) | u64(d) << u64(24)
 }
 
 funzione voce(indice: u64) -> usize {

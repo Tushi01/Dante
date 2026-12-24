@@ -18,9 +18,8 @@ ok: booleano = vero
 
 funzione scrivi_byte(valore: u8) {
     pericoloso {
-        mentre (leggi_porta_u8(u16(0x3FD)) & u8(0x20)) == u8(0) {
-        }
-        scrivi_porta_u8(u16(0x3F8), valore)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) { }
+        scrivi_porta_u8(u16(1016), valore)
     }
 }
 
@@ -79,7 +78,7 @@ funzione controlla_canarino(slot: u64) {
     se slot != u64(0) {
         pericoloso {
             base: usize = leggi_campo(slot, usize(24))
-            se leggi_volatile(puntatore[usize](base)) != usize(0xC0FFEE) {
+            se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
                 ok = falso
             }
         }
@@ -90,9 +89,7 @@ funzione cambia_a(prossimo: u64) {
     vecchio: u64 = corrente
     corrente = prossimo
     pericoloso {
-        cambia_contesto(
-            puntatore[usize](tabella + usize(vecchio) * usize(32)),
-            leggi_campo(prossimo, usize(0)))
+        cambia_contesto(puntatore[usize](tabella + usize(vecchio) * usize(32)), leggi_campo(prossimo, usize(0)))
     }
 }
 
@@ -101,8 +98,7 @@ funzione cedi() {
     pericoloso {
         se in_handler() {
             disabilita_interrupt()
-            mentre vero {
-            }
+            mentre vero { }
         }
         prima = leggi_flag_interrupt()
         disabilita_interrupt()
@@ -162,7 +158,7 @@ funzione crea_task(slot: u64, ingresso: usize) {
         }
         base: usize = inizio_heap() + usize(65536) + usize(slot - u64(1)) * usize(16384)
         cima: usize = base + usize(16384)
-        scrivi_volatile(puntatore[usize](base), usize(0xC0FFEE))
+        scrivi_volatile(puntatore[usize](base), usize(12648430))
         # Frame iniziale per cambia_contesto, verso l'alto:
         # r15 r14 r13 r12 rbx rbp rflags(IF=1) ingresso ritorno(task_fine)
         rsp: usize = cima - usize(72)
@@ -171,7 +167,7 @@ funzione crea_task(slot: u64, ingresso: usize) {
             scrivi_volatile(puntatore[usize](rsp + i), usize(0))
             i = i + usize(8)
         }
-        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(0x202))
+        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(514))
         scrivi_volatile(puntatore[usize](rsp + usize(56)), ingresso)
         scrivi_volatile(puntatore[usize](rsp + usize(64)), trampolino_fine())
         scrivi_campo(slot, usize(0), rsp)
@@ -219,9 +215,9 @@ funzione avvio() {
         tabella = inizio_heap()
         carica_idt()
         rimappa_pic()
-        scrivi_porta_u8(u16(0x43), u8(0x36))
-        scrivi_porta_u8(u16(0x40), u8(0x9C))
-        scrivi_porta_u8(u16(0x40), u8(0x2E))
+        scrivi_porta_u8(u16(67), u8(54))
+        scrivi_porta_u8(u16(64), u8(156))
+        scrivi_porta_u8(u16(64), u8(46))
         smaschera_irq(u8(0))
         crea_task(u64(1), indirizzo_funzione(task_a))
         crea_task(u64(2), indirizzo_funzione(task_b))
@@ -244,8 +240,7 @@ funzione avvio() {
             pericoloso {
                 abilita_interrupt()
             }
-            mentre tick == prima {
-            }
+            mentre tick == prima { }
         }
     }
     pericoloso {
