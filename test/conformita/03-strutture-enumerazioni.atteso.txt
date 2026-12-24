@@ -1,0 +1,3 @@
+Persona { nome: Tushi, eta: 20 } Tushi 20
+cerchio 3
+quadrato

@@ -113,8 +113,14 @@ async function eseguiMemoria() {
   const casi = [...PROGRAMMI, ...PROGRAMMI_MEMORIA];
   const provaCc = spawnSync(compilatore, ['--version'], { encoding: 'utf8' });
   if (provaCc.error) {
-    console.log(`SKIP memoria: compilatore C "${compilatore}" non disponibile`);
-    return { passati: 0, saltati: casi.length + 3, falliti };
+    // senza cc resta verificabile la centralizzazione nel C generato
+    const cRicco = generaC(PROGRAMMA_RICCO);
+    const conta = (testo, pezzo) => testo.split(pezzo).length - 1;
+    const ok = conta(cRicco, 'malloc(') === 2 && conta(cRicco, 'realloc(') === 2 &&
+      conta(cRicco, 'free(') === 3 && cRicco.includes('dante_alloc');
+    console.log(`SKIP memoria nativa: compilatore C "${compilatore}" non disponibile`);
+    return { passati: ok ? 1 : 0, saltati: casi.length + 3,
+      falliti: ok ? [] : ['allocazioni non centralizzate nel runtime C generato'] };
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-memoria-'));
   try {
@@ -154,7 +160,7 @@ async function eseguiMemoria() {
         const atteso = eseguiInterprete(codice, risposte);
         const ottenuto = await eseguiFile(base, [], {
           input: risposte.join('\n') + (risposte.length ? '\n' : ''),
-          env: { ...process.env, ASAN_OPTIONS: 'detect_leaks=1' },
+          env: { ...process.env, ASAN_OPTIONS: process.platform === 'linux' ? 'detect_leaks=1' : 'detect_leaks=0' }, // LSan non esiste su macOS
         });
         if (reportSanitizer(ottenuto.stderr))
           return `${nome}: report sanitizer\n${ottenuto.stderr.slice(0, 2000)}`;

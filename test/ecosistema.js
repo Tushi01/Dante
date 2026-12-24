@@ -22,6 +22,7 @@ function cli(argomenti, opzioni = {}) {
 function dirTemp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'dante-ecosistema-')); }
 const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc',
   ['--version']).error;
+const EST_EXE = process.platform === 'win32' ? '.exe' : '';
 
 // esegue lo stesso programma in interprete e nativo (cwd = dir) e confronta
 function confrontaNativo(nome, codice, dir) {
@@ -34,12 +35,12 @@ function confrontaNativo(nome, codice, dir) {
     atteso = eseguiDante(codice, { nomeFile: file });
   } finally { process.chdir(cwdPrima); }
   if (!haCC) return atteso;
-  const exe = path.join(dir, 'programma-bin');
+  const exe = path.join(dir, 'programma-bin' + EST_EXE);
   const compilazione = cli(['costruisci', file, exe], { cwd: dir });
   assert.strictEqual(compilazione.status, 0, `${nome}: ${compilazione.stderr}`);
   const esecuzione = spawnSync(exe, [], { cwd: dir, encoding: 'utf8' });
   assert.strictEqual(esecuzione.status, 0, `${nome}: ${esecuzione.stderr}`);
-  assert.strictEqual(esecuzione.stdout, atteso.join('\n') + '\n',
+  assert.strictEqual(esecuzione.stdout.replace(/\r\n/g, '\n'), atteso.join('\n') + '\n',
     `${nome}: nativo diverso dall'interprete`);
   return atteso;
 }
@@ -103,7 +104,7 @@ function eseguiEcosistema() {
       try {
         const file = path.join(dir, 'p.dante');
         fs.writeFileSync(file, 'importa "std/testo.dante"\nscrivi dividi("abc", "")\n');
-        const exe = path.join(dir, 'p-bin');
+        const exe = path.join(dir, 'p-bin' + EST_EXE);
         assert.strictEqual(cli(['costruisci', file, exe]).status, 0);
         const r = spawnSync(exe, [], { encoding: 'utf8' });
         assert.strictEqual(r.status, 1);
@@ -270,7 +271,7 @@ function eseguiEcosistema() {
       const r = cli(['costruisci'], { cwd: dir });
       assert.strictEqual(r.status, 0, r.stderr);
       assert.strictEqual(
-        spawnSync(path.join(dir, 'saluto'), [], { encoding: 'utf8' }).stdout,
+        spawnSync(path.join(dir, 'saluto' + EST_EXE), [], { encoding: 'utf8' }).stdout.replace(/\r\n/g, '\n'),
         'saluto\n');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });

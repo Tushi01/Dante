@@ -1,0 +1,6 @@
+importa "std/testo.dante"
+importa "std/matematica.dante"
+importa "std/collezioni.dante"
+scrivi maiuscolo("ciao"), dividi("a;b;c", ";"), unisci(["x", "y"], "-")
+scrivi radice(16), potenza(2, 10), massimo(3, 7)
+scrivi ordina_numeri([3, 1, 2]), somma_numeri([1, 2, 3]), media_numeri([10, 20])

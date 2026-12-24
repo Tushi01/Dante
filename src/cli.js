@@ -20,7 +20,8 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 0.8.0';
+const VERSIONE = 'Dante 1.0.0';
+const VERSIONE_NUMERICA = '1.0.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -160,7 +161,7 @@ function avviaCLI(argv) {
     console.log(VERSIONE);
     return;
   }
-  if (primo === 'lsp') { avviaLSP({ versione: '0.8.0' }); return; }
+  if (primo === 'lsp') { avviaLSP({ versione: VERSIONE_NUMERICA }); return; }
   if (primo === 'nuovo') return comandoNuovo(fs, path, secondo);
   if (primo === 'installa') return comandoInstalla(fs, path, secondo);
   if (primo === 'testa') return comandoTesta(fs, path, secondo, flag);
@@ -340,4 +341,4 @@ function comandoTesta(fs, path, argomento, flag) {
   if (falliti.length) process.exit(1);
 }
 
-module.exports = { avviaCLI, VERSIONE, AIUTO };
+module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO };

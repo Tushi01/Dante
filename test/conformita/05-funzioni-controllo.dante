@@ -1,0 +1,23 @@
+funzione fib(n: numero) -> numero {
+    se n < 2 {
+        restituisci n
+    }
+    restituisci fib(n - 1) + fib(n - 2)
+}
+scrivi fib(10)
+totale = 0
+per i in [1, 2, 3, 4, 5] {
+    se i == 3 {
+        salta
+    }
+    totale += i
+}
+scrivi totale
+ripeti 2 volte {
+    scrivi "giro"
+}
+i = 0
+mentre i < 2 {
+    scrivi i
+    i += 1
+}

@@ -1,7 +1,10 @@
 'use strict';
-// Harness di conformità (0.2/0.4): gli stessi programmi girano nell'interprete
-// e compilati in nativo via C; stdout, stderr e codice di uscita devono
-// coincidere. Se non c'è un compilatore C, salta con un messaggio chiaro.
+// Harness di conformità (0.2/0.4, golden 1.0): gli stessi programmi girano
+// nell'interprete e compilati in nativo via C; stdout, stderr e codice di
+// uscita devono coincidere. I casi in conformita/*.dante hanno anche lo
+// stdout atteso congelato in *.atteso.txt (vedi conformita/LEGGIMI.md) e
+// vengono verificati contro il golden anche senza compilatore C: senza cc
+// la parte nativa salta con un messaggio chiaro (SKIP, non PASS).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -254,6 +257,27 @@ const PROGRAMMI = [
     '}',
     'scrivi s, t, d',
   ].join('\n')],
+  // regressione 1.0: cortocircuito e/o dopo altri operandi gia' valutati
+  // (temporanei che attraversano blocchi IR: scrivi/chiamata/lista/
+  // dizionario/confronto/assegnazione a campo e chiave, anche in ciclo)
+  ['cortocircuito dopo altri operandi', [
+    'struttura Interruttore { nome: testo attivo: booleano }',
+    'funzione descrivi(nome: testo, acceso: booleano) -> testo {',
+    '    se acceso { restituisci nome + " acceso" }',
+    '    restituisci nome + " spento"',
+    '}',
+    's = Interruttore(nome: "luce", attivo: falso)',
+    'stati = {"luce": falso}',
+    'i = 0',
+    'mentre i < 3 {',
+    '    s.attivo = i > 0 e i < 2',
+    '    stati["luce"] = falso o s.attivo',
+    '    scrivi i, s.attivo e vero, [vero, falso e vero], stati',
+    '    scrivi descrivi("lampada", i == 1 e vero), vero == (falso o vero)',
+    '    i += 1',
+    '}',
+    'scrivi s, stati',
+  ].join('\n')],
 ];
 
 function eseguiInterprete(codice, risposte) {
@@ -274,17 +298,29 @@ function eseguiInterprete(codice, risposte) {
   }
 }
 
+function casiGolden() {
+  const dir = path.join(__dirname, 'conformita');
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.dante')).sort()
+    .map((file) => {
+      const base = file.replace(/\.dante$/, '');
+      const stderrFile = path.join(dir, base + '.stderr.txt');
+      const atteso = {
+        stdout: fs.readFileSync(path.join(dir, base + '.atteso.txt'), 'utf8'),
+        stderr: fs.existsSync(stderrFile)
+          ? fs.readFileSync(stderrFile, 'utf8') : '',
+        codice: fs.existsSync(stderrFile) ? 1 : 0,
+      };
+      return ['golden ' + base,
+        fs.readFileSync(path.join(dir, file), 'utf8'), [], atteso];
+    });
+}
+
 function eseguiConformita() {
   const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
-  const prova = spawnSync(compilatore, ['--version'], { encoding: 'utf8' });
-  if (prova.error) {
-    console.log(`SKIP conformità nativa: compilatore C "${compilatore}" non disponibile`);
-    return { passati: 0, saltati: PROGRAMMI.length, falliti: [] };
-  }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-conformita-'));
-  const falliti = [];
-  let passati = 0;
-  const casi = [...PROGRAMMI];
+  const haCC = !spawnSync(compilatore, ['--version'], { encoding: 'utf8' }).error;
+  if (!haCC)
+    console.log(`SKIP conformità nativa: compilatore C "${compilatore}" non disponibile (interprete verificato contro i golden)`);
+  const casi = [...PROGRAMMI, ...casiGolden()];
   // esempi veri (indovina escluso: casuale non è deterministico)
   const risposteEsempi = {
     'ciao-mondo.dante': ['Tushi'], 'voto.dante': ['24'], 'tabellina.dante': ['7'],
@@ -293,35 +329,45 @@ function eseguiConformita() {
   };
   for (const [file, risposte] of Object.entries(risposteEsempi))
     casi.push(['esempio ' + file, fs.readFileSync(path.join(__dirname, '..', 'esempi', file), 'utf8'), risposte]);
+  const falliti = [];
+  let passati = 0;
+  const dir = haCC ? fs.mkdtempSync(path.join(os.tmpdir(), 'dante-conformita-')) : null;
+  const estExe = process.platform === 'win32' ? '.exe' : '';
+  const normalizza = (s) => (s || '').replace(/\r\n/g, '\n');
   try {
-    casi.forEach(([nome, codice, risposte = []], indice) => {
+    casi.forEach(([nome, codice, risposte = [], golden], indice) => {
       const atteso = eseguiInterprete(codice, risposte);
+      if (golden && JSON.stringify(atteso) !== JSON.stringify(golden)) {
+        falliti.push(`${nome}: interprete diverso dal golden\n  golden     ${JSON.stringify(golden)}\n  interprete ${JSON.stringify(atteso)}`);
+        return;
+      }
+      if (!haCC) { passati++; return; } // solo interprete (golden se presente)
       const base = path.join(dir, 'caso' + indice);
       fs.writeFileSync(base + '.c', generaC(codice));
       const compilazione = spawnSync(compilatore,
-        ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-Werror', '-o', base, base + '.c', '-lm'],
+        ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion', '-Werror', '-o', base + estExe, base + '.c', '-lm'],
         { encoding: 'utf8' });
       if (compilazione.status !== 0) {
         falliti.push(`${nome}: compilazione C fallita\n${compilazione.stderr}`);
         return;
       }
-      const esecuzione = spawnSync(base, [], {
+      const esecuzione = spawnSync(base + estExe, [], {
         input: risposte.join('\n') + (risposte.length ? '\n' : ''),
         encoding: 'utf8', timeout: 10000,
       });
       const ottenuto = {
-        stdout: esecuzione.stdout || '',
-        stderr: esecuzione.stderr || '',
+        stdout: normalizza(esecuzione.stdout),
+        stderr: normalizza(esecuzione.stderr),
         codice: esecuzione.status,
       };
       if (JSON.stringify(atteso) === JSON.stringify(ottenuto)) passati++;
       else falliti.push(`${nome}:\n  interprete ${JSON.stringify(atteso)}\n  nativo     ${JSON.stringify(ottenuto)}`);
     });
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(path.join(process.cwd(), 'dante-conformita-std.txt'), { force: true });
   }
-  return { passati, saltati: 0, falliti, totale: casi.length };
+  return { passati, saltati: haCC ? 0 : casi.length, falliti, totale: casi.length };
 }
 
 if (require.main === module) {

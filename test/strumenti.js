@@ -14,6 +14,8 @@ const {
 
 const RADICE = path.join(__dirname, '..');
 const DANTE = path.join(RADICE, 'dante.js');
+const haCC = !spawnSync(process.env.DANTE_CC || process.env.CC || 'cc', ['--version']).error;
+const EST_EXE = process.platform === 'win32' ? '.exe' : '';
 let passati = 0;
 function prova(nome, fn) { fn(); passati++; console.log('PASS', nome); }
 function cli(argomenti, opzioni = {}) {
@@ -27,8 +29,8 @@ function eseguiStrumenti() {
 
   // ---------- CLI: sottocomandi e compatibilità 0.6 ----------
   prova('cli: versione e --versione', () => {
-    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 0.8.0');
-    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 0.8.0');
+    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.0.0');
+    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.0.0');
     assert.strictEqual(cli(['-v']).status, 0);
   });
   prova('cli: aiuto elenca i sottocomandi', () => {
@@ -51,14 +53,15 @@ function eseguiStrumenti() {
     assert.ok(cli(['--ir', fib]).stdout.includes('funzione fib'));
   });
   prova('cli: costruisci e --compila producono eseguibili', () => {
+    if (!haCC) { console.log('   SKIP nativo: cc non disponibile'); return; }
     const dir = dirTemp();
     try {
       const sorgente = path.join(dir, 'ciao.dante');
       fs.writeFileSync(sorgente, 'scrivi "ciao nativo"\n');
-      const exe1 = path.join(dir, 'ciao1');
+      const exe1 = path.join(dir, 'ciao1' + EST_EXE);
       assert.strictEqual(cli(['costruisci', sorgente, exe1]).status, 0);
       assert.strictEqual(spawnSync(exe1, [], { encoding: 'utf8' }).stdout, 'ciao nativo\n');
-      const exe2 = path.join(dir, 'ciao2');
+      const exe2 = path.join(dir, 'ciao2' + EST_EXE);
       assert.strictEqual(cli(['--compila', sorgente, exe2]).status, 0);
       assert.strictEqual(spawnSync(exe2, [], { encoding: 'utf8' }).stdout, 'ciao nativo\n');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -105,11 +108,12 @@ function eseguiStrumenti() {
     assert.ok(r.stderr.includes('[traccia]') && r.stderr.includes('scrivi'));
   });
   prova('cli: costruisci --debug ha simboli e #line Dante', () => {
+    if (!haCC) { console.log('   SKIP nativo: cc non disponibile'); return; }
     const dir = dirTemp();
     try {
       const sorgente = path.join(dir, 'debug.dante');
       fs.writeFileSync(sorgente, 'x = 40\nscrivi x + 2\n');
-      const exe = path.join(dir, 'debug-bin');
+      const exe = path.join(dir, 'debug-bin' + EST_EXE);
       const r = cli(['costruisci', '--debug', sorgente, exe]);
       assert.strictEqual(r.status, 0, r.stderr);
       assert.strictEqual(spawnSync(exe, [], { encoding: 'utf8' }).stdout, '42\n');

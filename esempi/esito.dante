@@ -13,11 +13,19 @@ funzione media(totale: numero, quanti: numero) -> esito[numero] {
 }
 
 scegli media(10, 2) {
-    caso successo(valore) { scrivi "risultato:", valore }
-    caso errore(messaggio) { scrivi "errore:", messaggio }
+    caso successo(valore) {
+        scrivi "risultato:", valore
+    }
+    caso errore(messaggio) {
+        scrivi "errore:", messaggio
+    }
 }
 
 scegli media(10, 0) {
-    caso successo(valore) { scrivi "risultato:", valore }
-    caso errore(messaggio) { scrivi "errore:", messaggio }
+    caso successo(valore) {
+        scrivi "risultato:", valore
+    }
+    caso errore(messaggio) {
+        scrivi "errore:", messaggio
+    }
 }

@@ -1,0 +1,17 @@
+funzione dividi(a: numero, b: numero) -> esito[numero] {
+    se b == 0 {
+        restituisci errore("divisione per zero")
+    }
+    restituisci successo(a / b)
+}
+funzione calcola(b: numero) -> esito[numero] {
+    x = prova dividi(10, b)
+    restituisci successo(x + 1)
+}
+scrivi calcola(2), calcola(0)
+voto: forse numero = niente
+scrivi voto, oppure(voto, 18)
+voto = 24
+se voto != niente {
+    scrivi voto + 1
+}

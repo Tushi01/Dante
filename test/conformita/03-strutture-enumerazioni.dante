@@ -1,0 +1,20 @@
+struttura Persona {
+    nome: testo
+    eta: numero
+}
+enumerazione Forma {
+    Cerchio(numero)
+    Quadrato
+}
+p = Persona(nome: "Tushi", eta: 20)
+scrivi p, p.nome, p.eta
+per forma in [Forma.Cerchio(3), Forma.Quadrato] {
+    scegli forma {
+        caso Forma.Cerchio(r) {
+            scrivi "cerchio", r
+        }
+        caso Forma.Quadrato {
+            scrivi "quadrato"
+        }
+    }
+}

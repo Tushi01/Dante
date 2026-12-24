@@ -127,11 +127,39 @@ collezioni tipizzate per elemento finché i generics sono rimandati.
 - Documentazione, tutorial ed esempi versionati.
 - Policy di compatibilità e processo di deprecazione.
 
-### 1.0 — Stabilità
+### 1.0 — Stabilità ✅ completata (v1.0.0)
+
+Specifica versionata (**specifica 1.0, linguaggio/strumenti 1.0.0**) e
+API pubbliche congelate in `docs/API.md` (CLI, superficie linguaggio,
+libreria standard, codici diagnostici, formati `dante.toml`/
+`dante.blocco`, LSP), policy 1.0 in `docs/COMPATIBILITA.md`. CI
+multipiattaforma `.github/workflows/ci.yml` (ubuntu/macos/windows ×
+Node 20/22: suite completa, formattazione, esempi, installatori,
+determinismo release; YAML validato localmente, **esecuzione su GitHub
+NOT TESTED fino al push** — macOS/Windows nativi restano NOT TESTED,
+Windows in CI testa interprete/strumenti con nativo SKIP dichiarato).
+Suite di regressione con gate unico `node test/test.js`, conformità
+con casi golden a output congelato in `test/conformita/` (interprete
+verificato contro i golden anche senza compilatore C). Installazione
+riproducibile (`package.json` con comando `dante`, `installa.sh`,
+`installa.ps1`) e release deterministiche `rilascio.js` (tar.gz/zip +
+`SHA256SUMS`, byte identici a parità di albero). Release firmate:
+**infrastruttura non disponibile** in 1.0 (chiave GPG di Tushi, mai
+generata da Muse): processo documentato in `docs/RILASCIO.md`,
+artefatti non firmati dichiarati. Limiti e funzionalità supportate in
+`docs/LIMITI.md`, storia in `CHANGELOG.md`. Audit finale 1.0 ha trovato
+e corretto un bug IR (cortocircuito `e`/`o` dopo altri operandi) con
+caso di regressione in conformità.
 - Specifica del linguaggio versionata e API pubbliche congelate.
 - CI multipiattaforma, suite di regressione e test di conformità.
 - Installazione riproducibile e release firmate, se infrastruttura disponibile.
 - Documentazione completa dei limiti e delle funzionalità supportate.
+
+**Completata quando:** specifica/API congelate e documentate, CI
+definita per le tre piattaforme, installazione e artefatti
+riproducibili verificati dalla suite, limiti dichiarati. La verifica
+della CI su GitHub e delle piattaforme macOS/Windows resta NOT TESTED
+finché il workflow non gira dopo il push.
 
 ## Regole di progetto
 
@@ -143,9 +171,10 @@ collezioni tipizzate per elemento finché i generics sono rimandati.
 
 ## Prossimo traguardo concreto
 
-Fasi 0.2–0.8 completate in v0.8 mantenendo la suite verde ed estendendola
-(conformità interprete ↔ nativo, sanitizer, strumenti ed ecosistema
-inclusi). Prossimo: 1.0 stabilità — specifica versionata e API congelate,
-CI multipiattaforma (macOS/Windows oggi NOT TESTED), installazione
-riproducibile; in parallelo rivalutare i generics definiti dall'utente
-con i tipi di 0.6 e la libreria standard in uso reale.
+Fasi 0.2–1.0 completate (v1.0.0) mantenendo la suite verde ed
+estendendola (conformità interprete ↔ nativo con golden, sanitizer,
+strumenti, ecosistema, stabilità/installazione/release inclusi).
+Prossimo: push e prima esecuzione CI su GitHub per chiudere i NOT
+TESTED macOS/Windows; poi rivalutare i generics definiti dall'utente
+e il runtime Win32 (`elenca_cartella`/`crea_cartella` nativi) con
+l'uso reale, dentro le garanzie di compatibilità 1.x.

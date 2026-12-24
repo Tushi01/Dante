@@ -1,4 +1,4 @@
-# Tutorial di Dante (v0.8)
+# Tutorial di Dante (v1.0)
 
 Dante è un linguaggio di programmazione con sintassi in italiano: parole
 chiave corte, blocchi con graffe come Rust e Go, tipi statici sicuri,
@@ -14,7 +14,7 @@ Provalo subito: apri `playground.html` nel browser, oppure da terminale:
 node dante.js esegui esempi/spesa.dante     # interprete
 node dante.js controlla esempi/voto.dante   # solo sintassi + tipi
 node dante.js costruisci esempi/spesa.dante # eseguibile nativo via C
-node dante.js versione                      # Dante 0.8.0
+node dante.js versione                      # Dante 1.0.0
 ```
 
 ## 1. Scrivi, variabili, chiedi

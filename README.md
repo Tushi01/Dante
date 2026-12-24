@@ -15,29 +15,60 @@ se voto >= 18 {
 }
 ```
 
+**Versione 1.0.0** (specifica v1.0): API pubbliche congelate dentro la
+major 1 ([docs/API.md](docs/API.md)), policy in
+[docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
+TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Provalo subito
 
 Apri `playground.html` nel browser: editor con evidenziazione, pulsante
-**Esegui**, console e 11 esempi pronti (ciao mondo, voto, tabellina,
+**Esegui**, console ed esempi pronti (ciao mondo, voto, tabellina,
 indovina il numero, lista della spesa, fibonacci, forse, persona,
 semaforo, dizionario, esito). Nessuna installazione, gira anche su
 hardware umile. I moduli (`importa`) funzionano da terminale:
 `node dante.js esempi/moduli/principale.dante`.
 
+## Installazione
+
+Serve **Node.js >= 18**. Per compilare in nativo serve anche un
+compilatore C (`cc`/`gcc`/`clang`; su Windows la compilazione nativa è
+NOT TESTED, interprete e strumenti funzionano).
+
+```sh
+# Linux/macOS, dal repository o dal tarball di release:
+./installa.sh                 # in ~/.local (o --prefisso CARTELLA)
+dante versione                # Dante 1.0.0
+
+# Windows (PowerShell), dal repository o dallo zip di release:
+# .\installa.ps1              # in %LOCALAPPDATA%\Dante
+
+# Senza installare, dal repository:
+node dante.js versione
+npm link                      # espone il comando dante (package.json)
+```
+
+Artefatti di release riproducibili (tar.gz/zip + `SHA256SUMS`):
+`node rilascio.js`, dettagli e firma GPG in
+[docs/RILASCIO.md](docs/RILASCIO.md) (release 1.0 non firmate: la
+chiave è di Tushi, processo documentato).
+
 ## Da terminale
 
 ```sh
-node dante.js esegui esempi/ciao-mondo.dante # interprete
-node dante.js controlla esempi/voto.dante    # solo sintassi + tipi
-node dante.js ir esempi/fibonacci.dante      # IR tipizzata verificata
-node dante.js costruisci esempi/spesa.dante  # eseguibile nativo via C
+dante esegui esempi/ciao-mondo.dante   # interprete
+dante controlla esempi/voto.dante      # solo sintassi + tipi
+dante ir esempi/fibonacci.dante        # IR tipizzata verificata
+dante costruisci esempi/spesa.dante    # eseguibile nativo via C
 ./esempi/spesa
-node dante.js esegui esempi/moduli/principale.dante   # moduli e import
-node dante.js esegui esempi/libreria/principale.dante # libreria standard
-node dante.js formatta --scrivi programma.dante       # formatter
-node dante.js analizza programma.dante                # linter italiano
-node dante.js nuovo mio-progetto                      # progetto + dante.toml
-node test/test.js                                     # tutta la suite
+dante esegui esempi/moduli/principale.dante   # moduli e import
+dante esegui esempi/libreria/principale.dante # libreria standard
+dante formatta --scrivi programma.dante       # formatter
+dante analizza programma.dante                # linter italiano
+dante nuovo mio-progetto                      # progetto + dante.toml
+cd mio-progetto && dante esegui && dante testa
+node test/test.js                             # tutta la suite (gate unico)
 ```
 
 CLI completa: `controlla|esegui|costruisci|testa|versione|formatta|
@@ -58,34 +89,36 @@ italiano umano con posizione `file:riga:colonna`. E **compila in nativo**:
 frontend modulare → IR tipizzata verificata → backend C → `cc`, con
 memoria automatica a conteggio dei riferimenti verificata con sanitizer.
 
-## Stato
+## Stato e limiti
 
-**v0.8**: fasi roadmap 0.2 (stabilizzazione), 0.3 (frontend modulare in
-`src/`, IR tipizzata con verificatore e stampante), 0.4 (backend C
-completo, ABI in `docs/ABI.md`), 0.5 (runtime e memoria: conteggio dei
-riferimenti, allocazione centralizzata, sanitizer in `test/memoria.js`,
-strategia e limiti in `docs/MEMORIA.md`), 0.6 (moduli/import con
-visibilità, strutture, enumerazioni, pattern matching, dizionari,
-`esito`/`prova`; generics definiti dall'utente rimandati con decisione
-documentata in SPECIFICA.md), 0.7 (CLI stabile a sottocomandi, formatter
-idempotente, linter italiano, diagnostica JSON, LSP su stdio, debug
-`-g`/`#line` + `--traccia`) e 0.8 (libreria standard `std/` interprete +
-nativo, progetti `dante.toml` con dipendenze percorso/git bloccate in
-`dante.blocco`, tutorial testato, policy di compatibilità) completate. Interprete zero-dipendenze per
+**v1.0.0**: tutte le fasi roadmap 0.2–1.0 completate (stabilizzazione,
+frontend modulare + IR, backend C, runtime/memoria a conteggio dei
+riferimenti, funzionalità general purpose, esperienza sviluppatore,
+ecosistema, stabilità con specifica/API congelate, CI multipiattaforma
+e installazione/release riproducibili). Interprete zero-dipendenze per
 il playground, bundle `dante.js` generato da `src/` con
 `node costruisci.js`. La suite (`node test/test.js`) include la
-**conformità automatica interprete ↔ nativo** e i **sanitizer
-ASan/UBSan/LSan** su tutti i programmi di conformità.
-Piattaforma nativa verificata: Linux; macOS/Windows **NOT TESTED**.
-Blocchi con graffe `{ }` come Rust e Go; ownership via di mezzo: sicurezza
-automatica di base (conteggio dei riferimenti), ownership esplicita
-opt-in solo dove serviranno prestazioni vere (design futuro, non
-implementata; i cicli di riferimenti non vengono raccolti).
-Versatile come Rust: scuola, app, sistemi (TushiOS), giochi.
+**conformità automatica interprete ↔ nativo** con casi golden a output
+congelato e i **sanitizer ASan/UBSan/LSan** su Linux; senza compilatore
+C le parti native saltano con SKIP dichiarato.
 
-Specifica completa in [SPECIFICA.md](SPECIFICA.md), tutorial in
+Limiti dichiarati (elenco completo in [docs/LIMITI.md](docs/LIMITI.md)):
+generics definiti dall'utente rimandati, niente classi/metodi/rete/
+thread, cicli di riferimenti non raccolti, ownership esplicita solo
+design futuro, LSP minimo, niente debugger interattivo, niente registro
+pacchetti. Piattaforma nativa verificata localmente: **Linux**; CI
+ubuntu/macos/windows definita in `.github/workflows/ci.yml` ma non
+ancora eseguita su GitHub, quindi macOS/Windows nativi **NOT TESTED**
+(su Windows `elenca_cartella`/`crea_cartella` nativi sono stub).
+Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
+app, sistemi (TushiOS), giochi.
+
+Specifica completa in [SPECIFICA.md](SPECIFICA.md), API congelate in
+[docs/API.md](docs/API.md), tutorial in
 [docs/TUTORIAL.md](docs/TUTORIAL.md), compatibilità in
-[docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), roadmap in
+[docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti in
+[docs/LIMITI.md](docs/LIMITI.md), roadmap in
 [docs/ROADMAP_TECNICA.md](docs/ROADMAP_TECNICA.md), architettura in
 [docs/ARCHITETTURA_COMPILATORE.md](docs/ARCHITETTURA_COMPILATORE.md),
-memoria in [docs/MEMORIA.md](docs/MEMORIA.md).
+memoria in [docs/MEMORIA.md](docs/MEMORIA.md), rilascio in
+[docs/RILASCIO.md](docs/RILASCIO.md).

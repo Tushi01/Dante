@@ -2,7 +2,7 @@
 
 ## Stato
 
-Implementata in v0.8 (fasi roadmap 0.2–0.8): moduli in `src/`
+Implementata e congelata in v1.0 (fasi roadmap 0.2–1.0): moduli in `src/`
 (`errori.js`, `diagnostica.js`, `lexer.js`, `parser.js`, `progetto.js`,
 `moduli.js`, `tipi.js`, `interprete.js`, `ir.js`, `backend-c.js`,
 `formatta.js`, `analizza.js`, `lsp.js`, `cli.js`, `index.js`) concatenati
@@ -14,9 +14,11 @@ riferimenti (`docs/MEMORIA.md`); libreria standard in `libreria/*.dante`
 sopra primitive interne `_nome` (interprete + IR + runtime C); toolchain
 0.7 (CLI, formatter, linter, diagnostica JSON, LSP, debug) e progetti
 0.8 (`dante.toml`/`dante.blocco`) sopra lo stesso frontend. Conformità
-automatica interprete ↔ nativo in `test/conformita.js`, sanitizer in
-`test/memoria.js`, strumenti in `test/strumenti.js`, ecosistema in
-`test/ecosistema.js`. Linux verificata; macOS/Windows NOT TESTED.
+automatica interprete ↔ nativo in `test/conformita.js` (casi golden in
+`test/conformita/`), sanitizer in `test/memoria.js`, strumenti in
+`test/strumenti.js`, ecosistema in `test/ecosistema.js`, stabilità
+1.0 in `test/stabilita.js`; CI in `.github/workflows/ci.yml` (non
+ancora eseguita su GitHub). Linux verificata; macOS/Windows NOT TESTED.
 LLVM resta futuro. Generics definiti dall'utente rimandati (decisione in
 `SPECIFICA.md`).
 

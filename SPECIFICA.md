@@ -1,21 +1,30 @@
-# Specifica di Dante (v0.8)
+# Specifica di Dante (v1.0)
 
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
+**Versione specifica: 1.0. Versione linguaggio/strumenti: 1.0.0**
+(`dante versione` stampa `Dante 1.0.0`). Da 1.0 le API pubbliche sono
+congelate dentro la major 1: elenco in `docs/API.md`, policy in
+`docs/COMPATIBILITA.md`, limiti e NOT TESTED in `docs/LIMITI.md`.
 Questa specifica descrive **solo** ciò che è implementato e testato
 (interprete, IR e backend C hanno la stessa semantica: la suite di
-conformità in `test/conformita.js` li confronta programma per programma).
+conformità in `test/conformita.js`, inclusi i casi golden con output
+congelato in `test/conformita/`, li confronta programma per programma).
 
 Stato roadmap: **0.2 stabilizzazione, 0.3 frontend modulare e IR,
 0.4 backend nativo, 0.5 runtime e memoria (conteggio dei riferimenti,
 `docs/MEMORIA.md`), 0.6 funzionalità general purpose, 0.7 esperienza
 sviluppatore (CLI stabile, formatter, linter, diagnostica JSON, LSP,
 debug), 0.8 ecosistema (libreria standard, progetti/dipendenze, tutorial,
-policy di compatibilità) completate** (generics definiti dall'utente
-rimandati, vedi sotto; `docs/ROADMAP_TECNICA.md`).
-Piattaforma nativa verificata: **Linux** (cc/gcc). macOS e Windows:
-**NOT TESTED** (vedi sotto).
+policy di compatibilità) e 1.0 stabilità (specifica versionata, API
+congelate, CI multipiattaforma, installazione/release riproducibili)
+completate** (generics definiti dall'utente rimandati, vedi sotto;
+`docs/ROADMAP_TECNICA.md`).
+Piattaforma nativa verificata localmente: **Linux** (cc/gcc). CI
+multipiattaforma definita (`.github/workflows/ci.yml`) ma non ancora
+eseguita su GitHub: macOS e Windows **NOT TESTED** fino ad allora
+(vedi sotto e `docs/LIMITI.md`).
 
 ## Grammatica
 
@@ -319,8 +328,9 @@ sostituzione, monomorfizzazione nella IR) rischierebbe di destabilizzare
 proprio i tipi appena aggiunti. Il sottoinsieme sicuro già disponibile
 sono i tipi parametrici incorporati `lista[T]`, `forse T`,
 `dizionario[K, V]`, `esito[T]`, controllati staticamente in interprete,
-IR e backend. Decisione da rivedere dopo la fase 0.7 (CLI/formatter/LSP, completata),
-con il sistema dei tipi di 0.6 in uso reale.
+IR e backend. Decisione confermata per 1.0 (API congelate senza generics utente):
+da rivedere in una futura minor/major con il sistema dei tipi in uso
+reale; aggiungerli in modo compatibile è possibile, rimuoverli no.
 
 ## Scope, mutabilità, valori, return
 
@@ -442,9 +452,12 @@ C generato resta accanto all'eseguibile (`<exe>.c`) ed è deterministico
 dice in italiano, mostra l'output del compilatore ed esce con 1.
 
 Piattaforme: Linux verificata con la suite di conformità. macOS (clang) e
-Windows (MinGW gcc): il C generato è C11 portabile e l'eseguibile prende
-`.exe` su Windows, ma sono **NOT TESTED** — nessuna CI multipiattaforma
-ancora (roadmap 1.0). MSVC non è supportato.
+Windows: il C generato è C11 portabile e l'eseguibile prende `.exe` su
+Windows, e la CI multipiattaforma è definita in
+`.github/workflows/ci.yml` (ubuntu/macos/windows × Node 20/22), ma non
+è ancora stata eseguita su GitHub: macOS e Windows nativi sono
+**NOT TESTED**. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
+stub che restituiscono errore. MSVC non è supportato.
 
 ## Strumenti di sviluppo (0.7)
 
@@ -463,7 +476,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 0.8.0` | 0 |
+| `dante versione` | `Dante 1.0.0` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti e righe vuote (massimo una).
@@ -579,5 +592,7 @@ coperti dai sanitizer, non una prova formale.
 
 Altri limiti: generics definiti dall'utente rimandati (vedi decisione
 sopra), niente classi/metodi, niente rete, niente forma costante.
+Elenco completo e onesto (inclusi NOT TESTED: CI su GitHub, macOS e
+Windows nativi, firma GPG delle release) in `docs/LIMITI.md`.
 L'interprete è il riferimento semantico per playground e sviluppo;
 la produzione è il nativo.

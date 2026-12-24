@@ -17,13 +17,13 @@ const {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { creaServerLSP, avviaLSP } = require('./lsp.js');
-const { avviaCLI, VERSIONE } = require('./cli.js');
+const { avviaCLI, VERSIONE, VERSIONE_NUMERICA } = require('./cli.js');
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
-  generaC, generaCDaIR, avviaCLI, VERSIONE,
+  generaC, generaCDaIR, avviaCLI, VERSIONE, VERSIONE_NUMERICA,
   formattaDante, analizzaDante, analizzaAST,
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,

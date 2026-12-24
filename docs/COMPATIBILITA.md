@@ -1,25 +1,31 @@
 # Compatibilità e deprecazione di Dante
 
-Dante segue il versionamento semantico (SemVer) con la regola pre-1.0
-dichiarata qui sotto. Questo documento è la policy: se una modifica la
-viola, o cambia la policy in questo file nella stessa modifica, o non si fa.
+Dante segue il versionamento semantico (SemVer). Da **1.0.0** le API
+pubbliche elencate in `docs/API.md` sono congelate dentro la major 1.
+Questo documento è la policy: se una modifica la viola, o cambia la
+policy in questo file nella stessa modifica, o non si fa.
 
 ## Versioni
 
 - La versione del linguaggio/strumenti è quella di `dante versione`
-  (es. `Dante 0.8.0`) e sta in `src/cli.js` (`VERSIONE`).
-- **Pre-1.0 (ora)**: le versioni minori `0.X` possono contenere cambiamenti
-  incompatibili, ma solo se documentati qui e in `SPECIFICA.md` nella
-  stessa modifica, con la migrazione spiegata. Le patch `0.X.Y` sono solo
-  correzioni compatibili.
-- **Da 1.0**: `MAJOR` per cambiamenti incompatibili, `MINOR` per aggiunte
-  compatibili, `PATCH` per correzioni. La specifica del linguaggio e le
-  API pubbliche (CLI, libreria standard, formato `dante.toml`/`dante.blocco`,
-  diagnostica JSON) sono congelate dentro una major.
+  (`Dante 1.0.0`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
+  allineata a `package.json` e alla versione specifica in
+  `SPECIFICA.md` (v1.0); `test/stabilita.js` verifica l'allineamento.
+- **Pre-1.0 (storia)**: le minori `0.X` potevano contenere cambiamenti
+  incompatibili documentati qui sotto. Le patch erano solo correzioni.
+- **Da 1.0 (ora)**: `MAJOR` per cambiamenti incompatibili, `MINOR` per
+  aggiunte compatibili (nuovi comandi/funzioni/codici, mai cambi di
+  significato), `PATCH` per correzioni. La specifica del linguaggio e
+  le API pubbliche (`docs/API.md`: CLI, libreria standard, formato
+  `dante.toml`/`dante.blocco`, diagnostica JSON e codici, LSP) sono
+  congelate dentro una major: un programma 1.0 valido resta valido e
+  con lo stesso significato in ogni 1.x.
 
 ## Cosa è API pubblica
 
-- Sintassi e semantica descritte in `SPECIFICA.md`.
+L'elenco congelato e completo è in `docs/API.md`. In sintesi:
+
+- Sintassi e semantica descritte in `SPECIFICA.md` v1.0.
 - Sottocomandi e flag della CLI (`controlla|esegui|costruisci|testa|
   versione|formatta|analizza|nuovo|installa|lsp|ir`, `--json`, `--traccia`,
   `--debug`) e i loro codici di uscita (0/1/2).
@@ -37,11 +43,13 @@ viola, o cambia la policy in questo file nella stessa modifica, o non si fa.
 
 1. La funzionalità viene marcata **deprecata** in `SPECIFICA.md` e in
    questo file, con l'alternativa consigliata.
-2. Per almeno **una versione minore** continua a funzionare; dove è
-   rilevabile staticamente, `dante analizza` emette un avviso del linter
-   con codice `deprecato` che spiega la migrazione.
-3. La rimozione avviene solo nella versione minore successiva (pre-1.0) o
-   nella major successiva (da 1.0), documentata nelle note della versione.
+2. Per almeno **una versione minore** continua a funzionare. Il codice
+   diagnostico `deprecato` è riservato a questo scopo: in 1.0 non ci
+   sono deprecazioni e non viene emesso; la prima deprecazione
+   rilevabile staticamente dovrà aggiungere l'avviso del linter con
+   quel codice nella stessa modifica.
+3. La rimozione avviene solo nella major successiva (da 1.0),
+   documentata nelle note della versione e in `CHANGELOG.md`.
 4. Le eccezioni (bug di sicurezza o semantica evidentemente sbagliata)
    vanno dichiarate come tali qui sotto, non fatte in silenzio.
 

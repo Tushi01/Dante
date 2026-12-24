@@ -1,0 +1,3 @@
+scrivi numero("42") + 1, testo(30), testo(vero)
+scrivi arrotonda(2.5), arrotonda(-2.5), lunghezza("dante")
+scrivi [1, niente, 3]

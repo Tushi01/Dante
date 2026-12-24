@@ -1,0 +1,6 @@
+3 pane [pane, latte, uova]
+2 vero [pane, latte]
+- pane
+- latte
+- uova
+caffè 5

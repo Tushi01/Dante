@@ -61,10 +61,14 @@ Poi rigenera bundle e playground.
   diagnostica JSON, LSP, debug)
 - [x] 0.8 Ecosistema (libreria standard, progetti/dipendenze bloccate,
   tutorial testato, policy di compatibilità)
-- [ ] 1.0 Stabilità (CI multipiattaforma, specifica versionata)
+- [x] 1.0 Stabilità (specifica/API congelate, CI multipiattaforma,
+  installazione/release riproducibili; CI su GitHub e macOS/Windows
+  nativi NOT TESTED fino al push, vedi docs/LIMITI.md)
 
 Dettagli in `docs/ROADMAP_TECNICA.md` e `docs/ARCHITETTURA_COMPILATORE.md`;
 ABI del backend C in `docs/ABI.md`, memoria in `docs/MEMORIA.md`,
-compatibilità/deprecazione in `docs/COMPATIBILITA.md`, tutorial in
+compatibilità/deprecazione in `docs/COMPATIBILITA.md`, API congelate in
+`docs/API.md` (da 1.0 niente cambiamenti incompatibili in 1.x), limiti
+in `docs/LIMITI.md`, rilascio in `docs/RILASCIO.md`, tutorial in
 `docs/TUTORIAL.md` (gli snippet `dante` sono eseguiti dai test: se li
-tocchi, devono continuare a girare).
+tocchi, devono continuare a girare). Gate unico: `node test/test.js`.

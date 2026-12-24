@@ -1,0 +1,7 @@
+# Fine riga LF ovunque: formatter, golden di conformita' e bundle
+# generato devono essere identici su Linux, macOS e Windows.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gz binary
+*.zip binary

@@ -1,0 +1,40 @@
+{
+  "name": "dante-linguaggio",
+  "version": "1.0.0",
+  "description": "Dante: linguaggio di programmazione con sintassi in italiano, tipi statici sicuri, niente null, compilazione nativa via C",
+  "license": "MIT",
+  "bin": {
+    "dante": "bin/dante.js"
+  },
+  "main": "dante.js",
+  "files": [
+    "dante.js",
+    "bin/",
+    "libreria/",
+    "esempi/",
+    "docs/",
+    "SPECIFICA.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "installa.sh",
+    "installa.ps1",
+    "playground.html"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "costruisci": "node costruisci.js",
+    "verifica-bundle": "node costruisci.js --verifica",
+    "test": "node test/test.js",
+    "conformita": "node test/conformita.js",
+    "rilascio": "node rilascio.js"
+  },
+  "keywords": [
+    "dante",
+    "linguaggio",
+    "italiano",
+    "compilatore"
+  ]
+}

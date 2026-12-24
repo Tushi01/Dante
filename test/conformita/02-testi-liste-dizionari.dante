@@ -1,0 +1,9 @@
+spesa = ["pane", "latte"]
+aggiungi(spesa, "uova")
+scrivi lunghezza(spesa), spesa[0], spesa
+prezzi = {"pane": 2, "latte": 1.5}
+scrivi prezzi["pane"], contiene(prezzi, "latte"), chiavi(prezzi)
+per cosa in spesa {
+    scrivi "-", cosa
+}
+scrivi "caffè", lunghezza("caffè")

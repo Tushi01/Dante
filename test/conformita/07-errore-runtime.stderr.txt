@@ -1,0 +1,1 @@
+Errore: Riga 2, colonna 7: divisione per zero: non si può dividere per 0

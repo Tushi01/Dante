@@ -1,0 +1,86 @@
+# Changelog di Dante
+
+Formato ispirato a Keep a Changelog; versioni SemVer con la policy in
+`docs/COMPATIBILITA.md` (pre-1.0 le minori potevano rompere, da 1.0 le
+API pubbliche di `docs/API.md` sono congelate dentro la major).
+Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
+state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
+in v0.8).
+
+## [1.0.0] - 2026-12-23
+
+Fase 1.0 stabilità: specifica versionata e API congelate, CI
+multipiattaforma, installazione e release riproducibili.
+
+### Aggiunto
+- `docs/API.md`: API pubbliche congelate (CLI, linguaggio, libreria
+  standard, codici diagnostici, `dante.toml`/`dante.blocco`, LSP).
+- CI multipiattaforma `.github/workflows/ci.yml` (ubuntu/macos/windows
+  × Node 20/22): suite completa, formattazione, esempi, installatori,
+  determinismo release. Esecuzione su GitHub NOT TESTED fino al push.
+- Casi golden di conformità in `test/conformita/*.dante` con output
+  atteso congelato; senza compilatore C l'interprete è verificato
+  contro i golden e il nativo salta con SKIP dichiarato.
+- `package.json` con comando `dante` (`bin/dante.js`), installatori
+  `installa.sh` / `installa.ps1`, release deterministica `rilascio.js`
+  (tar.gz + zip + `SHA256SUMS`).
+- `docs/LIMITI.md` (limiti e NOT TESTED), `docs/RILASCIO.md`
+  (artefatti, template note, processo firma GPG; release 1.0 non
+  firmate, chiave di Tushi), questo changelog, `test/stabilita.js`.
+
+### Corretto
+- Cortocircuito `e`/`o` dopo altri operandi già valutati
+  (`scrivi 1, vero e falso`, argomenti di chiamata, liste, dizionari,
+  assegnazioni a campo/chiave/indice) faceva fallire la generazione IR
+  nativa: gli operandi che attraversano un cortocircuito ora passano
+  da uno slot interno. Caso di regressione in conformità.
+
+## [0.8.0] - 2026-12-23
+
+Fasi 0.7 esperienza sviluppatore e 0.8 ecosistema.
+
+### Aggiunto
+- CLI stabile a sottocomandi (`controlla|esegui|costruisci|testa|
+  versione|formatta|analizza|nuovo|installa|lsp|ir`), formatter
+  idempotente, linter italiano, diagnostica strutturata JSON, LSP su
+  stdio, debug `-g`/`#line` + `--traccia`, `verifica` per i test.
+- Libreria standard `std/` (file, testo, matematica, collezioni,
+  tempo) coerente interprete ↔ nativo.
+- Progetti `dante.toml` con dipendenze percorso/git bloccate in
+  `dante.blocco` (impronta SHA-256 / commit esatto).
+- Tutorial `docs/TUTORIAL.md` con snippet testati, policy di
+  compatibilità/deprecazione `docs/COMPATIBILITA.md`.
+
+## [0.6.0] - 2026-12-23
+
+Fasi 0.5 runtime/memoria e 0.6 funzionalità general purpose.
+
+### Aggiunto
+- Runtime nativo a conteggio dei riferimenti, allocazione
+  centralizzata, strategia in `docs/MEMORIA.md`; sanitizer
+  ASan/UBSan/LSan e fallimenti di allocazione simulati in
+  `test/memoria.js`. Limite dichiarato: cicli non raccolti.
+- Moduli `importa` con visibilità `pubblica`, `struttura`,
+  `enumerazione`, pattern matching `scegli`/`caso`, `dizionario[K, V]`,
+  errori come valori `esito[T]` con propagazione `prova`.
+- Generics definiti dall'utente rimandati con decisione documentata.
+
+## [0.4.0] - 2026-12-23
+
+Fasi 0.2 stabilizzazione, 0.3 frontend modulare/IR, 0.4 backend C.
+
+### Aggiunto
+- Specifica completa `SPECIFICA.md`, errori standardizzati
+  `file:riga:colonna`, conformità automatica interprete ↔ nativo.
+- Frontend modulare in `src/`, IR tipizzata con verificatore e
+  stampante (`dante ir`), bundle zero-dipendenze `dante.js`.
+- Backend C completo (liste incluse), ABI in `docs/ABI.md`,
+  piattaforma nativa verificata: Linux.
+
+## [0.1.0] - 2026-12-23
+
+### Aggiunto
+- Prima versione: interprete, playground browser, esempi e test;
+  poi tipizzazione statica, `forse` senza null, compilatore Dante→C e
+  blocchi con graffe `{ }` come Rust/Go (sostituiscono la sintassi a
+  indentazione/due punti, con errore che spiega la migrazione).

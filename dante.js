@@ -2927,6 +2927,42 @@ class GeneratoreFunzione {
       nome, ambito, operandi: [valore.temp], tipiOperandi: [valore.tipo], span,
     });
   }
+  // e/o a cortocircuito cambia blocco IR: un temporaneo definito prima e
+  // usato dopo violerebbe l'invariante "definito e usato nello stesso
+  // blocco" (e il backend lo rilascerebbe troppo presto). I valori che
+  // devono attraversare un cortocircuito successivo vanno in uno slot
+  // interno e ricaricati nel blocco finale (bug 1.0: scrivi 1, vero e falso).
+  contieneCortocircuito(expr, visti = new Set()) {
+    if (Array.isArray(expr))
+      return expr.some((e) => this.contieneCortocircuito(e, visti));
+    if (!expr || typeof expr !== 'object' || visti.has(expr)) return false;
+    visti.add(expr); // l'AST annotato puo' avere riferimenti circolari
+    if (expr.tipo === 'binaria' && (expr.op === 'e' || expr.op === 'o')) return true;
+    return Object.entries(expr).some(([chiave, valore]) =>
+      chiave !== 'span' && this.contieneCortocircuito(valore, visti));
+  }
+  // se exprSuccessiva puo' cambiare blocco, spilla valori in slot e
+  // restituisce la funzione che li ricarica nel blocco corrente
+  proteggi(valori, exprSuccessiva, span) {
+    if (!this.contieneCortocircuito(exprSuccessiva)) return () => valori;
+    const slot = valori.map((v) => {
+      const nome = this.slotInterno('operando', v.tipo);
+      this.scriviSlot(nome, 'locale', v, span);
+      return [nome, v.tipo];
+    });
+    return () => slot.map(([nome, tipo]) => this.leggi(nome, tipo, span));
+  }
+  // valuta operandi da sinistra a destra (trasforma applicata subito a
+  // ciascuno), proteggendo quelli seguiti da un cortocircuito
+  valutaSequenza(exprs, trasforma, span) {
+    const ricariche = exprs.map((expr, i) => {
+      let valore = this.espressione(expr);
+      if (trasforma) valore = trasforma(valore, i);
+      const ricarica = this.proteggi([valore], exprs.slice(i + 1), span);
+      return () => ricarica()[0];
+    });
+    return ricariche.map((ricarica) => ricarica());
+  }
   // rende esplicita la conversione verso il tipo atteso (forse, contenitori
   // vuoti non raffinati, errore(...) verso esito[T])
   converti(valore, atteso, span) {
@@ -3005,7 +3041,7 @@ class GeneratoreFunzione {
     const span = istr.span;
     switch (istr.tipo) {
       case 'scrivi': {
-        const valori = istr.argomenti.map((a) => this.espressione(a));
+        const valori = this.valutaSequenza(istr.argomenti, null, span);
         this.emetti('stampa', {
           operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo), span,
         });
@@ -3175,12 +3211,14 @@ class GeneratoreFunzione {
           }),
           tipo: tipoDest,
         };
+      const ricarica = this.proteggi(attuale ? [oggetto, attuale] : [oggetto], istr.valore, span);
       let valore = this.espressione(istr.valore);
-      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      const [oggettoOra, attualeOra] = ricarica();
+      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_campo', {
         campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
-        operandi: [oggetto.temp, valore.temp], tipiOperandi: [oggetto.tipo, valore.tipo], span,
+        operandi: [oggettoOra.temp, valore.temp], tipiOperandi: [oggettoOra.tipo, valore.tipo], span,
       });
     } else if (eDizionario(dest.tipoOggetto)) {
       const oggetto = this.espressione(dest.lista);
@@ -3194,12 +3232,16 @@ class GeneratoreFunzione {
           }),
           tipo: tipoDest,
         };
+      const ricarica = this.proteggi(
+        attuale ? [oggetto, chiave, attuale]
+          : [oggetto, chiave], istr.valore, span);
       let valore = this.espressione(istr.valore);
-      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      const [oggettoOra, chiaveOra, attualeOra] = ricarica();
+      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_chiave', {
-        operandi: [oggetto.temp, chiave.temp, valore.temp],
-        tipiOperandi: [oggetto.tipo, chiave.tipo, valore.tipo], span,
+        operandi: [oggettoOra.temp, chiaveOra.temp, valore.temp],
+        tipiOperandi: [oggettoOra.tipo, chiaveOra.tipo, valore.tipo], span,
       });
     } else {
       const oggetto = this.espressione(dest.lista);
@@ -3213,12 +3255,16 @@ class GeneratoreFunzione {
           }),
           tipo: tipoDest,
         };
+      const ricarica = this.proteggi(
+        attuale ? [oggetto, indice, attuale]
+          : [oggetto, indice], istr.valore, span);
       let valore = this.espressione(istr.valore);
-      if (attuale) valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+      const [oggettoOra, indiceOra, attualeOra] = ricarica();
+      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_indice', {
-        operandi: [oggetto.temp, indice.temp, valore.temp],
-        tipiOperandi: [oggetto.tipo, indice.tipo, valore.tipo], span,
+        operandi: [oggettoOra.temp, indiceOra.temp, valore.temp],
+        tipiOperandi: [oggettoOra.tipo, indiceOra.tipo, valore.tipo], span,
       });
     }
     imposta();
@@ -3335,7 +3381,8 @@ class GeneratoreFunzione {
         return { temp: this.emetti('chiedi', { domanda: expr.domanda, tipo: 'testo', span }), tipo: 'testo' };
       case 'lista': {
         const elemento = expr.elementi.length ? expr.tipoElemento : 'sconosciuto';
-        const valori = expr.elementi.map((e) => this.converti(this.espressione(e), elemento, span));
+        const valori = this.valutaSequenza(expr.elementi,
+          (v) => this.converti(v, elemento, span), span);
         return {
           temp: this.emetti('lista', {
             operandi: valori.map((v) => v.temp), tipiOperandi: valori.map((v) => v.tipo),
@@ -3345,14 +3392,11 @@ class GeneratoreFunzione {
         };
       }
       case 'dizionario': {
-        const operandi = [];
-        const tipiOperandi = [];
-        for (const coppia of expr.coppie) {
-          const chiave = this.espressione(coppia.chiave);
-          const valore = this.converti(this.espressione(coppia.valore), expr.tipoValore, span);
-          operandi.push(chiave.temp, valore.temp);
-          tipiOperandi.push(chiave.tipo, valore.tipo);
-        }
+        const exprs = expr.coppie.flatMap((c) => [c.chiave, c.valore]);
+        const valori = this.valutaSequenza(exprs,
+          (v, i) => (i % 2 ? this.converti(v, expr.tipoValore, span) : v), span);
+        const operandi = valori.map((v) => v.temp);
+        const tipiOperandi = valori.map((v) => v.tipo);
         return {
           temp: this.emetti('dizionario', {
             operandi, tipiOperandi, tipo: expr.tipoInferito, span,
@@ -3392,8 +3436,7 @@ class GeneratoreFunzione {
         };
       }
       case 'indice': {
-        const lista = this.espressione(expr.lista);
-        const indice = this.espressione(expr.indice);
+        const [lista, indice] = this.valutaSequenza([expr.lista, expr.indice], null, span);
         const op = eDizionario(lista.tipo) ? 'chiave' : 'indice';
         return {
           temp: this.emetti(op, {
@@ -3413,8 +3456,7 @@ class GeneratoreFunzione {
       }
       case 'binaria': {
         if (expr.op === 'e' || expr.op === 'o') return this.logicaCortocircuito(expr);
-        const sx = this.espressione(expr.sx);
-        const dx = this.espressione(expr.dx);
+        const [sx, dx] = this.valutaSequenza([expr.sx, expr.dx], null, span);
         return this.binaria(expr.op, sx, dx, expr);
       }
       case 'chiamata': return this.chiamata(expr);
@@ -3448,10 +3490,12 @@ class GeneratoreFunzione {
     const nome = expr.nome;
     if (expr.costruzione) {
       // campi valutati nell'ordine scritto, operandi in ordine di definizione
-      const valori = new Map(expr.argomentiNominati.map((a) => {
-        const campo = expr.costruzione.campi.find((c) => c.nome === a.nome);
-        return [a.nome, this.converti(this.espressione(a.valore), campo.tipo, span)];
-      }));
+      const valutati = this.valutaSequenza(
+        expr.argomentiNominati.map((a) => a.valore),
+        (v, i) => this.converti(v,
+          expr.costruzione.campi.find((c) => c.nome === expr.argomentiNominati[i].nome).tipo, span),
+        span);
+      const valori = new Map(expr.argomentiNominati.map((a, i) => [a.nome, valutati[i]]));
       const ordinati = expr.costruzione.campi.map((c) => valori.get(c.nome));
       return {
         temp: this.emetti('struttura', {
@@ -3465,8 +3509,8 @@ class GeneratoreFunzione {
       };
     }
     if (expr.varianteInfo) {
-      const argomenti = expr.argomenti.map((a, i) =>
-        this.converti(this.espressione(a), expr.varianteInfo.tipi[i], span));
+      const argomenti = this.valutaSequenza(expr.argomenti,
+        (v, i) => this.converti(v, expr.varianteInfo.tipi[i], span), span);
       return {
         temp: this.emetti('enumerazione', {
           nomeTipo: expr.varianteInfo.nomeTipo, variante: expr.varianteInfo.variante,
@@ -3479,7 +3523,7 @@ class GeneratoreFunzione {
       };
     }
     if (INCORPORATE.includes(nome)) {
-      const argomenti = expr.argomenti.map((a) => this.espressione(a));
+      const argomenti = this.valutaSequenza(expr.argomenti, null, span);
       const op = { lunghezza: 'lunghezza', aggiungi: 'aggiungi', numero: 'converti_numero',
         testo: 'converti_testo', casuale: 'casuale', arrotonda: 'arrotonda', oppure: 'oppure',
         successo: 'esito_successo', errore: 'esito_errore', chiavi: 'chiavi',
@@ -3503,7 +3547,8 @@ class GeneratoreFunzione {
       };
     }
     const firma = this.firme.get(nome);
-    const argomenti = expr.argomenti.map((a, i) => this.converti(this.espressione(a), firma.parametri[i], span));
+    const argomenti = this.valutaSequenza(expr.argomenti,
+      (v, i) => this.converti(v, firma.parametri[i], span), span);
     return {
       temp: this.emetti('chiamata', {
         nome, operandi: argomenti.map((a) => a.temp), tipiOperandi: argomenti.map((a) => a.tipo),
@@ -6174,7 +6219,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '0.8.0' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.0.0' },
         });
         break;
       case 'initialized': break;
@@ -6313,7 +6358,8 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 0.8.0';
+const VERSIONE = 'Dante 1.0.0';
+const VERSIONE_NUMERICA = '1.0.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -6453,7 +6499,7 @@ function avviaCLI(argv) {
     console.log(VERSIONE);
     return;
   }
-  if (primo === 'lsp') { avviaLSP({ versione: '0.8.0' }); return; }
+  if (primo === 'lsp') { avviaLSP({ versione: VERSIONE_NUMERICA }); return; }
   if (primo === 'nuovo') return comandoNuovo(fs, path, secondo);
   if (primo === 'installa') return comandoInstalla(fs, path, secondo);
   if (primo === 'testa') return comandoTesta(fs, path, secondo, flag);
@@ -6633,7 +6679,7 @@ function comandoTesta(fs, path, argomento, flag) {
   if (falliti.length) process.exit(1);
 }
 
-module.exports = { avviaCLI, VERSIONE, AIUTO };
+module.exports = { avviaCLI, VERSIONE, VERSIONE_NUMERICA, AIUTO };
 
 });
 __danteDefinisci("src/index.js", function (module, exports, require) {
@@ -6656,13 +6702,13 @@ const {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { creaServerLSP, avviaLSP } = require('./lsp.js');
-const { avviaCLI, VERSIONE } = require('./cli.js');
+const { avviaCLI, VERSIONE, VERSIONE_NUMERICA } = require('./cli.js');
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
   ControlloreTipi, controllaTipi, Interprete, eseguiDante,
   generaIR, abbassaProgramma, verificaIR, stampaIR,
-  generaC, generaCDaIR, avviaCLI, VERSIONE,
+  generaC, generaCDaIR, avviaCLI, VERSIONE, VERSIONE_NUMERICA,
   formattaDante, analizzaDante, analizzaAST,
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,

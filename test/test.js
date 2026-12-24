@@ -411,7 +411,9 @@ const conformita = require('./conformita.js').eseguiConformita();
 for (const fallito of conformita.falliti) console.error('FAIL conformità', fallito);
 assert.strictEqual(conformita.falliti.length, 0, 'conformità interprete/nativo');
 passati += conformita.passati;
-console.log(`PASS conformità interprete <-> nativo (${conformita.passati} programmi, ${conformita.saltati} saltati)`);
+console.log(conformita.saltati
+  ? `PASS conformità interprete/golden (${conformita.passati} programmi, nativo SKIP senza cc)`
+  : `PASS conformità interprete <-> nativo (${conformita.passati} programmi)`);
 
 // ---------- 0.5: memoria (sanitizer, allocazioni, cicli) ----------
 const memoria = spawnSync('node', [path.join(__dirname, 'memoria.js')], { encoding: 'utf8' });
@@ -428,5 +430,9 @@ console.log('PASS strumenti 0.7 (CLI, formatter, linter, diagnostica, LSP, debug
 // ---------- 0.8: ecosistema (libreria standard, progetti, tutorial) ----------
 passati += require('./ecosistema.js').eseguiEcosistema();
 console.log('PASS ecosistema 0.8 (libreria standard, pacchetti, tutorial)');
+
+// ---------- 1.0: stabilita' (versioni, API congelate, installazione, release) ----------
+passati += require('./stabilita.js').eseguiStabilita();
+console.log('PASS stabilita 1.0 (versioni, API, installazione, release deterministica)');
 
 console.log(`\n${passati} test PASS, 0 FAIL`);
