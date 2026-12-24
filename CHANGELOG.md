@@ -7,24 +7,129 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.2.0] - 2026-12-24
+libreria standard JSON/CSV/testo/tempo; Milestone D: costanti, alias
+moduli, avvisi linter
+
+Aggiunte **minor additive** secondo SemVer (nuova sintassi contestuale
+e nuovi codici di avviso, nessun cambio di significato per i programmi
+validi); la versione resta invariata in questo branch. Unica
+correzione con eccezione dichiarata: la chiusura del leak dei tipi
+privati (vedi sotto e `docs/COMPATIBILITA.md`).
+
+### Aggiunto (Milestone D)
+- **Costanti contestuali**: `costante nome = espressione`,
+  `costante nome: tipo = ...`, `pubblica costante` nei moduli, locali
+  in funzione e globali leggibili nelle funzioni. Legame fisso:
+  riassegnazione, `+=` ecc., uso come variabile `per`/cattura `scegli`
+  e ridichiarazione sono errori statici italiani posizionati; il
+  contenuto resta modificabile (`aggiungi` su lista costante lecito).
+  `costante` è parola contestuale: una variabile/funzione chiamata
+  `costante` resta lecita dove lo era.
+- **Alias di modulo**: `importa "modulo.dante" come nome` con accesso
+  qualificato `nome.funzione()`, `nome.Struttura(...)`,
+  `nome.Enum.Variante` (anche in `caso` e nei tipi `nome.Tipo`),
+  `nome.costante`/variabile pubblica anche in assegnazione. I nomi
+  non entrano nello spazio piatto (due moduli con lo stesso `massimo`
+  coesistono); import piatto invariato; alias duplicato o in conflitto
+  con nomi locali = errore italiano; qualificato su non-alias =
+  errore chiaro. Le dipendenze piatte di un modulo importato come
+  alias restano incapsulate.
+- **Ri-esportazione**: `pubblica importa "modulo.dante"` (nomi
+  pubblici) e `pubblica importa "modulo.dante" come nome` (namespace).
+- **Avvisi linter** (non errori, `analizza` esce 1 come per gli altri
+  avvisi): `deprecato` per uso di primitive interne `_nome` da codice
+  utente con wrapper pubblico `std/` suggerito (mappa completa; mai
+  dentro la libreria caricata via `std/`) e per nomi solo transitivi
+  da dipendenze indirette con import diretto suggerito;
+  `scope-blocco` per variabile dichiarata in un blocco / variabile di
+  `per` / cattura di `scegli` letta fuori (semantica invariata).
+  Codici documentati in `docs/API.md`. Formatter, LSP (hover/
+  completion/simboli) e analizza coerenti con costanti e alias.
+- Generics utente, visibilità moduli solo-diretta e scope di blocco
+  semantico restano rimandati (decisioni da major): qui solo avvisi.
+
+### Corretto (Milestone D, eccezione dichiarata)
+- **Leak tipi privati chiuso**: un tipo non `pubblica` non è più
+  nominabile da fuori indovinando il prefisso interno
+  (`lista[modulo.TipoPrivato]` in annotazione era accettato); ora è un
+  errore statico che dichiara il nome privato nel modulo. Stessa
+  onestà per funzione/variabile/enumerazione privata usata da fuori
+  (prima messaggi fuorvianti "non esiste"/variante).
+
+### Aggiunto
+- `std/processo.dante`: `argomenti() -> lista[testo]`,
+  `variabile_ambiente(nome) -> forse testo` (nome vuoto/con `=`/con NUL
+  = `niente`), `scrivi_errore(messaggio)` (stderr + fine riga, flush),
+  `esci(codice)` (intero 0..255, altrimenti errore runtime con
+  posizione; flush stdout/stderr e uscita immediata),
+  `cartella_corrente() -> testo`. Stessa semantica interprete/nativo
+  (conformità con argv/ambiente/stderr/codice in entrambi i motori);
+  decodifica UTF-8 con U+FFFD per argomenti/ambiente/cartella (C-09).
+  Avviare altri processi resta non supportato (design separato).
+- CLI: argomenti del programma dopo `--`
+  (`dante esegui programma.dante -- a b`, progetto `dante esegui -- a b`;
+  dopo `--` anche le flag Dante sono del programma; `--` solo per
+  `esegui`, non per `testa`). `esci(codice)` diventa il codice di uscita
+  della CLI; in `testa` `esci(0)` passa ed `esci(n>0)` fallisce.
+  Esempio `esempi/processo.dante` (manifest release 95 → 100 file con json/csv).
+- API JavaScript: `eseguiDante` accetta `opzioni.argomenti`,
+  `opzioni.ambiente`, `opzioni.scriviErrore`; `esci()` solleva
+  `UscitaDante` con campo `codiceUscita` (docs/API.md).
+- Runtime C Windows wide (UTF-16 → UTF-8, niente codepage ANSI):
+  `elenca_cartella` (`FindFirstFileW`), `crea_cartella`
+  (`CreateDirectoryW`), `rimuovi_file` (`DeleteFileW`, sulle cartelle
+  fallisce), `esiste`/apertura file wide, `aspetta` con `Sleep`
+  (niente busy-wait), argomenti da `CommandLineToArgvW` (ripiego argv
+  ANSI), ambiente/cartella corrente wide. `main` C sempre
+  `main(int argc, char** argv)`.
+- Scelta del compilatore C robusta: candidati `DANTE_CC`, `CC`, `cc`,
+  `gcc`, `clang` sondati con `--version`; un `DANTE_CC`/`CC` che punta
+  a un eseguibile inesistente o non funzionante viene segnalato
+  (avviso) e ignorato se un compilatore vero esiste, invece di
+  bloccare la compilazione. Cambio di comportamento dichiarato:
+  prima un `DANTE_CC` invalido era un errore anche con `cc` presente.
+  Così anche un workflow CI con `DANTE_CC` stantio compila davvero
+  (MinGW `gcc` su windows-latest) invece di saltare il nativo.
+  MinGW e `installa.sh`. Windows nativo **in verifica in CI su questo
+  branch, non dichiarato supportato** finché la CI non è verde.
+- `std/json.dante` (puro Dante): enumerazione `Json`, `analizza_json`
+  RFC 8259 stretto con errori esito posizionati (riga/colonna),
+  `serializza_json` compatto (NaN/Infinity = esito), `json_campo` e
+  `come_numero/testo/booleano/lista/oggetto`. Limiti dichiarati:
+  annidamento 200 contenitori, overflow double e `\u0000` rifiutati,
+  chiavi duplicate: vince l'ultima.
+- `std/csv.dante` (puro Dante): `analizza_csv`, `analizza_csv_con`
+  (separatore singolo carattere), `serializza_csv` (quoting minimo,
+  LF), `csv_con_intestazioni`. Stretto: virgolette in campo non
+  quotato = errore esito con riga.
+- `std/testo.dante`: `codice_carattere` (vuoto = errore runtime
+  posizionato), `carattere_da_codice -> esito[testo]` (NUL/surrogati/
+  fuori range = esito), `numero_da_testo -> esito[numero]` (chiude
+  D-18), `sottotesto -> esito[testo]` per codepoint, `ripeti_testo`,
+  `riempi_a_sinistra/destra` (tetto 100000 di caratteri).
+- `std/matematica.dante`: `logaritmo` (naturale) e `tangente`.
+- `std/tempo.dante`: `ora_millisecondi` e `formatta_data_utc`
+  (ISO 8601 UTC 1970..9999, fuori intervallo = esito).
+- Esempio `esempi/libreria/json-csv.dante`; linter/LSP aggiornati con
+  tutti i nuovi nomi pubblici (coerenza verificata dai test).
+- Collezioni invariate in questa milestone: `ordina` O(n log n) è
+  lavoro di performance separato (B8), dichiarato.
+
+### Incompatibilità dichiarate
+- `dante esegui programma.dante --` non è più un errore d'uso: è
+  `argomenti()` vuota. `dante esegui programma.dante extra` resta
+  errore d'uso exit 2, ora con il suggerimento di usare `--`.
+
 ## [1.1.1] - 2026-12-24
 
 Consolidamento Milestone A dopo la matrice di stato dell'audit 1.0.2
 riprodotta su 1.1.0: correttezza, conformità interprete/nativo,
 strumenti e distribuzione. Nessuna nuova funzionalità di linguaggio
 oltre virgola finale e `%=`; incompatibilità dichiarate sotto.
-Windows nativo in certificazione CI (supporto dichiarato solo a CI verde con PASS nativi).
+Windows nativo resta **NOT TESTED**.
 
 ### Corretto
-- Runtime Win32: `elenca_cartella`/`crea_cartella` implementate con
-  API wide UTF-8 (prima stub con errore), stdout/stderr binari
-  (niente CRLF: output identico interprete/nativo).
-- Scelta del compilatore C robusta: candidati `DANTE_CC`, `CC`, `cc`,
-  `gcc`, `clang` sondati con `--version`; un `DANTE_CC`/`CC` non
-  funzionante viene segnalato (avviso) e ignorato se un compilatore
-  vero esiste, invece di bloccare la compilazione o far saltare i
-  test nativi. Cambio di comportamento dichiarato: prima un
-  `DANTE_CC` invalido era un errore anche con `cc` presente.
 - N1: chiave di dizionario vuoto vincolata a tipo non-chiave
   (`d = {}; d[[1]] = ...`) è ora un errore statico italiano
   posizionato in `controlla`/`esegui`/`ir`, non più un errore interno

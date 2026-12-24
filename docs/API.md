@@ -12,14 +12,16 @@ essere rimosse senza una nuova major. La policy completa è in
 
 Codici di uscita congelati: **0** ok, **1** errore del programma /
 avvisi del linter / test falliti / compilazione C fallita, **2** uso
-sbagliato o file sorgente non trovato.
+sbagliato o file sorgente non trovato. Aggiunta compatibile non
+rilasciata: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
+(interpretato e nativo) con il codice scelto dal programma (0..255).
 
 | Comando | Contratto |
 |---|---|
-| `dante esegui [file] [--traccia] [--json]` | Interprete; senza file usa l'ingresso di `dante.toml`. `--traccia` su stderr, `--json` diagnostica JSON su stderr in caso di errore |
+| `dante esegui [file] [--traccia] [--json] [-- argomenti...]` | Interprete; senza file usa l'ingresso di `dante.toml`. `--traccia` su stderr, `--json` diagnostica JSON su stderr in caso di errore. Dopo `--` tutto è del programma (`argomenti()` di `std/processo.dante`), anche le flag Dante; senza `--` `argomenti()` è `[]`. `--` è valido solo per `esegui` (file diretto incluso), non per `testa` |
 | `dante controlla [file] [--json]` | Sintassi + tipi; `--json` stampa `{"ok": bool, "diagnostiche": [...]}` |
 | `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante |
-| `dante testa [file\|cartella]` | Esegue `test/*.dante` del progetto (o un file) con `verifica(condizione, messaggio)`; 1 se un test fallisce, 2 se nessun test |
+| `dante testa [file\|cartella]` | Esegue `test/*.dante` del progetto (o un file) con `verifica(condizione, messaggio)`; 1 se un test fallisce, 2 se nessun test. Niente argomenti del programma (`--` rifiutato); `esci(0)` in un test è una fine pulita, `esci(n>0)` un fallimento |
 | `dante formatta [file] [--scrivi\|--verifica]` | Formatter canonico idempotente; `--verifica` esce 1 se il file è da riformattare |
 | `dante analizza [file] [--json]` | Linter italiano; 0 pulito, 1 con avvisi o errori |
 | `dante ir file` | Stampa la IR tipizzata verificata (forma testuale **non** congelata) |
@@ -58,6 +60,15 @@ Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.1 (la 1.1 dic
   `contiene`, `rimuovi`, `verifica` (firme in `SPECIFICA.md`).
 - Moduli: `importa "percorso.dante"`, `importa "std/<modulo>.dante"`,
   `importa "<dipendenza>/<modulo>.dante"`; visibilità con `pubblica`.
+  Aggiunte non rilasciate (minor additiva, Milestone D): `costante
+  nome = ...` / `costante nome: tipo = ...` / `pubblica costante`
+  (legame fisso, contenuto modificabile; `costante` e `come` parole
+  contestuali, non riservate), alias `importa "..." come nome` con
+  accesso qualificato `nome.funzione()`/`nome.Struttura(...)`/
+  `nome.Enum.Variante`/`nome.costante` e tipi `nome.Tipo`,
+  ri-esportazione `pubblica importa "..."` e `pubblica importa "..."
+  come nome`. I nomi privati di un modulo non sono nominabili da fuori
+  in nessun modo (nemmeno indovinando il prefisso interno).
 - Formato errori: `file:riga:colonna: messaggio` in italiano (testo del
   messaggio non congelato parola per parola; posizione e lingua sì).
 
@@ -75,16 +86,39 @@ Importata con `importa "std/<modulo>.dante"`; firme congelate:
 - `std/testo.dante`: `maiuscolo`, `minuscolo`, `taglia_spazi`,
   `dividi(testo, separatore) -> lista[testo]`,
   `unisci(pezzi, separatore) -> testo`, `contiene_testo`, `inizia_con`,
-  `finisce_con`, `sostituisci` (tutti `testo -> testo`/`booleano` come in
-  `SPECIFICA.md`).
+  `finisce_con`, `sostituisci`, `codice_carattere(testo) -> numero`,
+  `carattere_da_codice(numero) -> esito[testo]`,
+  `numero_da_testo(testo) -> esito[numero]`,
+  `sottotesto(testo, inizio, lunghezza) -> esito[testo]`,
+  `ripeti_testo(testo, volte) -> testo`,
+  `riempi_a_sinistra/destra(testo, larghezza, riempimento) -> testo`.
 - `std/matematica.dante`: `pi_greco`, `radice`, `potenza`, `assoluto`,
-  `minimo`, `massimo`, `pavimento`, `soffitto`, `seno`, `coseno`.
+  `minimo`, `massimo`, `pavimento`, `soffitto`, `seno`, `coseno`,
+  `tangente`, `logaritmo`.
 - `std/collezioni.dante`: `inverti_numeri`, `inverti_testi`,
   `ordina_numeri`, `ordina_testi`, `primo_numero`, `primo_testo`,
   `ultimo_numero`, `ultimo_testo`, `somma_numeri`,
   `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento`.
 - `std/tempo.dante`: `ora() -> numero` (secondi Unix interi),
+  `ora_millisecondi() -> numero`,
+  `formatta_data_utc(secondi) -> esito[testo]` (ISO 8601 UTC),
   `aspetta(secondi)` (blocca il programma).
+- `std/processo.dante` (aggiunta non rilasciata sopra la 1.2.0):
+  `argomenti() -> lista[testo]` (senza nome programma, lista nuova a
+  ogni chiamata; CLI dopo `--`, nativo `argv[1..]`, playground `[]`),
+  `variabile_ambiente(nome) -> forse testo` (`niente` se manca o il
+  nome è vuoto/con `=`/con NUL), `scrivi_errore(messaggio)` (stderr +
+  fine riga, flush), `esci(codice)` (intero 0..255, altrimenti errore
+  runtime con posizione; flush e uscita immediata),
+  `cartella_corrente() -> testo`. Avviare altri processi non è
+  supportato.
+- `std/json.dante`: enumerazione `Json`, `analizza_json(testo) ->
+  esito[Json]`, `serializza_json(Json) -> esito[testo]`,
+  `json_campo(Json, nome) -> forse Json`,
+  `come_numero/testo/booleano/lista/oggetto(Json) -> forse T`.
+- `std/csv.dante`: `analizza_csv(testo) -> esito[lista[lista[testo]]]`,
+  `analizza_csv_con(testo, separatore)`, `serializza_csv(righe) -> testo`,
+  `csv_con_intestazioni(testo) -> esito[lista[dizionario[testo, testo]]]`.
 
 ## Diagnostica strutturata
 
@@ -102,9 +136,16 @@ Forma congelata di ogni errore/avviso (CLI `--json` e LSP):
   (niente recupero multi-errore, vedi `docs/LIMITI.md`).
 - Avvisi del linter: `variabile-non-usata`, `funzione-non-usata`,
   `codice-irraggiungibile`, `ombra`, `nome-non-conforme`,
-  `import-non-usato` (solo moduli `std/`).
-- `deprecato` è riservato per future deprecazioni (nessuna in 1.0,
-  non viene emesso).
+  `import-non-usato` (moduli `std/` e alias mai usati qualificati),
+  `deprecato` (primitiva interna `_nome` usata da codice utente, con
+  wrapper pubblico suggerito; nome solo transitivo da dipendenza
+  indiretta, con import diretto suggerito — aggiunte non rilasciate,
+  Milestone D), `scope-blocco` (variabile dichiarata in un blocco /
+  variabile di `per` / cattura di `scegli` letta fuori dal blocco;
+  oggi lecito, avviso in vista di uno scope di blocco futuro).
+- `deprecato` è il codice delle deprecazioni in corso (vedi
+  `docs/COMPATIBILITA.md`): le funzionalità deprecate continuano a
+  funzionare dentro la major 1.
 
 ## Formati di progetto
 
@@ -135,3 +176,23 @@ Primitive interne `_nome`, IR stampata, C generato, ABI interna
 (`docs/ABI.md`), testo esatto dei messaggi, variabili di debug del
 runtime, layout interno di `dist/`, API JavaScript del bundle
 `dante.js` (usata da playground e test del repo, non un SDK pubblico).
+
+API JavaScript di processo (non congelata, ma documentata perché la
+usano CLI/playground/test): `eseguiDante(sorgente, opzioni)` accetta
+`opzioni.argomenti` (array di testi per `argomenti()`, default `[]`),
+`opzioni.ambiente` (oggetto nome→testo per `variabile_ambiente`;
+assente = ambiente del processo Node, `{}` = ambiente vuoto),
+`opzioni.scriviErrore` (funzione chiamata con ogni messaggio di
+`scrivi_errore`, senza fine riga; default: stderr del processo, o
+`console.error` nel browser) e `opzioni.limitePassi` (intero >= 0,
+oppure `Infinity`; `0` e `Infinity` valgono entrambi nessun limite,
+assente = default 2 milioni). Le opzioni sono validate prima di
+eseguire: tipi sbagliati (argomenti non lista di testi, ambiente con
+valori non testo, `scriviErrore`/`scrivi`/`chiedi` non funzioni,
+`limitePassi` negativo/frazionario/NaN/testo) sono un `ErroreDante`
+in italiano, mai coercizioni silenziose. `esci(codice)` nell'interprete solleva
+`UscitaDante` (esportata dal bundle): `e.codiceUscita` è il codice
+scelto dal programma, `e.codice` è `dante.uscita`; la CLI la traduce
+nel codice di uscita del processo. `scegliCompilatoreC(opzioni)`
+restituisce `{ compilatore, tentati }` con la stessa logica della CLI
+(`opzioni.ambiente`/`piattaforma`/`prova` iniettabili per i test).

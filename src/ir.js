@@ -273,6 +273,20 @@ class GeneratoreFunzione {
       }
       case 'per': {
         let lista = this.espressione(istr.lista);
+        if (lista.tipo === 'testo') {
+          // per su testo: materializza i caratteri una volta sola in
+          // lista[testo] (fotografia, testo immutabile) e itera su
+          // quella: lunghezza+indice sul testo riscansionavano da capo
+          // a ogni giro, O(n^2) nel nativo (JSON/CSV grandi). Stessa
+          // semantica dell'interprete, che fa [...testo] all'inizio.
+          lista = {
+            temp: this.emetti('caratteri', {
+              operandi: [lista.temp], tipiOperandi: ['testo'],
+              tipo: 'lista[testo]', span,
+            }),
+            tipo: 'lista[testo]',
+          };
+        }
         if (eDizionario(lista.tipo)) {
           // per su dizionario visita le chiavi (fotografia all'inizio)
           const tipoChiavi = `lista[${partiDizionario(lista.tipo)[0]}]`;
@@ -1385,6 +1399,11 @@ function verificaIstruzione(istr, ctx) {
       arity(1); risultato();
       if (!eDizionario(tipi[0]) || istr.tipo !== `lista[${partiDizionario(tipi[0])[0]}]`)
         errore(`chiavi incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
+      break;
+    case 'caratteri':
+      arity(1); risultato('lista[testo]');
+      if (tipi[0] !== 'testo')
+        errore(`caratteri incoerente: ${tipi[0]} -> ${istr.tipo}`, istr.span);
       break;
     case 'contiene': case 'rimuovi': {
       arity(2); risultato('booleano');

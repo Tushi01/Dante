@@ -1,0 +1,71 @@
+# Gestore file/cartelle: elenca una cartella, ne crea una, copia e
+# sposta file (sposta = leggi + scrivi + rimuovi, solo se la copia è
+# riuscita). Ogni errore è un esito gestito: messaggio su stderr e
+# codice 1; uso sbagliato codice 2. Niente rinomina: non c'è nella
+# libreria standard, si compone con copia+rimozione.
+# Uso: dante esegui principale.dante -- elenca dati
+#      dante esegui principale.dante -- crea-cartella archivio
+#      dante esegui principale.dante -- copia dati/origine.txt copia.txt
+#      dante esegui principale.dante -- sposta copia.txt archivio/copia.txt
+importa "std/processo.dante"
+importa "std/file.dante"
+
+funzione copia_file(da: testo, a: testo) -> esito[booleano] {
+    contenuto = prova leggi_file(da)
+    restituisci scrivi_file(a, contenuto)
+}
+
+funzione sposta_file(da: testo, a: testo) -> esito[booleano] {
+    prova copia_file(da, a)
+    restituisci rimuovi_file(da)
+}
+
+funzione esegui_comando(comando: testo, argomenti_comando: lista[testo]) -> esito[booleano] {
+    se comando == "elenca" e lunghezza(argomenti_comando) == 1 {
+        nomi = prova elenca_cartella(argomenti_comando[0])
+        per nome in nomi {
+            scrivi nome
+        }
+        restituisci successo(vero)
+    }
+    se comando == "crea-cartella" e lunghezza(argomenti_comando) == 1 {
+        prova crea_cartella(argomenti_comando[0])
+        scrivi "cartella pronta:", argomenti_comando[0]
+        restituisci successo(vero)
+    }
+    se comando == "copia" e lunghezza(argomenti_comando) == 2 {
+        prova copia_file(argomenti_comando[0], argomenti_comando[1])
+        scrivi "copiato", argomenti_comando[0], "in", argomenti_comando[1]
+        restituisci successo(vero)
+    }
+    se comando == "sposta" e lunghezza(argomenti_comando) == 2 {
+        prova sposta_file(argomenti_comando[0], argomenti_comando[1])
+        scrivi "spostato", argomenti_comando[0], "in", argomenti_comando[1]
+        restituisci successo(vero)
+    }
+    restituisci errore("uso: gestore-file elenca <cartella> | crea-cartella <cartella> | copia <da> <a> | sposta <da> <a>")
+}
+
+tutti = argomenti()
+se lunghezza(tutti) == 0 {
+    scrivi_errore("uso: gestore-file elenca <cartella> | crea-cartella <cartella> | copia <da> <a> | sposta <da> <a>")
+    esci(2)
+}
+resto: lista[testo] = []
+indice = 1
+mentre indice < lunghezza(tutti) {
+    aggiungi(resto, tutti[indice])
+    indice += 1
+}
+scegli esegui_comando(tutti[0], resto) {
+    caso successo(fatto) {
+        scrivi "fatto"
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        se messaggio == "uso: gestore-file elenca <cartella> | crea-cartella <cartella> | copia <da> <a> | sposta <da> <a>" {
+            esci(2)
+        }
+        esci(1)
+    }
+}

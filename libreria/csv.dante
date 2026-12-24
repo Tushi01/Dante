@@ -1,0 +1,173 @@
+# Libreria standard Dante: CSV (RFC 4180), in puro Dante.
+# Uso: importa "std/csv.dante"
+#
+# analizza_csv("nome,voto\nAda,30") è successo([["nome", "voto"],
+# ["Ada", "30"]]). Campi quotati con virgolette doppie ("" dentro un
+# campo quotato è una virgoletta), a-capo dentro i campi quotati,
+# fini riga CRLF, LF o CR, ultima riga anche senza a-capo.
+# Scelte dichiarate: un a-capo finale non crea una riga in più; una
+# riga vuota in mezzo è una riga con un solo campo vuoto; il testo
+# vuoto è zero righe. Stretto: virgolette dentro un campo non quotato
+# e caratteri dopo la virgoletta di chiusura sono errori esito con il
+# numero di riga fisica, non testo letterale come in Excel.
+# serializza_csv quota solo dove serve e termina ogni riga con LF;
+# una riga senza campi non è rappresentabile e diventa un campo vuoto.
+
+# Analizza un CSV con separatore a scelta (un solo carattere, diverso
+# da virgolette e a-capo): analizza_csv_con("a;b", ";").
+pubblica funzione analizza_csv_con(testo_da_analizzare: testo, separatore: testo) -> esito[lista[lista[testo]]] {
+    se lunghezza(separatore) != 1 o separatore == "\"" o separatore == "\n" o separatore == "\r" {
+        restituisci errore("separatore CSV non valido: deve essere un singolo carattere diverso da virgolette e a-capo")
+    }
+    caratteri: lista[testo] = []
+    per carattere in testo_da_analizzare {
+        aggiungi(caratteri, carattere)
+    }
+    righe: lista[lista[testo]] = []
+    riga: lista[testo] = []
+    pezzi: lista[testo] = []
+    in_quotato = falso
+    dopo_quotato = falso
+    campo_iniziato = falso
+    riga_fisica = 1
+    indice = 0
+    mentre indice < lunghezza(caratteri) {
+        carattere = caratteri[indice]
+        se in_quotato {
+            se carattere == "\"" {
+                se indice + 1 < lunghezza(caratteri) e caratteri[indice + 1] == "\"" {
+                    aggiungi(pezzi, "\"")
+                    indice += 2
+                } altrimenti {
+                    in_quotato = falso
+                    dopo_quotato = vero
+                    indice += 1
+                }
+            } altrimenti {
+                aggiungi(pezzi, carattere)
+                se carattere == "\n" {
+                    riga_fisica += 1
+                }
+                indice += 1
+            }
+        } altrimenti se carattere == separatore {
+            aggiungi(riga, _unisci(pezzi, ""))
+            pezzi = []
+            campo_iniziato = falso
+            dopo_quotato = falso
+            indice += 1
+        } altrimenti se carattere == "\n" o carattere == "\r" {
+            # fine riga CRLF, LF o CR; dopo un campo quotato è lecita
+            aggiungi(riga, _unisci(pezzi, ""))
+            pezzi = []
+            aggiungi(righe, riga)
+            riga = []
+            campo_iniziato = falso
+            dopo_quotato = falso
+            se carattere == "\r" e indice + 1 < lunghezza(caratteri) e caratteri[indice + 1] == "\n" {
+                indice += 2
+            } altrimenti {
+                indice += 1
+            }
+            riga_fisica += 1
+        } altrimenti se dopo_quotato {
+            restituisci errore("CSV non valido a riga " + testo(riga_fisica) + ": caratteri dopo la virgoletta di chiusura")
+        } altrimenti se carattere == "\"" {
+            se campo_iniziato {
+                restituisci errore("CSV non valido a riga " + testo(riga_fisica) + ": virgolette in un campo non quotato")
+            }
+            in_quotato = vero
+            campo_iniziato = vero
+            indice += 1
+        } altrimenti {
+            aggiungi(pezzi, carattere)
+            campo_iniziato = vero
+            indice += 1
+        }
+    }
+    se in_quotato {
+        restituisci errore("CSV non valido a riga " + testo(riga_fisica) + ": campo quotato non chiuso")
+    }
+    se campo_iniziato o dopo_quotato o lunghezza(riga) > 0 {
+        aggiungi(riga, _unisci(pezzi, ""))
+        aggiungi(righe, riga)
+    }
+    restituisci successo(righe)
+}
+
+# Analizza un CSV con la virgola come separatore.
+pubblica funzione analizza_csv(testo_da_analizzare: testo) -> esito[lista[lista[testo]]] {
+    restituisci analizza_csv_con(testo_da_analizzare, ",")
+}
+
+funzione campo_csv(campo: testo, solo_campo: booleano) -> testo {
+    serve_quotare = solo_campo e campo == ""
+    per carattere in campo {
+        se carattere == "," o carattere == "\"" o carattere == "\n" o carattere == "\r" {
+            serve_quotare = vero
+        }
+    }
+    se non serve_quotare {
+        restituisci campo
+    }
+    pezzi: lista[testo] = ["\""]
+    per carattere in campo {
+        se carattere == "\"" {
+            aggiungi(pezzi, "\"\"")
+        } altrimenti {
+            aggiungi(pezzi, carattere)
+        }
+    }
+    aggiungi(pezzi, "\"")
+    restituisci _unisci(pezzi, "")
+}
+
+# Serializza righe di campi in CSV: quoting minimo, ogni riga
+# terminata da LF. serializza_csv([["a", "b,c"]]) è "a,\"b,c\"\n".
+pubblica funzione serializza_csv(righe: lista[lista[testo]]) -> testo {
+    pezzi: lista[testo] = []
+    per riga in righe {
+        campi: lista[testo] = []
+        per campo in riga {
+            aggiungi(campi, campo_csv(campo, lunghezza(riga) == 1))
+        }
+        aggiungi(pezzi, _unisci(campi, ",") + "\n")
+    }
+    restituisci _unisci(pezzi, "")
+}
+
+# CSV con la prima riga come intestazioni: ogni riga successiva
+# diventa un dizionario intestazione -> campo. Intestazioni duplicate
+# o righe con un numero di campi diverso sono errori esito (la riga
+# citata è quella logica: le intestazioni sono la riga 1).
+pubblica funzione csv_con_intestazioni(testo_da_analizzare: testo) -> esito[lista[dizionario[testo, testo]]] {
+    righe = prova analizza_csv(testo_da_analizzare)
+    se lunghezza(righe) == 0 {
+        restituisci errore("CSV senza intestazioni: il testo è vuoto")
+    }
+    intestazioni = righe[0]
+    viste: dizionario[testo, booleano] = {}
+    per intestazione in intestazioni {
+        se contiene(viste, intestazione) {
+            restituisci errore("CSV non valido: intestazione duplicata \"" + intestazione + "\"")
+        }
+        viste[intestazione] = vero
+    }
+    risultato: lista[dizionario[testo, testo]] = []
+    indice = 1
+    mentre indice < lunghezza(righe) {
+        riga = righe[indice]
+        se lunghezza(riga) != lunghezza(intestazioni) {
+            restituisci errore("CSV non valido a riga " + testo(indice + 1) + ": attesi " + testo(lunghezza(intestazioni)) + " campi, trovati " + testo(lunghezza(riga)))
+        }
+        voce: dizionario[testo, testo] = {}
+        colonna = 0
+        mentre colonna < lunghezza(intestazioni) {
+            voce[intestazioni[colonna]] = riga[colonna]
+            colonna += 1
+        }
+        aggiungi(risultato, voce)
+        indice += 1
+    }
+    restituisci successo(risultato)
+}

@@ -10,7 +10,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const {
   eseguiDante, formattaDante, analizzaDante, creaServerLSP, generaC, percorsoDaUri,
-  scegliCompilatoreC,
+  UscitaDante, scegliCompilatoreC, ErroreDante,
 } = require('../dante.js');
 
 const RADICE = path.join(__dirname, '..');
@@ -38,8 +38,8 @@ function eseguiStrumenti() {
 
   // ---------- CLI: sottocomandi e compatibilità 0.6 ----------
   prova('cli: versione e --versione', () => {
-    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.1.1');
-    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.1.1');
+    assert.strictEqual(cli(['versione']).stdout.trim(), 'Dante 1.2.0');
+    assert.strictEqual(cli(['--versione']).stdout.trim(), 'Dante 1.2.0');
     assert.strictEqual(cli(['-v']).status, 0);
   });
   prova('cli: aiuto elenca i sottocomandi', () => {
@@ -464,7 +464,10 @@ function eseguiStrumenti() {
         ['costruisci', ok, 'exe', 'extra'],
         ['costruisci', ok, 'exe', '--uscita', 'altro'],
         ['costruisci', ok, '--uscita'], ['costruisci', ok, '--uscita=exe'],
-        ['--json'], [ok, 'extra'], ['esegui', ok, '--'],
+        ['--json'], [ok, 'extra'],
+        // "--" e gli argomenti del programma: solo "esegui", non testa/altri
+        ['testa', '--', 'x'], ['controlla', ok, '--', 'x'],
+        ['costruisci', ok, '--', 'x'], ['versione', '--', 'x'], ['--', 'x'],
       ];
       for (const argomenti of casi) {
         const r = cli(argomenti, { cwd: dir });
@@ -477,6 +480,8 @@ function eseguiStrumenti() {
       assert.strictEqual(cli(['esegui', ok, '--traccia']).status, 0);
       assert.strictEqual(cli([ok, '--traccia']).status, 0);
       assert.strictEqual(cli(['--controlla', '--json', ok]).status, 0);
+      // "--" senza argomenti è valido: argomenti() è la lista vuota
+      assert.strictEqual(cli(['esegui', ok, '--']).status, 0);
       if (haCC) {
         assert.strictEqual(
           cli(['costruisci', ok, '--uscita', path.join(dir, 'via-uscita' + EST_EXE)]).status, 0);
@@ -485,6 +490,230 @@ function eseguiStrumenti() {
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+  prova('cli processo: argomenti dopo --, ambiente, stderr, esci, cartella', () => {
+    const dir = dirTemp();
+    try {
+      const programma = path.join(dir, 'cli.dante');
+      fs.writeFileSync(programma, [
+        'importa "std/processo.dante"',
+        'scrivi argomenti()',
+        'scrivi variabile_ambiente("DANTE_PROVA_CLI")',
+        'scrivi cartella_corrente()',
+        'scrivi_errore("avviso su stderr")',
+        'esci(7)',
+        'scrivi "mai"',
+        '',
+      ].join('\n'));
+      const env = { ...process.env, DANTE_PROVA_CLI: 'dall-ambiente' };
+      // flag Dante dopo -- sono del programma; exit code dal programma
+      let r = cli(['esegui', programma, '--', 'a', '--json', '--traccia'],
+        { cwd: dir, env });
+      assert.strictEqual(r.status, 7, r.stdout + r.stderr);
+      assert.ok(r.stdout.includes('[a, --json, --traccia]'), r.stdout);
+      assert.ok(r.stdout.includes('dall-ambiente'), r.stdout);
+      assert.ok(!r.stdout.includes('mai'), r.stdout);
+      assert.strictEqual(r.stderr.replace(/\r\n/g, '\n'), 'avviso su stderr\n');
+      // cartella corrente: stessa cartella (realpath: /tmp è un symlink su macOS)
+      const cwdStampata = r.stdout.replace(/\r\n/g, '\n').trim().split('\n')[2];
+      const normalizza = (x) => x.replace(/\\/g, '/').toLowerCase();
+      assert.strictEqual(normalizza(cwdStampata),
+        normalizza(fs.realpathSync(dir)));
+      // senza -- nessun argomento; file diretto con -- funziona
+      r = cli(['esegui', programma], { cwd: dir, env });
+      assert.strictEqual(r.status, 7);
+      assert.ok(r.stdout.startsWith('[]'), r.stdout);
+      r = cli([programma, '--', 'solo'], { cwd: dir, env });
+      assert.strictEqual(r.status, 7);
+      assert.ok(r.stdout.includes('[solo]'), r.stdout);
+      // progetto: dante esegui -- a b
+      fs.writeFileSync(path.join(dir, 'dante.toml'),
+        '[progetto]\nnome = "prova-processo"\ningresso = "cli.dante"\n\n[dipendenze]\n');
+      r = cli(['esegui', '--', 'del', 'progetto'], { cwd: dir, env });
+      assert.strictEqual(r.status, 7, r.stdout + r.stderr);
+      assert.ok(r.stdout.includes('[del, progetto]'), r.stdout);
+      // esempio vero esempi/processo.dante: uso su stderr + esci(2)
+      const esempio = path.join(RADICE, 'esempi', 'processo.dante');
+      r = cli(['esegui', esempio], { cwd: dir, env });
+      assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes('uso: processo'), r.stderr);
+      r = cli(['esegui', esempio, '--', 'Ada', 'Grace'], { cwd: dir, env });
+      assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+      assert.ok(r.stdout.includes('Ciao, Ada'), r.stdout);
+      assert.ok(r.stdout.includes('Ciao, Grace'), r.stdout);
+      // nativo: stessi argomenti/ambiente/stderr/codice/cartella
+      if (haCC) {
+        const exe = path.join(dir, 'cli-nativo' + EST_EXE);
+        assert.strictEqual(cli(['costruisci', programma, exe]).status, 0);
+        const nativo = spawnSync(exe, ['a', '--json', '--traccia'],
+          { cwd: dir, env, encoding: 'utf8' });
+        assert.strictEqual(nativo.status, 7, nativo.stdout + nativo.stderr);
+        assert.ok(nativo.stdout.includes('[a, --json, --traccia]'), nativo.stdout);
+        assert.ok(nativo.stdout.includes('dall-ambiente'), nativo.stdout);
+        assert.strictEqual(nativo.stderr.replace(/\r\n/g, '\n'),
+          'avviso su stderr\n');
+        const cwdNativa = nativo.stdout.replace(/\r\n/g, '\n').trim().split('\n')[2];
+        assert.strictEqual(normalizza(cwdNativa), normalizza(fs.realpathSync(dir)));
+        // statistiche memoria anche uscendo con esci()
+        const stats = spawnSync(exe, [], {
+          cwd: dir, encoding: 'utf8',
+          env: { ...env, DANTE_STATISTICHE_MEMORIA: '1' },
+        });
+        assert.strictEqual(stats.status, 7);
+        assert.ok(/allocazioni vive: \d+/.test(stats.stderr), stats.stderr);
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('processo API: UscitaDante tipizzata, ambiente e argomenti in eseguiDante', () => {
+    const righe = [];
+    const errori = [];
+    let uscita = null;
+    try {
+      eseguiDante([
+        'importa "std/processo.dante"',
+        'scrivi argomenti(), variabile_ambiente("X")',
+        'scrivi_errore("ops")',
+        'esci(3)',
+      ].join('\n'), {
+        scrivi: (t) => righe.push(t),
+        scriviErrore: (t) => errori.push(t),
+        argomenti: ['a\0b', 'c'],
+        ambiente: { X: 'valore\0con-nul' },
+      });
+    } catch (e) { uscita = e; }
+    assert.ok(uscita instanceof UscitaDante, String(uscita));
+    assert.strictEqual(uscita.codiceUscita, 3);
+    // NUL in argomenti/ambiente diventa U+FFFD (C-09)
+    assert.deepStrictEqual(righe, ['[a\uFFFDb, c] valore\uFFFDcon-nul']);
+    assert.deepStrictEqual(errori, ['ops']);
+    // ambiente esplicito vuoto: niente, anche se il processo ce l'ha
+    assert.deepStrictEqual(eseguiDante(
+      'importa "std/processo.dante"\nscrivi variabile_ambiente("PATH")',
+      { ambiente: {} }), ['niente']);
+    // esci con codice invalido: errore Dante posizionato, non uscita
+    assert.throws(() => eseguiDante(
+      'importa "std/processo.dante"\nesci(-1)'),
+      /esci\(\) vuole un codice intero tra 0 e 255, non -1/);
+  });
+
+  prova('processo API: opzioni eseguiDante validate, niente coercizioni', () => {
+    const programma = 'importa "std/processo.dante"\nscrivi argomenti(), variabile_ambiente("X")';
+    // forme valide: default, vuote, limitePassi 0 e Infinity (nessun limite)
+    assert.deepStrictEqual(eseguiDante(programma,
+      { argomenti: [], ambiente: {}, limitePassi: 0 }), ['[] niente']);
+    assert.deepStrictEqual(eseguiDante(programma,
+      { argomenti: ['a'], ambiente: { X: '' }, limitePassi: Infinity }),
+      ['[a] ']);
+    assert.deepStrictEqual(eseguiDante('scrivi 1', { limitePassi: 100 }), ['1']);
+    const invalidi = [
+      [null, /opzioni di eseguiDante devono essere un oggetto/],
+      [{ argomenti: 'abc' }, /opzioni\.argomenti deve essere una lista di testi/],
+      [{ argomenti: ['a', 2] }, /opzioni\.argomenti\[1\] deve essere un testo/],
+      [{ argomenti: null }, /opzioni\.argomenti deve essere una lista di testi/],
+      [{ scriviErrore: 'stderr' }, /opzioni\.scriviErrore deve essere una funzione/],
+      [{ scrivi: 1 }, /opzioni\.scrivi deve essere una funzione/],
+      [{ chiedi: 'domanda' }, /opzioni\.chiedi deve essere una funzione/],
+      [{ ambiente: 'X=1' }, /opzioni\.ambiente deve essere un oggetto nome -> testo/],
+      [{ ambiente: ['X'] }, /opzioni\.ambiente deve essere un oggetto nome -> testo/],
+      [{ ambiente: { X: 1 } }, /opzioni\.ambiente\["X"\] deve essere un testo/],
+      [{ ambiente: { X: null } }, /opzioni\.ambiente\["X"\] deve essere un testo/],
+      [{ limitePassi: -1 }, /opzioni\.limitePassi deve essere un intero >= 0 oppure Infinity/],
+      [{ limitePassi: 1.5 }, /opzioni\.limitePassi deve essere un intero >= 0 oppure Infinity/],
+      [{ limitePassi: NaN }, /opzioni\.limitePassi deve essere un intero >= 0 oppure Infinity/],
+      [{ limitePassi: '10' }, /opzioni\.limitePassi deve essere un intero >= 0 oppure Infinity/],
+      [{ limitePassi: -Infinity }, /opzioni\.limitePassi deve essere un intero >= 0 oppure Infinity/],
+    ];
+    for (const [opzioni, atteso] of invalidi)
+      assert.throws(() => eseguiDante(programma, opzioni),
+        (e) => e instanceof ErroreDante && atteso.test(e.message),
+        JSON.stringify(opzioni));
+  });
+
+  prova('cli processo: testa con esci(0) passa, esci(2) fallisce', () => {
+    const dir = dirTemp();
+    try {
+      const ok = path.join(dir, 'ok.dante');
+      fs.writeFileSync(ok, 'importa "std/processo.dante"\nverifica(vero, "x")\nesci(0)\n');
+      let r = cli(['testa', ok]);
+      assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+      assert.ok(r.stdout.includes('PASS ok.dante'), r.stdout);
+      const ko = path.join(dir, 'ko.dante');
+      fs.writeFileSync(ko, 'importa "std/processo.dante"\nesci(2)\n');
+      r = cli(['testa', ko]);
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.ok(r.stdout.includes('uscita con codice 2'), r.stdout);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('compilatore C: selezione DANTE_CC/CC, POSIX cc, Windows cc/gcc/clang', () => {
+    // ogni candidato è sondato: DANTE_CC non funzionante è scartato
+    // (campo scartati, avviso in compilaNativo) e si ripiega sul vero
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: { DANTE_CC: '/x/cc', CC: 'gcc' },
+        piattaforma: 'win32', prova: (nome) => nome === 'gcc' }),
+      { compilatore: 'gcc', tentati: ['/x/cc', 'gcc'], scartati: ['/x/cc'] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: { DANTE_CC: '/x/cc' },
+        piattaforma: 'win32', prova: (nome) => nome === '/x/cc' }),
+      { compilatore: '/x/cc', tentati: ['/x/cc'], scartati: [] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: { CC: 'clang' }, piattaforma: 'win32',
+        prova: (nome) => nome === 'clang' }),
+      { compilatore: 'clang', tentati: ['clang'], scartati: [] });
+    // ordine cc, gcc, clang con sonda --version, su ogni piattaforma
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: {}, piattaforma: 'linux',
+        prova: (nome) => nome === 'cc' }),
+      { compilatore: 'cc', tentati: ['cc'], scartati: [] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
+        prova: (nome) => nome === 'gcc' }),
+      { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
+        prova: (nome) => nome === 'clang' }),
+      { compilatore: 'clang', tentati: ['cc', 'gcc', 'clang'],
+        scartati: ['cc', 'gcc'] });
+    assert.deepStrictEqual(
+      scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
+        prova: () => false }),
+      { compilatore: null, tentati: ['cc', 'gcc', 'clang'],
+        scartati: ['cc', 'gcc', 'clang'] });
+  });
+
+  prova('compilatore C: sonda vera richiede stato 0 e timeout', () => {
+    if (process.platform === 'win32') {
+      console.log('   SKIP sonda compilatore finto: script POSIX');
+      return 'SKIP';
+    }
+    const dir = dirTemp();
+    const percorsoPrima = process.env.PATH;
+    try {
+      // cc omonimo che fallisce, gcc che risponde: deve scegliere gcc
+      // (prima bastava che cc esistesse, stato di uscita ignorato)
+      fs.writeFileSync(path.join(dir, 'cc'), '#!/bin/sh\nexit 1\n');
+      fs.writeFileSync(path.join(dir, 'gcc'),
+        '#!/bin/sh\necho gcc-finto 1.0\n');
+      fs.chmodSync(path.join(dir, 'cc'), 0o755);
+      fs.chmodSync(path.join(dir, 'gcc'), 0o755);
+      process.env.PATH = dir + path.delimiter + percorsoPrima;
+      assert.deepStrictEqual(
+        scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32' }),
+        { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
+      // cc che si blocca: timeout della sonda, si passa oltre
+      fs.writeFileSync(path.join(dir, 'cc'), '#!/bin/sh\nsleep 5\n');
+      const inizio = Date.now();
+      assert.deepStrictEqual(
+        scegliCompilatoreC({ ambiente: {}, piattaforma: 'win32',
+          timeoutSonda: 200 }),
+        { compilatore: 'gcc', tentati: ['cc', 'gcc'], scartati: ['cc'] });
+      assert.ok(Date.now() - inizio < 4000, 'sonda senza timeout');
+    } finally {
+      process.env.PATH = percorsoPrima;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   prova('cli D-03: costruisci rifiuta sorgente e file esistenti', () => {
     if (!haCC) { console.log('   SKIP nativo: cc non disponibile'); return 'SKIP'; }
     const dir = dirTemp();
@@ -621,6 +850,7 @@ function eseguiStrumenti() {
     const risposte = {
       'ciao-mondo.dante': ['Tushi'], 'voto.dante': ['24'],
       'tabellina.dante': ['7'], 'indovina.dante': null,
+      'processo.dante': null, // esempio CLI: provato con argomenti sotto
     };
     for (const f of fileEsempi) {
       const sorgente = fs.readFileSync(path.join(RADICE, 'esempi', f), 'utf8');
@@ -640,13 +870,12 @@ function eseguiStrumenti() {
     }
   });
   prova('formatta: esempi formattati passano il nativo (conformità)', () => {
-    const cc = spawnSync(scegliCompilatoreC().compilatore || 'cc', ['--version']);
-    if (cc.error) { console.log('   SKIP nativo: cc non disponibile'); return 'SKIP'; }
+    if (!haCC) { console.log('   SKIP nativo: compilatore C non disponibile'); return 'SKIP'; }
     const dir = dirTemp();
     try {
       const risposte = { 'ciao-mondo.dante': ['Tushi'], 'voto.dante': ['24'], 'tabellina.dante': ['7'] };
       for (const f of fileEsempi) {
-        if (f === 'indovina.dante') continue;
+        if (f === 'indovina.dante' || f === 'processo.dante') continue;
         const sorgente = fs.readFileSync(path.join(RADICE, 'esempi', f), 'utf8');
         const formattato = formattaDante(sorgente, f);
         let i = 0;
@@ -654,11 +883,11 @@ function eseguiStrumenti() {
           { chiedi: () => (risposte[f] || [])[i++] ?? '' });
         const base = path.join(dir, f.replace('.dante', ''));
         fs.writeFileSync(base + '.c', generaC(formattato, f));
-        const compilazione = spawnSync(scegliCompilatoreC().compilatore || 'cc',
-          ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-o', base, base + '.c', '-lm'],
+        const compilazione = spawnSync(scegliCompilatoreC().compilatore,
+          ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-o', base + EST_EXE, base + '.c', '-lm'],
           { encoding: 'utf8' });
         assert.strictEqual(compilazione.status, 0, `${f}: ${compilazione.stderr}`);
-        const esecuzione = spawnSync(base, [],
+        const esecuzione = spawnSync(base + EST_EXE, [],
           { input: (risposte[f] || []).join('\n') + '\n', encoding: 'utf8' });
         // chiedi stampa la domanda su stdout nel nativo: si confronta la coda
         for (const riga of atteso)
@@ -731,6 +960,21 @@ function eseguiStrumenti() {
       assert.strictEqual(cli(['formatta', '--scrivi', file]).status, 0);
       assert.strictEqual(fs.readFileSync(file, 'utf8'), 'x = 1\nscrivi x\n');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('D formatta/analizza: costante e come conservati, nome maiuscolo conforme', () => {
+    const codice = 'pubblica costante LIMITE: numero = 100\n' +
+      'importa "std/testo.dante" come testo\n' +
+      'pubblica importa "std/matematica.dante" come matematica\n' +
+      'scrivi LIMITE, testo.maiuscolo("ciao")\n';
+    assert.strictEqual(formattaDante(codice), codice);
+    assert.strictEqual(formattaDante(formattaDante(codice)), codice);
+    // LIMITE maiuscolo è conforme per una costante; NomeMisto no
+    const avvisi = analizzaDante(
+      'costante LIMITE = 100\ncostante NomeMisto = 1\nscrivi LIMITE, NomeMisto\n');
+    assert.ok(!avvisi.some((a) => a.messaggio.includes('"LIMITE"')), JSON.stringify(avvisi));
+    assert.ok(avvisi.some((a) => a.codice === 'nome-non-conforme' &&
+      a.messaggio.includes('NomeMisto')));
   });
 
   // ---------- linter ----------
@@ -955,6 +1199,73 @@ function eseguiStrumenti() {
       .some((a) => a.codice === 'variabile-non-usata'));
   });
 
+  prova('D avvisi: primitive _ deprecate, mappa completa, libreria esente', () => {
+    const { MAPPA_PRIMITIVE } = require('../src/analizza.js');
+    const { INCORPORATE } = require('../src/tipi.js');
+    // mappa completa: ogni primitiva _nome ha wrapper pubblico suggerito
+    for (const nome of INCORPORATE.filter((n) => n.startsWith('_')))
+      assert.ok(MAPPA_PRIMITIVE[nome], `manca wrapper per ${nome}`);
+    const avvisi = analizzaDante('scrivi _maiuscolo("ciao"), _ordina([2, 1])\n');
+    assert.strictEqual(avvisi.length, 2, JSON.stringify(avvisi));
+    assert.ok(avvisi.every((a) => a.codice === 'deprecato' && a.severita === 'avviso'));
+    assert.ok(avvisi[0].messaggio.includes('importa "std/testo.dante" e usa maiuscolo(...)'));
+    assert.ok(avvisi[1].messaggio.includes('ordina_numeri/ordina_testi'));
+    // wrapper pubblico: nessun avviso; libreria analizzata diretta: esente
+    assert.deepStrictEqual(analizzaDante(
+      'importa "std/testo.dante"\nscrivi maiuscolo("ciao")\n'), []);
+    const percorsoLibreria = path.join(RADICE, 'libreria', 'testo.dante');
+    assert.deepStrictEqual(analizzaDante(
+      fs.readFileSync(percorsoLibreria, 'utf8'), percorsoLibreria), []);
+  });
+
+  prova('D avvisi: nome solo transitivo deprecato, diretto pulito', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-transitivo-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'base.dante'),
+        'pubblica funzione valore() -> numero { restituisci 7 }\n');
+      fs.writeFileSync(path.join(dir, 'mezzo.dante'),
+        'importa "base.dante"\n' +
+        'pubblica funzione doppio() -> numero { restituisci valore() * 2 }\n');
+      const principale = path.join(dir, 'principale.dante');
+      const avvisi = analizzaDante(
+        'importa "mezzo.dante"\nscrivi doppio(), valore()\n', principale);
+      assert.strictEqual(avvisi.length, 1, JSON.stringify(avvisi));
+      assert.strictEqual(avvisi[0].codice, 'deprecato');
+      assert.ok(avvisi[0].messaggio.includes(
+        '"valore" arriva da base.dante importato da mezzo.dante'));
+      assert.ok(avvisi[0].messaggio.includes('importa direttamente "base.dante"'));
+      // import diretto dello stesso nome: nessun avviso
+      assert.deepStrictEqual(analizzaDante(
+        'importa "mezzo.dante"\nimporta "base.dante"\nscrivi doppio(), valore()\n',
+        principale), []);
+      // alias incapsula: nessun nome transitivo disponibile
+      assert.deepStrictEqual(analizzaDante(
+        'importa "mezzo.dante" come m\nscrivi m.doppio()\n', principale), []);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  prova('D avvisi: scope-blocco per blocco, per e cattura usati fuori', () => {
+    const positivi = [
+      'se vero { y = 1 }\nscrivi y\n',
+      'per i in [1, 2] { scrivi i }\nscrivi i\n',
+      'x: forse numero = 5\nscegli x { caso c { scrivi c } caso niente { scrivi 0 } }\nscrivi c\n',
+      'funzione f() -> numero { se vero { y = 1 } restituisci y }\nscrivi f()\n',
+    ];
+    for (const codice of positivi) {
+      const avvisi = analizzaDante(codice);
+      assert.ok(avvisi.some((a) => a.codice === 'scope-blocco'),
+        `${codice} -> ${JSON.stringify(avvisi)}`);
+    }
+    const puliti = [
+      'y = 0\nse vero { y = 1 }\nscrivi y\n',
+      'i = 0\nper i in [1, 2] { scrivi i }\nscrivi i\n',
+      'se vero { y = 1\n    scrivi y }\n',
+      'c = 0\nx: forse numero = 5\nscegli x { caso c { scrivi c } caso niente { scrivi 0 } }\nscrivi c\n',
+    ];
+    for (const codice of puliti)
+      assert.deepStrictEqual(analizzaDante(codice), [], codice);
+  });
+
   prova('lsp D-25: hover/completion per tutti i nomi std, selectionRange sul nome', () => {
     const { DESCRIZIONI } = require('../src/lsp.js');
     const { NOMI_STD } = require('../src/analizza.js');
@@ -962,7 +1273,7 @@ function eseguiStrumenti() {
     const pubblici = [];
     for (const file of fs.readdirSync(path.join(RADICE, 'libreria'))) {
       const testo = fs.readFileSync(path.join(RADICE, 'libreria', file), 'utf8');
-      for (const m of testo.matchAll(/^pubblica (?:funzione )?([a-z_][a-z0-9_]*)/gm))
+      for (const m of testo.matchAll(/^pubblica (?:funzione |enumerazione |struttura )?([A-Za-z_][A-Za-z0-9_]*)/gm))
         pubblici.push([`std/${file}`, m[1]]);
     }
     assert.ok(pubblici.length >= 40, `pubblici std: ${pubblici.length}`);

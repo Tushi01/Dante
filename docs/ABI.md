@@ -27,7 +27,8 @@ struct DanteOggetto {
     union {
         char* testo;  /* UTF-8, NUL-terminato, immutabile */
         struct { DanteValore* elementi; size_t lunghezza; size_t capacita; } lista;
-        struct { DanteValore *chiavi, *valori; size_t lunghezza, capacita; } dizionario;
+        struct { DanteValore *chiavi, *valori; size_t lunghezza, capacita;
+                 size_t *indici, capacita_indici; uint64_t seme_indici; } dizionario;
         struct { const char* nome; const char** nomi_campi;
                  DanteValore* campi; size_t numero_campi; } struttura;
         struct { const char* nome_tipo; const char* nome_variante; int indice;
@@ -43,7 +44,7 @@ struct DanteOggetto {
 | `testo` | `tipo=TESTO`, oggetto con buffer UTF-8 immutabile |
 | `booleano` | `tipo=BOOLEANO`, `v.booleano` 0/1 |
 | `lista[T]` | `tipo=LISTA`, oggetto condiviso tra alias; elementi `DanteValore` |
-| `dizionario[K, V]` | `tipo=DIZIONARIO`, coppie chiave/valore in ordine di inserimento |
+| `dizionario[K, V]` | `tipo=DIZIONARIO`, coppie chiave/valore in ordine di inserimento; oltre 16 chiavi un indice hash aperto (chiave → posizione, seme per dizionario) rende ricerca/inserimento O(1) ammortizzati senza cambiare l'ordine |
 | `struttura` | `tipo=STRUTTURA`, array di campi + nomi statici |
 | `enumerazione` | `tipo=ENUMERAZIONE`, indice variante + valori portati |
 | `forse T` | `tipo=FORSE`; oggetto nullo = niente, altrimenti contenitore con il valore `T` |
@@ -60,8 +61,13 @@ tipizzate della IR accedono direttamente al campo giusto.
   argomenti per valore da sinistra a destra, risultato per valore
   (anche le funzioni `niente` restituiscono un `DanteValore` niente).
   Prototipi emessi prima delle definizioni: ricorsione mutua ammessa.
-- Il corpo del programma è `dante_principale(void)`; `main` semina `rand()`
-  con `time(NULL)`, lo chiama e restituisce 0.
+- Il corpo del programma è `dante_principale(void)`; `main` è sempre
+  `int main(int argc, char** argv)` (anche se il programma non importa
+  `std/processo.dante`): registra `argc`/`argv` per `argomenti()`,
+  semina `rand()` con `time(NULL)`, chiama `dante_principale` e
+  restituisce 0. Su Windows `argomenti()` rilegge la riga di comando
+  wide (`CommandLineToArgvW` → UTF-8, ripiego sugli argv ANSI se la
+  conversione fallisce).
 - Variabili globali: `static DanteValore dg_nome;` (zero = niente),
   inizializzate ai valori predefiniti all'inizio di `dante_principale`
   nell'ordine di dichiarazione (moduli inclusi, uniti prima della IR;
@@ -87,6 +93,11 @@ tipizzate della IR accedono direttamente al campo giusto.
   standard inclusi, come l'interprete via CLI), altrimenti
   `Errore: Riga R, colonna C: ...` (memoria esaurita senza posizione),
   blocchi registrati liberati, `exit(1)`. Successo: exit code 0.
+  `esci(codice)` di `std/processo.dante` (intero 0..255, altrimenti
+  errore runtime con posizione ed `exit(1)`): flush di stdout/stderr,
+  statistiche memoria se `DANTE_STATISTICHE_MEMORIA` è impostata (come
+  a fine `main`), blocchi registrati liberati, `exit(codice)` senza
+  svolgere gli scope.
 
 ## Runtime e memoria
 
@@ -107,8 +118,14 @@ controllati prima dell'operazione.
 
 `node dante.js --compila programma.dante [eseguibile]` genera
 `<eseguibile>.c` (deterministico: stesso sorgente → stesso C) e lo compila
-con `$DANTE_CC` o `$CC`, poi `cc`/`gcc`/`clang` provati in ordine (un valore configurato non funzionante è segnalato e ignorato se un compilatore vero esiste):
+con `$DANTE_CC` o `$CC`, poi `cc`/`gcc`/`clang` provati in ordine (un valore configurato non funzionante è segnalato e ignorato se un compilatore vero esiste)
+provati in ordine su Windows:
 `-std=c11 -O2 -Wall -Wextra -Wno-infinite-recursion -o <exe> <exe>.c -lm`.
-Compilatore assente o fallito: diagnostica italiana, output del
-compilatore mostrato, sorgente C conservato, exit code 1.
-Verificato su Linux (gcc 13) e su macOS (clang, CI 2026-12-24). Windows: **NOT TESTED**.
+Compilatore assente o fallito: diagnostica italiana (con i compilatori
+provati), output del compilatore mostrato, sorgente C conservato, exit
+code 1. Il runtime Windows usa le API wide (`FindFirstFileW`,
+`CreateDirectoryW`, `DeleteFileW`, `Sleep`, `GetEnvironmentVariableW`,
+`GetCurrentDirectoryW`, `_wfopen`) convertite in UTF-8, con
+`WIN32_LEAN_AND_MEAN` e `NOMINMAX`; MSVC non è supportato.
+Verificato su Linux (gcc 13) e su macOS (clang, CI 2026-12-24).
+Windows: **in verifica in CI su questo branch, NOT TESTED in locale**.

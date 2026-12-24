@@ -3,8 +3,8 @@
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.1. Versione linguaggio/strumenti: 1.1.1**
-(`dante versione` stampa `Dante 1.1.1`). La 1.1 chiude il buco di
+**Versione specifica: 1.2. Versione linguaggio/strumenti: 1.2.0**
+(`dante versione` stampa `Dante 1.2.0`). La 1.1 chiude il buco di
 soundness A1 con un'eccezione di compatibilità dichiarata
 (`docs/COMPATIBILITA.md`): programmi che mescolavano tipi attraverso
 alias di contenitori vuoti, prima accettati per errore, ora sono
@@ -34,15 +34,23 @@ attiva e verde su tutti e 6 i job (ubuntu/macos/windows × Node 20/22)
 il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite completa verde sulle tre
 piattaforme, installazione verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
-strumenti sono testati, la compilazione nativa resta **NOT TESTED**
-(vedi sotto e `docs/LIMITI.md`). 1.1.1 è la versione corrente (consolidamento; minor A1 in 1.1.0, vedi CHANGELOG).
+strumenti sono testati; la compilazione nativa Windows (runtime Win32
+wide) è **in verifica in CI su questo branch** e non è ancora dichiarata
+supportata (vedi sotto e `docs/LIMITI.md`). 1.2.0 è la versione
+corrente (minor additiva: processo, JSON/CSV, costanti contestuali,
+alias di modulo `come` con ri-esportazione, avvisi linter
+`deprecato`/`scope-blocco`; consolidamento 1.1.1 e minor A1 in 1.1.0,
+vedi CHANGELOG).
 
 ## Grammatica
 
 ```ebnf
 programma     := { istruzione }
-istruzione    := "importa" TESTO
-               | "pubblica" (funzione | struttura | enumerazione | assegnazione)
+istruzione    := "importa" TESTO [ "come" NOME ]
+               | "pubblica" "importa" TESTO [ "come" NOME ]   (* ri-esportazione *)
+               | "pubblica" (funzione | struttura | enumerazione | assegnazione
+                             | "costante" NOME [ ":" tipo ] "=" espressione)
+               | "costante" NOME [ ":" tipo ] "=" espressione  (* contestuale *)
                | "struttura" NOME "{" { NOME ":" tipo } "}"
                | "enumerazione" NOME "{" { NOME [ "(" tipo { "," tipo } ")" ] } "}"
                | "scegli" espressione "{" { caso } "}"
@@ -62,7 +70,8 @@ istruzione    := "importa" TESTO
                | espressione
 caso          := "caso" modello blocco | "altrimenti" blocco
 modello       := NUMERO | "-" NUMERO | TESTO | "vero" | "falso" | "niente"
-               | NOME "." NOME [ "(" [ NOME { "," NOME } ] ")" ]
+               | NOME { "." NOME } "." NOME [ "(" [ NOME { "," NOME } ] ")" ]
+                 (* Enumerazione.Variante o alias.Enumerazione.Variante *)
                | ("successo" | "errore") "(" NOME ")"
                | NOME
 destinazione  := NOME { "." NOME | "[" espressione "]" }
@@ -71,7 +80,7 @@ blocco        := "{" { istruzione } "}"
 tipo          := "numero" | "testo" | "booleano" | "niente"
                | "lista" "[" tipo "]" | "forse" tipo   (* forse niente è vietato *)
                | "dizionario" "[" tipo "," tipo "]" | "esito" "[" tipo "]"
-               | NOME [ "." NOME ]   (* struttura/enumerazione, anche di modulo *)
+               | NOME { "." NOME }   (* struttura/enumerazione, anche alias.Tipo *)
 espressione   := o_logico
 o_logico      := e_logico { "o" e_logico }
 e_logico      := confronto { "e" confronto }
@@ -110,6 +119,11 @@ primaria      := NUMERO | TESTO | "vero" | "falso" | "niente" | NOME
   Parole chiave: `se altrimenti mentre ripeti volte per in funzione
   restituisci scrivi chiedi vero falso niente forse e o non salta fermati
   importa pubblica struttura enumerazione scegli caso prova`.
+  `costante` e `come` sono parole **contestuali**, non riservate:
+  `costante` è riconosciuta solo a inizio istruzione nella forma
+  `costante NOME (=|:)` e `come` solo dopo il percorso di `importa`;
+  una variabile o funzione chiamata `costante` (o `come`) resta lecita
+  dove lo era prima (`costante = 5`, `funzione costante() ...`).
   Nomi riservati (non dichiarabili): `lunghezza aggiungi numero testo
   casuale arrotonda oppure booleano lista successo errore chiavi contiene
   rimuovi dizionario esito`.
@@ -359,14 +373,45 @@ scrivi ipotenusa(p.x, p.y), risposta
   dipendenza non può chiamarsi `std`: il nome è riservato alla
   libreria standard.
 - **Visibilità**: solo le dichiarazioni con `pubblica` (funzione,
-  struttura, enumerazione, variabile globale) sono visibili fuori dal
-  modulo. Le altre sono private: rinominate internamente `modulo.nome`,
-  non accessibili né in collisione con altri moduli.
-- **Spazio dei nomi**: i nomi pubblici importati si usano senza prefisso;
-  se due moduli esportano lo stesso nome, o il programma principale lo
-  dichiara, è un errore statico. Una dichiarazione pubblica non può
-  esporre un tipo privato del modulo nella sua firma.
-- Gli import sono transitivi e ogni file si carica **una volta sola**
+  struttura, enumerazione, variabile globale, `pubblica costante`)
+  sono visibili fuori dal modulo. Le altre sono private: non
+  accessibili da fuori in nessun modo — né con il nome piatto, né
+  qualificato indovinando il prefisso interno (`modulo.TipoPrivato` in
+  un'annotazione è un errore statico che dichiara il nome privato in
+  quel modulo), né tramite un alias. Una dichiarazione pubblica non
+  può esporre un tipo privato del modulo nella sua firma.
+- **Spazio dei nomi piatto**: con `importa "modulo.dante"` i nomi
+  pubblici importati si usano senza prefisso; se due moduli esportano
+  lo stesso nome, o il programma principale lo dichiara, è un errore
+  statico (il messaggio suggerisce l'alias).
+- **Alias di modulo**: `importa "modulo.dante" come nome` non porta
+  nessun nome nello spazio piatto: si usa l'accesso qualificato
+  `nome.funzione()`, `nome.Struttura(campo: ...)`,
+  `nome.Enum.Variante` (anche in `caso nome.Enum.Variante` e nei tipi,
+  es. `p: nome.Punto`, `lista[nome.Punto]`), `nome.costante` e
+  `nome.variabile` pubblica (anche in assegnazione/`+=`; una costante
+  qualificata non è riassegnabile). Così due moduli che esportano lo
+  stesso nome (es. due `massimo`) coesistono. Lo stesso modulo può
+  essere importato sia piatto sia come alias, o con due alias diversi;
+  un alias duplicato, o in conflitto con una dichiarazione o un nome
+  locale del file, è un errore statico italiano. Un accesso
+  qualificato su un nome che non è un alias dichiarato è un errore
+  chiaro che suggerisce `come`. L'alias è contestuale come namespace:
+  `importa "std/testo.dante" come testo` coesiste con la conversione
+  `testo(42)`. Le dipendenze piatte di un modulo importato come alias
+  restano incapsulate: non entrano nello spazio piatto di chi importa.
+- **Ri-esportazione**: `pubblica importa "modulo.dante"` ri-esporta i
+  nomi pubblici del modulo come propri; `pubblica importa
+  "modulo.dante" come nome` ri-esporta il namespace (`facciata.nome.f()`
+  se la facciata è importata come alias, `nome.f()` se è importata
+  piatta). I conflitti tra nomi ri-esportati, propri e alias sono
+  errori statici.
+- Gli import piatti sono transitivi (i nomi pubblici delle dipendenze
+  piatte sono visibili a chi importa) ma l'uso di un nome **solo
+  transitivo** è deprecato: il linter lo avvisa (`deprecato`) e
+  suggerisce l'import diretto o la ri-esportazione; resta funzionante
+  dentro la major 1 (rimozione/restrizione solo in una major, vedi
+  `docs/COMPATIBILITA.md`). Ogni file si carica **una volta sola**
   (import a diamante incluso); i cicli di import sono un errore con la
   catena. Il codice di primo livello di un modulo gira prima di quello di
   chi lo importa, in ordine di import; le funzioni di un modulo leggono
@@ -405,8 +450,22 @@ reale; aggiungerli in modo compatibile è possibile, rimuoverli no.
   Una variabile non può avere il nome di una funzione, e viceversa.
 - La variabile di `per` vive nello scope corrente e dopo il ciclo conserva
   l'ultimo valore; se esisteva già deve avere lo stesso tipo dell'elemento.
-- **Mutabilità**: tutte le variabili sono riassegnabili (stesso tipo);
-  non c'è ancora una forma costante. I testi sono immutabili (`+` crea un
+- **Mutabilità e costanti**: le variabili sono riassegnabili (stesso
+  tipo). `costante nome = espressione` (anche `costante nome: tipo =
+  ...`, locale in funzione, globale, `pubblica costante` in un modulo)
+  dichiara un **legame fisso**: riassegnare il nome, usarlo con
+  `+=`/`-=`/`*=`/`/=`/`%=`, come variabile di `per` o come cattura di
+  `scegli`, ridichiararlo, o assegnarlo dentro una funzione se è una
+  costante globale, è un errore statico italiano posizionato. Il
+  **contenuto resta modificabile**: `costante voti = []` poi
+  `aggiungi(voti, 30)`, `voti[0] += 1` e l'assegnazione a un campo di
+  una struttura costante sono leciti — è fisso il legame, non il
+  valore. Una globale costante si legge dentro le funzioni; un
+  parametro omonimo la nasconde e resta riassegnabile. Lo scope resta
+  funzione/programma: una costante dichiarata in un ramo/ciclo è
+  dichiarata una sola volta nel testo dello scope (in un ciclo
+  l'assegnazione iniziale gira a ogni giro). I testi sono immutabili
+  (`+` crea un
   testo nuovo). Si può assegnare a campo (`p.eta = 21`), a elemento di
   lista (`x[0] = ...`, indice controllato) e a chiave di dizionario
   (`d["a"] = ...`), anche con `+=` ecc.; oggetto e indice/chiave si
@@ -527,22 +586,28 @@ node dante.js costruisci programma.dante [exe] # nativo via C
 Il backend C copre **tutto** il linguaggio di questa versione, moduli
 inclusi (uniti in un unico programma prima della IR). ABI e convenzione
 di chiamata: `docs/ABI.md`; memoria: `docs/MEMORIA.md`. Il compilatore C si
-sceglie con `DANTE_CC` (o `CC`), default `cc`, flag
+sceglie con `DANTE_CC` (o `CC`); senza, `cc` su POSIX e `cc` → `gcc` →
+`clang` su Windows (sonda `--version`, errore italiano con i tentati), flag
 `-std=c11 -O2 -Wall -Wextra -Wno-infinite-recursion ... -lm`; il sorgente
 C generato resta accanto all'eseguibile (`<exe>.c`) ed è deterministico
 (stesso sorgente Dante → stesso C). Se `cc` manca o fallisce, la CLI lo
 dice in italiano, mostra l'output del compilatore ed esce con 1.
 
 Piattaforme: Linux e macOS (clang) verificate con la suite di
-conformità in CI. Windows: il C generato è C11 portabile e
-l'eseguibile prende `.exe` su Windows, ma la compilazione nativa
-resta **NOT TESTED**. La CI multipiattaforma è in
+conformità in CI. Windows: l'eseguibile prende `.exe`, il runtime usa
+le API Win32 wide convertite in UTF-8 (nomi file, argomenti, ambiente,
+cartella corrente; niente codepage ANSI) e la compilazione nativa è
+**in verifica in CI su questo branch**: non è dichiarata supportata
+finché la CI Windows non è verde con i PASS nativi (sanitizer assenti
+su MinGW = SKIP dichiarato e contato). La CI multipiattaforma è in
 `.github/workflows/ci.yml` (ubuntu/macos/windows × Node 20/22,
 aggiunto su GitHub manualmente da Tushi: permesso Workflows assente
 nel push), attiva e verde su tutti e 6 i job il 2026-12-24
 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)), installazione e release deterministica
-incluse. Su Windows `elenca_cartella`/`crea_cartella` nativi sono
-stub che restituiscono errore. MSVC non è supportato.
+incluse. MSVC non è supportato: serve gcc/clang (MinGW su Windows).
+Il `main` C generato è sempre `main(int argc, char** argv)` e registra
+gli argomenti anche se il programma non importa `std/processo.dante`
+(ABI interna in `docs/ABI.md`).
 
 ## Strumenti di sviluppo (0.7)
 
@@ -551,7 +616,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 
 | Comando | Cosa fa | Uscita |
 |---|---|---|
-| `dante esegui [file] [--traccia] [--json]` | interprete; senza file usa l'ingresso di `dante.toml` | 0/1/2 |
+| `dante esegui [file] [--traccia] [--json] [-- argomenti...]` | interprete; senza file usa l'ingresso di `dante.toml`; dopo `--` tutto è del programma (`argomenti()`), anche le flag Dante | 0/1/2, o il codice di `esci(codice)` |
 | `dante controlla [file] [--json]` | sintassi + tipi | 0 ok, 1 errore |
 | `dante costruisci [file] [exe] [--debug] [--uscita exe]` | nativo via C | 0/1 |
 | `dante testa [file|cartella]` | esegue `test/*.dante` del progetto (o un file) | 0, 1 se un test fallisce, 2 se nessun test |
@@ -561,7 +626,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.1.1` | 0 |
+| `dante versione` | `Dante 1.2.0` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti (anche in coda sulla stessa
@@ -570,18 +635,31 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
   Proprietà testate: **idempotente** (`formatta(formatta(x)) ==
   formatta(x)` su esempi e libreria) e **preserva la semantica** (gli
   esempi formattati danno lo stesso output in interprete e nativo).
-- **Linter** (`analizza`, singolo file, non segue gli import; prima
-  controlla i tipi): avvisi italiani con codice stabile —
-  `variabile-non-usata` (anche parametri), `funzione-non-usata`,
-  `codice-irraggiungibile` (dopo `restituisci`/`fermati`/`salta`, un
-  `se`/`scegli` che esce sempre o un `mentre vero` senza `fermati`),
-  `ombra` (parametro o cattura che nasconde un nome esterno),
-  `nome-non-conforme` (variabili/funzioni in `minuscolo_con_trattini`,
-  tipi/varianti con maiuscola iniziale), `import-non-usato` (modulo
-  `std/` importato senza usare nessuno dei suoi nomi). I nomi con
-  prefisso `_`, le dichiarazioni `pubblica`, la variabile di un `per`
-  e le catture di `scegli` sono esenti dalle regole di non-uso. È un'analisi sintattica approssimata per scope
-  funzione/programma, non un'analisi di flusso completa.
+- **Linter** (`analizza`; prima controlla i tipi): avvisi italiani con
+  codice stabile — `variabile-non-usata` (anche parametri e costanti),
+  `funzione-non-usata`, `codice-irraggiungibile` (dopo
+  `restituisci`/`fermati`/`salta`, un `se`/`scegli` che esce sempre o
+  un `mentre vero` senza `fermati`), `ombra` (parametro o cattura che
+  nasconde un nome esterno), `nome-non-conforme`
+  (variabili/funzioni/alias in `minuscolo_con_trattini`, costanti anche
+  `MAIUSCOLO_CON_TRATTINI`, tipi/varianti con maiuscola iniziale),
+  `import-non-usato` (modulo `std/` importato senza usare nessuno dei
+  suoi nomi, o alias mai usato qualificato; `pubblica importa` è
+  esente perché ri-esportare è un uso), `deprecato` (uso di una
+  primitiva interna `_nome` da codice utente, con il suggerimento del
+  wrapper pubblico `std/` da importare; uso di un nome solo transitivo
+  da una dipendenza indiretta, con il suggerimento dell'import
+  diretto), `scope-blocco` (variabile dichiarata dentro un blocco,
+  variabile di `per` o cattura di `scegli` letta fuori dal blocco:
+  oggi è lecito perché lo scope è funzione/programma, l'avviso prepara
+  un eventuale scope di blocco futuro). Gli avvisi `deprecato` e
+  `scope-blocco` seguono gli import nei moduli utente (mai dentro la
+  libreria standard caricata via `std/`); le altre regole guardano il
+  singolo file. I nomi con prefisso `_`, le dichiarazioni `pubblica`,
+  la variabile di un `per` e le catture di `scegli` sono esenti dalle
+  regole di non-uso. È un'analisi sintattica approssimata per scope
+  funzione/programma, non un'analisi di flusso completa. Con avvisi
+  `analizza` esce 1, come per gli altri avvisi.
 - **LSP** (`dante lsp`, JSON-RPC su stdio con framing Content-Length):
   `initialize` (sincronizzazione completa), `didOpen/didChange/didClose`
   con `publishDiagnostics` (errori sintassi/tipi + avvisi linter),
@@ -610,10 +688,34 @@ con prefisso `_` (non API pubbliche, nomi riservati).
 | Modulo | Funzioni pubbliche |
 |---|---|
 | `std/file.dante` | `leggi_file(percorso) -> esito[testo]`, `scrivi_file`, `aggiungi_a_file` (`esito[booleano]`), `esiste(percorso) -> booleano`, `elenca_cartella(percorso) -> esito[lista[testo]]` (nomi ordinati, senza `.`/`..`), `crea_cartella` (un livello; se esiste è successo), `rimuovi_file` (solo file/collegamenti: su una cartella è un errore `esito`, in entrambi i motori) |
-| `std/testo.dante` | `maiuscolo`, `minuscolo`, `taglia_spazi`, `dividi(testo, separatore) -> lista[testo]`, `unisci(lista[testo], separatore)`, `contiene_testo`, `inizia_con`, `finisce_con`, `sostituisci` |
-| `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo` (come `Math.min`/`Math.max`: NaN si propaga, tra `-0` e `+0` il minimo è `-0` e il massimo `+0`), `pavimento`, `soffitto`, `seno`, `coseno` (radianti) |
-| `std/collezioni.dante` | `inverti_numeri/testi`, `ordina_numeri/testi` (crescente, lista nuova), `primo_numero/testo`, `ultimo_numero/testo` (`forse`), `somma_numeri`, `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento` |
-| `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `aspetta(secondi)` (blocca il programma; `aspetta(Infinity)` è un errore runtime, NaN/negativi non aspettano, attese enormi sono clampate uguale nei due motori) |
+| `std/testo.dante` | `maiuscolo`, `minuscolo`, `taglia_spazi`, `dividi(testo, separatore) -> lista[testo]`, `unisci(lista[testo], separatore)`, `contiene_testo`, `inizia_con`, `finisce_con`, `sostituisci`, `codice_carattere(testo) -> numero` (codepoint del primo carattere; vuoto = errore runtime), `carattere_da_codice(numero) -> esito[testo]` (0/NUL, surrogati e fuori range = esito), `numero_da_testo(testo) -> esito[numero]` (grammatica di `numero()` senza fermare il programma), `sottotesto(testo, inizio, lunghezza) -> esito[testo]` (per codepoint, stretto: fuori limiti = esito), `ripeti_testo(testo, volte)`, `riempi_a_sinistra/destra(testo, larghezza, riempimento)` (tetto 100000 di caratteri) |
+| `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo` (come `Math.min`/`Math.max`: NaN si propaga, tra `-0` e `+0` il minimo è `-0` e il massimo `+0`), `pavimento`, `soffitto`, `seno`, `coseno`, `tangente` (radianti), `logaritmo` (naturale: `logaritmo(0)` è `-Infinity`, negativo è NaN) |
+| `std/collezioni.dante` | `inverti_numeri/testi`, `ordina_numeri/testi` (crescente, lista nuova, stabile: gli elementi pari — anche `-0`/`+0` — restano in ordine originale; `NaN` va per ultimo), `primo_numero/testo`, `ultimo_numero/testo` (`forse`), `somma_numeri`, `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento` |
+| `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `ora_millisecondi() -> numero`, `formatta_data_utc(secondi) -> esito[testo]` (ISO 8601 UTC, 1970..9999, fuori intervallo = esito; solo UTC, niente fusi), `aspetta(secondi)` (blocca il programma; `aspetta(Infinity)` è un errore runtime, NaN/negativi non aspettano, attese enormi sono clampate uguale nei due motori) |
+| `std/json.dante` | enumerazione `Json` (`Nullo`, `Vero`, `Falso`, `Numero(numero)`, `Testo(testo)`, `Lista(lista[Json])`, `Oggetto(dizionario[testo, Json])`), `analizza_json(testo) -> esito[Json]` (RFC 8259 stretto, errori con riga/colonna), `serializza_json(Json) -> esito[testo]` (compatto; NaN/Infinity = esito), `json_campo(Json, nome) -> forse Json`, `come_numero/testo/booleano/lista/oggetto(Json) -> forse T` |
+| `std/csv.dante` | `analizza_csv(testo) -> esito[lista[lista[testo]]]`, `analizza_csv_con(testo, separatore)`, `serializza_csv(righe) -> testo` (quoting minimo, LF), `csv_con_intestazioni(testo) -> esito[lista[dizionario[testo, testo]]]` |
+| `std/processo.dante` | `argomenti() -> lista[testo]` (senza nome programma, lista nuova a ogni chiamata), `variabile_ambiente(nome) -> forse testo`, `scrivi_errore(messaggio)` (stderr + fine riga, flush), `esci(codice)` (intero 0..255), `cartella_corrente() -> testo` |
+
+**Processo** (`std/processo.dante`): `argomenti()` è `[]` senza `--`
+nella CLI (`dante esegui programma.dante -- a b`, nel progetto
+`dante esegui -- a b`; `--` è valido solo per `esegui`, non per
+`testa`) e `argv[1..]` nel nativo; nel playground è `[]`.
+`variabile_ambiente` restituisce `niente` se la variabile manca o il
+nome è vuoto/con `=`/con NUL (mai un errore); maiuscole/minuscole del
+nome seguono il sistema operativo. `scrivi_errore` scrive su stderr con
+fine riga e flush immediato (stdout svuotato prima, ordine conservato).
+`esci(codice)` richiede un intero tra 0 e 255: fuori intervallo o non
+intero (NaN incluso) è un errore runtime con posizione (come `dividi` e
+`aspetta`, la posizione può essere dentro il modulo standard); se il
+codice è valido svuota stdout/stderr e termina subito con quel codice,
+senza svolgere gli scope (i valori vivi li libera il registro del
+runtime o il sistema operativo a fine processo). `cartella_corrente()`
+è il percorso assoluto della cartella di lavoro; se non è leggibile è
+un errore runtime con posizione (nel playground non è disponibile).
+Argomenti, valori d'ambiente e cartella corrente seguono la decodifica
+ai confini di input: UTF-8 invalido e NUL diventano U+FFFD in entrambi
+i motori. **Avviare altri processi non è supportato** (niente spawn:
+design separato, vedi `docs/LIMITI.md`).
 
 Semantica e limiti dichiarati: gli errori di file sono **valori `esito`**
 con messaggio italiano deterministico (`non riesco a leggere il file
@@ -626,9 +728,21 @@ seguono la decodifica ai confini di input descritta sopra (UTF-8
 invalido e NUL diventano U+FFFD in entrambi i motori); `scrivi_file`
 scrive il testo Dante così com'è, in UTF-8. Le funzioni
 su collezioni sono tipizzate per elemento (numeri/testi) perché i
-generics utente sono rimandati. `seno`/`coseno`/`radice`/`potenza`
-usano la libm/`Math` della piattaforma: l'ultimo bit può differire tra
-interprete e nativo su valori non esatti.
+generics utente sono rimandati. `seno`/`coseno`/`tangente`/`logaritmo`/
+`radice`/`potenza` usano la libm/`Math` della piattaforma: l'ultimo bit
+può differire tra interprete e nativo su valori non esatti (i domini
+NaN/Infinity sono gli stessi). JSON è stretto RFC 8259: numeri solo
+nella grammatica JSON, escape completi con coppie surrogate, controlli
+sotto U+0020 rifiutati nelle stringhe, contenuto dopo il valore
+rifiutato; limiti dichiarati: annidamento massimo 200 contenitori,
+numeri che traboccano il double rifiutati, `\u0000` rifiutato (il testo
+Dante non contiene NUL), chiavi duplicate: vince l'ultima. La
+serializzazione è compatta con Unicode diretto; `-0` diventa `0`.
+CSV è stretto RFC 4180: virgolette in un campo non quotato e caratteri
+dopo la virgoletta di chiusura sono errori `esito` con riga fisica
+(niente letterale stile Excel); fini riga CRLF/LF/CR, a-capo finale
+senza riga extra, riga vuota in mezzo = un campo vuoto, testo vuoto =
+zero righe. `formatta_data_utc` copre solo UTC 1970..9999.
 
 **Progetti**: `dante.toml` è un sottoinsieme TOML (sezioni `[progetto]`
 con `nome` obbligatorio, `versione`, `ingresso` default
@@ -681,14 +795,16 @@ Verifica: tutti i programmi di conformità compilati con ASan/UBSan/LSan
 in `test/memoria.js`, fallimenti di allocazione simulati a ogni punto,
 zero allocazioni vive a fine programma nei percorsi coperti. Limiti
 dichiarati: i **cicli di riferimenti non vengono raccolti** (restano
-allocati fino a fine processo), annidamenti estremi possono esaurire lo
-stack C nel rilascio ricorsivo, dizionari a ricerca lineare, niente
-thread. Dante dichiara sicurezza di memoria automatica nei percorsi
+allocati fino a fine processo), dizionari con indice hash oltre 16
+chiavi (O(1) ammortizzato, `rimuovi` O(n); `docs/PERFORMANCE.md`),
+niente thread. Dante dichiara sicurezza di memoria automatica nei percorsi
 coperti dai sanitizer, non una prova formale.
 
 Altri limiti: generics definiti dall'utente rimandati (vedi decisione
-sopra), niente classi/metodi, niente rete, niente forma costante.
-Elenco completo e onesto (inclusi NOT TESTED: Windows nativo, firma
-GPG delle release) in `docs/LIMITI.md`.
+sopra), niente classi/metodi, niente rete; scope di blocco e
+visibilità solo-diretta dei moduli restano decisioni future (per ora
+avvisi `scope-blocco`/`deprecato`, semantica invariata).
+Elenco completo e onesto (inclusi NOT TESTED: Windows nativo in
+verifica in CI, firma GPG delle release) in `docs/LIMITI.md`.
 L'interprete è il riferimento semantico per playground e sviluppo;
 la produzione è il nativo.

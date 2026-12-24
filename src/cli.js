@@ -9,7 +9,7 @@
 // 2 uso sbagliato o file sorgente non trovato.
 const { ErroreDante } = require('./errori.js');
 const { controllaTipi } = require('./tipi.js');
-const { eseguiDante, decodificaTestoInput } = require('./interprete.js');
+const { eseguiDante, decodificaTestoInput, UscitaDante } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 const { formattaDante } = require('./formatta.js');
@@ -20,16 +20,19 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.1.1';
-const VERSIONE_NUMERICA = '1.1.1'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.2.0';
+const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
-  dante esegui [programma.dante] [--traccia] [--json]
-                                               esegui con l'interprete
+  dante esegui [programma.dante] [--traccia] [--json] [-- argomenti...]
+                                               esegui con l'interprete; dopo --
+                                               tutto è del programma (anche le
+                                               flag Dante: argomenti() di
+                                               std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
   dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
-                                               compila in nativo via C (cc);
+                                               compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
                                                o file esistenti (ricostruire lo stesso
@@ -52,11 +55,15 @@ Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 Il compilatore C si sceglie con la variabile DANTE_CC (o CC), poi
 provando "cc", "gcc" e "clang": un DANTE_CC non funzionante viene
 segnalato e ignorato se un compilatore vero esiste.
+Gli argomenti del programma si passano solo a "esegui", dopo "--"
+(dante esegui programma.dante -- a b; nel progetto: dante esegui -- a b);
+"testa" non riceve argomenti del programma. Senza "--" argomenti() è [].
 DANTE_LIMITE_PASSI=<n> alza il limite di passi dell'interprete (esegui/testa;
 default 2000000, 0 = nessun limite; spazi ai bordi tollerati, valori
 oltre 2^53 clampati); il nativo non ha limite di passi.
 Codici di uscita: 0 ok, 1 errore del programma/linter/test/compilazione C,
-2 uso sbagliato o file non trovato.`;
+2 uso sbagliato o file non trovato; con esci(codice) di std/processo.dante
+il codice è quello scelto dal programma (intero 0..255).`;
 
 const SOTTOCOMANDI = ['controlla', 'esegui', 'costruisci', 'testa', 'versione',
   'formatta', 'analizza', 'nuovo', 'installa', 'lsp', 'ir', 'aiuto'];
@@ -107,6 +114,19 @@ function scriviStdout(fs, testo) {
       if (e.code === 'EPIPE') process.exit(141); // 128 + SIGPIPE
       return;
     }
+  }
+}
+
+// scrivi_errore (std/processo.dante): scrittura sincrona su stderr,
+// come scriviStdout per stdout; gli errori di scrittura si ignorano
+// (se stderr è chiuso non c'è dove dirlo)
+function scriviStderr(fs, testo) {
+  const buffer = Buffer.from(testo, 'utf8');
+  let scritti = 0;
+  while (scritti < buffer.length) {
+    try {
+      scritti += fs.writeSync(2, buffer, scritti, buffer.length - scritti);
+    } catch { return; }
   }
 }
 
@@ -279,7 +299,7 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const risultato = spawnSync(compilatore, argomenti, { encoding: 'utf8' });
   if (risultato.error) {
     if (risultato.error.code === 'ENOENT')
-      console.error(`Errore: compilatore C non trovato ("${compilatore}"): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
+      console.error(`Errore: compilatore C non trovato ("${compilatore}"; provati: ${scelta.tentati.join(', ')}): installa gcc o clang, oppure imposta DANTE_CC=/percorso/al/compilatore. Il sorgente C generato è in ${fileC}`);
     else
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
@@ -300,9 +320,16 @@ function erroreUso(messaggio) {
   process.exit(2);
 }
 
-// D-09: analizza argv in { posizionali, flag, flagPresenti }; opzioni
-// sconosciute sono un errore d'uso, non vengono ingoiate in silenzio
+// D-09: analizza argv in { posizionali, flag, flagPresenti,
+// argomentiProgramma }; opzioni sconosciute sono un errore d'uso, non
+// vengono ingoiate in silenzio. Il primo "--" separa gli argomenti
+// della CLI da quelli del programma (solo "esegui": argomenti() di
+// std/processo.dante); dopo "--" anche le flag Dante sono del programma.
+// argomentiProgramma è null senza separatore, [] con "--" e basta.
 function leggiArgomenti(argv) {
+  const separatore = argv.indexOf('--');
+  const argomentiProgramma = separatore === -1 ? null : argv.slice(separatore + 1);
+  if (separatore !== -1) argv = argv.slice(0, separatore);
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
@@ -325,7 +352,7 @@ function leggiArgomenti(argv) {
       erroreUso(`opzione non riconosciuta: ${arg}`);
     } else posizionali.push(arg);
   }
-  return { posizionali, flag, flagPresenti };
+  return { posizionali, flag, flagPresenti, argomentiProgramma };
 }
 
 // D-09: per ogni comando, posizionali in eccesso e flag di altri comandi
@@ -334,7 +361,7 @@ function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
   if (extra.length > maxExtra)
     erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
       (etichetta === 'esegui' || /\.dante$/i.test(etichetta)
-        ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
+        ? ' (per passare argomenti al programma usa --: dante esegui programma.dante -- a b)'
         : ''));
   for (const f of flagPresenti)
     if (!flagConsentite.includes(f))
@@ -348,6 +375,10 @@ function avviaCLI(argv) {
   try {
     avviaCLIInterna(argv);
   } catch (e) {
+    // esci(codice) di std/processo.dante: codice del programma, niente
+    // messaggio d'errore (il percorso esegui lo gestisce già; questa è
+    // la rete di sicurezza per ogni altro percorso)
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     // D-10: errori Dante (manifesto, dipendenze, blocco) sempre in
     // italiano, mai stack trace grezzi, anche fuori dal percorso file
     if (e instanceof ErroreDante) {
@@ -361,10 +392,15 @@ function avviaCLI(argv) {
 function avviaCLIInterna(argv) {
   const fs = require('fs');
   const path = require('path');
-  const { posizionali, flag, flagPresenti } = leggiArgomenti(argv);
+  const { posizionali, flag, flagPresenti, argomentiProgramma } = leggiArgomenti(argv);
   const [primo, secondo, terzo] = posizionali;
   const extra = posizionali.slice(1);
 
+  // "--" e gli argomenti del programma esistono solo per "esegui"
+  // (anche file .dante diretto); "testa" e gli altri comandi no
+  if (argomentiProgramma !== null && primo !== 'esegui' &&
+      !(primo && primo.endsWith('.dante')))
+    erroreUso('"--" è valido solo per "esegui": gli argomenti dopo -- sono del programma (dante esegui programma.dante -- a b)');
   if (!primo) {
     if (flagPresenti.length)
       erroreUso(`opzione ${flagPresenti[0]} senza comando`);
@@ -459,8 +495,9 @@ function avviaCLIInterna(argv) {
         console.log(JSON.stringify({ ok: true, diagnostiche: [] }, null, 2));
       else console.log(`OK: ${file} supera sintassi e controllo dei tipi.`);
     } else if (comando === 'analizza') {
-      controllaTipi(sorgente, file); // errori prima degli avvisi
-      const avvisi = analizzaDante(sorgente, file);
+      const controllate = controllaTipi(sorgente, file); // errori prima degli avvisi
+      const avvisi = analizzaDante(sorgente, file,
+        { metadatiModuli: controllate.metadatiModuli });
       if (flag.json) {
         console.log(JSON.stringify(
           { ok: avvisi.length === 0, diagnostiche: avvisi }, null, 2));
@@ -503,6 +540,8 @@ function avviaCLIInterna(argv) {
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => scriviStdout(fs, t + '\n'),
+        scriviErrore: (t) => scriviStderr(fs, t + '\n'),
+        argomenti: argomentiProgramma || [],
         chiedi: chiediDaTerminale(fs),
         limitePassi: limitePassiDaAmbiente(),
         traccia: flag.traccia ? (evento) => {
@@ -514,6 +553,7 @@ function avviaCLIInterna(argv) {
       });
     }
   } catch (e) {
+    if (e instanceof UscitaDante) process.exit(e.codiceUscita);
     if (e instanceof ErroreDante) {
       if (flag.json) {
         const diagnostiche = [diagnosticaDaErrore(e, file)];
@@ -609,14 +649,22 @@ function comandoTesta(fs, path, argomento) {
       eseguiDante(sorgente, {
         nomeFile: file,
         scrivi: (t) => output.push(t),
+        scriviErrore: (t) => output.push(t),
         chiedi: () => '',
         limitePassi: limitePassiDaAmbiente(),
       });
       passati++;
       console.log(`PASS ${path.basename(file)}`);
     } catch (e) {
+      // esci(0) in un test è una fine pulita; esci(n>0) è un fallimento
+      if (e instanceof UscitaDante && e.codiceUscita === 0) {
+        passati++;
+        console.log(`PASS ${path.basename(file)}`);
+        continue;
+      }
       falliti.push(file);
-      console.log(`FAIL ${path.basename(file)}: ${e.message}`);
+      console.log(`FAIL ${path.basename(file)}: ${e instanceof UscitaDante
+        ? `uscita con codice ${e.codiceUscita}` : e.message}`);
       for (const riga of output) console.log(`    ${riga}`);
     }
   }

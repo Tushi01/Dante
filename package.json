@@ -1,6 +1,6 @@
 {
   "name": "dante-linguaggio",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Dante: linguaggio di programmazione con sintassi in italiano, tipi statici sicuri, niente null, compilazione nativa via C",
   "license": "MIT",
   "bin": {
@@ -29,6 +29,8 @@
     "verifica-bundle": "node costruisci.js --verifica",
     "test": "node test/test.js",
     "conformita": "node test/conformita.js",
+    "progetti": "node test/progetti.js",
+    "fuzz": "node test/fuzz.js",
     "rilascio": "node rilascio.js"
   },
   "keywords": [

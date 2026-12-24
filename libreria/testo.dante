@@ -40,3 +40,117 @@ pubblica funzione finisce_con(testo_da_controllare: testo, suffisso: testo) -> b
 pubblica funzione sostituisci(testo_da_cambiare: testo, vecchio: testo, nuovo: testo) -> testo {
     restituisci _sostituisci(testo_da_cambiare, vecchio, nuovo)
 }
+
+# Codice Unicode (codepoint) del primo carattere: codice_carattere("è")
+# è 232, codice_carattere("😀") è 128512. Testo vuoto = errore runtime
+# con posizione, come un indice fuori lista.
+pubblica funzione codice_carattere(testo_da_leggere: testo) -> numero {
+    restituisci _codice_carattere(testo_da_leggere)
+}
+
+# Carattere dal codice Unicode: carattere_da_codice(232) è successo("è").
+# Codice non intero, 0 (NUL, che il testo Dante non contiene), oltre
+# 1114111 (0x10FFFF) o surrogato (55296..57343) = esito di errore.
+pubblica funzione carattere_da_codice(codice: numero) -> esito[testo] {
+    restituisci _carattere_da_codice(codice)
+}
+
+# Come numero(testo) ma senza fermare il programma: testo non numerico
+# è un esito di errore. Stessa grammatica di numero(): spazi ai bordi,
+# decimale con esponente facoltativo, inf/Infinity; "nan" non è valido.
+pubblica funzione numero_da_testo(testo_da_convertire: testo) -> esito[numero] {
+    restituisci _numero_esito(testo_da_convertire)
+}
+
+# Pezzo di testo per punti di codice Unicode, senza controlli: chi
+# chiama garantisce inizio/lunghezza validi (sottotesto li valida).
+funzione pezzo_di_testo(testo_da_tagliare: testo, inizio: numero, quanti: numero) -> testo {
+    pezzi: lista[testo] = []
+    indice = 0
+    per carattere in testo_da_tagliare {
+        se indice >= inizio e indice < inizio + quanti {
+            aggiungi(pezzi, carattere)
+        }
+        indice += 1
+    }
+    restituisci unisci(pezzi, "")
+}
+
+# Sottotesto per punti di codice Unicode (un emoji conta 1):
+# sottotesto("caffè", 1, 3) è successo("aff"). Stretto, niente clamp:
+# inizio/lunghezza non interi o negativi, inizio oltre la fine o
+# inizio + lunghezza oltre la fine sono un esito di errore.
+# sottotesto(t, lunghezza(t), 0) è successo("").
+pubblica funzione sottotesto(testo_da_tagliare: testo, inizio: numero, quanti: numero) -> esito[testo] {
+    totale = lunghezza(testo_da_tagliare)
+    se inizio % 1 != 0 o quanti % 1 != 0 {
+        restituisci errore("sottotesto vuole inizio e lunghezza interi, non " + testo(inizio) + " e " + testo(quanti))
+    }
+    se inizio < 0 o quanti < 0 o inizio > totale o inizio + quanti > totale {
+        restituisci errore("sottotesto fuori dai limiti: inizio " + testo(inizio) + ", lunghezza " + testo(quanti) + ", testo di " + testo(totale) + " caratteri")
+    }
+    restituisci successo(pezzo_di_testo(testo_da_tagliare, inizio, quanti))
+}
+
+# Ripete un testo: ripeti_testo("ab", 3) è "ababab". Volte <= 0 o NaN
+# danno ""; volte non intero conta per eccesso (2.5 ripete 3 volte,
+# come il ciclo ripeti). Tetto di sicurezza: il risultato non supera
+# 100000 di caratteri, le ripetizioni in più sono tagliate.
+pubblica funzione ripeti_testo(testo_da_ripetere: testo, quante_volte: numero) -> testo {
+    quanti_caratteri = lunghezza(testo_da_ripetere)
+    se quanti_caratteri == 0 o non (quante_volte > 0) {
+        restituisci ""
+    }
+    massimo_ripetizioni = (100000 - 100000 % quanti_caratteri) / quanti_caratteri
+    se quante_volte > massimo_ripetizioni {
+        quante_volte = massimo_ripetizioni
+    }
+    pezzi: lista[testo] = []
+    indice = 0
+    mentre indice < quante_volte {
+        aggiungi(pezzi, testo_da_ripetere)
+        indice += 1
+    }
+    restituisci unisci(pezzi, "")
+}
+
+# Riempimento ciclico fino alla larghezza data, in punti di codice:
+# riempi_a_sinistra("7", 3, "0") è "007", riempi_a_destra("ab", 5, "xy")
+# è "abxyx". Se il testo è già lungo abbastanza, o il riempimento è
+# vuoto, il testo resta invariato. Larghezza non intera conta per
+# eccesso; tetto 100000 di caratteri come ripeti_testo.
+funzione riempimento(quanti: numero, riempi_con: testo) -> testo {
+    caratteri_riempimento: lista[testo] = []
+    per carattere in riempi_con {
+        aggiungi(caratteri_riempimento, carattere)
+    }
+    pezzi: lista[testo] = []
+    indice = 0
+    mentre indice < quanti {
+        aggiungi(pezzi, caratteri_riempimento[indice % lunghezza(caratteri_riempimento)])
+        indice += 1
+    }
+    restituisci unisci(pezzi, "")
+}
+
+pubblica funzione riempi_a_sinistra(testo_da_riempire: testo, larghezza: numero, riempi_con: testo) -> testo {
+    se larghezza > 100000 {
+        larghezza = 100000
+    }
+    mancanti = larghezza - lunghezza(testo_da_riempire)
+    se non (mancanti > 0) o lunghezza(riempi_con) == 0 {
+        restituisci testo_da_riempire
+    }
+    restituisci riempimento(mancanti, riempi_con) + testo_da_riempire
+}
+
+pubblica funzione riempi_a_destra(testo_da_riempire: testo, larghezza: numero, riempi_con: testo) -> testo {
+    se larghezza > 100000 {
+        larghezza = 100000
+    }
+    mancanti = larghezza - lunghezza(testo_da_riempire)
+    se non (mancanti > 0) o lunghezza(riempi_con) == 0 {
+        restituisci testo_da_riempire
+    }
+    restituisci testo_da_riempire + riempimento(mancanti, riempi_con)
+}

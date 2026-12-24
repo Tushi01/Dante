@@ -1,0 +1,74 @@
+# Report CLI: conta righe, parole e caratteri dei file dati come
+# argomenti e scrive un report su file. Titolo e percorso di uscita
+# vengono dall'ambiente (REPORT_TITOLO, REPORT_USCITA); gli errori
+# vanno su stderr con codice di uscita 2 (uso) o 1 (file).
+# Uso: dante esegui principale.dante -- dati/note.txt dati/elenco.txt
+importa "std/processo.dante"
+importa "std/file.dante"
+importa "std/testo.dante"
+
+struttura Conteggi {
+    righe: numero
+    parole: numero
+    caratteri: numero
+}
+
+funzione conta(contenuto: testo) -> Conteggi {
+    righe = 0
+    parole = 0
+    dentro_parola = falso
+    ultimo = ""
+    per carattere in contenuto {
+        ultimo = carattere
+        se carattere == "\n" {
+            righe += 1
+        }
+        se carattere == " " o carattere == "\t" o carattere == "\n" o carattere == "\r" {
+            dentro_parola = falso
+        } altrimenti se non dentro_parola {
+            parole += 1
+            dentro_parola = vero
+        }
+    }
+    se lunghezza(contenuto) > 0 e ultimo != "\n" {
+        righe += 1
+    }
+    restituisci Conteggi(righe: righe, parole: parole, caratteri: lunghezza(contenuto))
+}
+
+percorsi = argomenti()
+se lunghezza(percorsi) == 0 {
+    scrivi_errore("uso: report-cli <file> [file...]")
+    esci(2)
+}
+titolo = oppure(variabile_ambiente("REPORT_TITOLO"), "Report")
+uscita = oppure(variabile_ambiente("REPORT_USCITA"), "report.txt")
+righe_report: lista[testo] = [titolo]
+totale_righe = 0
+totale_parole = 0
+totale_caratteri = 0
+per percorso in percorsi {
+    scegli leggi_file(percorso) {
+        caso successo(contenuto) {
+            conteggi = conta(contenuto)
+            totale_righe += conteggi.righe
+            totale_parole += conteggi.parole
+            totale_caratteri += conteggi.caratteri
+            aggiungi(righe_report, percorso + ": " + testo(conteggi.righe) + " righe, " + testo(conteggi.parole) + " parole, " + testo(conteggi.caratteri) + " caratteri")
+        }
+        caso errore(messaggio) {
+            scrivi_errore("errore: " + messaggio)
+            esci(1)
+        }
+    }
+}
+aggiungi(righe_report, "totale: " + testo(totale_righe) + " righe, " + testo(totale_parole) + " parole, " + testo(totale_caratteri) + " caratteri")
+scegli scrivi_file(uscita, unisci(righe_report, "\n") + "\n") {
+    caso successo(fatto) {
+        scrivi "report scritto in", uscita
+    }
+    caso errore(messaggio) {
+        scrivi_errore("errore: " + messaggio)
+        esci(1)
+    }
+}
