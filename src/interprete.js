@@ -765,7 +765,11 @@ class Interprete {
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
   'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-  'trampolino_fine'].includes(expr.nome))
+  'trampolino_fine',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo'].includes(expr.nome))
       throw new ErroreDante(`"${expr.nome}" è un intrinseco hardware: richiede il profilo freestanding (--target x86_64-none), non l'interprete`, expr.span);
     if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
       const layout = layoutTipo(expr.tipoArgomento, this.definizioni);

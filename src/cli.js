@@ -35,7 +35,7 @@ Uso:
                                                flag Dante: argomenti() di
                                                std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none] [--mappa]
                                                compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
@@ -375,7 +375,7 @@ function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
   }
 }
 
-function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
+function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   const path = require('path');
   const { spawnSync } = require('child_process');
   const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
@@ -393,6 +393,7 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
   const wrapperLd = path.join(dir, base + '.wrapper.ld');
   const wrapperO = path.join(dir, base + '.wrapper.o');
   const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
+  const mappa = (opzioni && opzioni.mappa) ? eseguibile + '.map' : null;
   const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
@@ -408,6 +409,7 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
     { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
     { percorso: wrapperO, contenuto: null },
     { percorso: bootElf, contenuto: null },
+    ...(mappa ? [{ percorso: mappa, contenuto: null }] : []),
   ], fileC);
   fs.writeFileSync(fileC, generaCFreestanding(ir));
   fs.writeFileSync(bootS, BOOT_ASM);
@@ -447,12 +449,20 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
     : ['gcc', ['-m64']];
   // F15: puntatori raw/volatile: niente assunzioni strict-aliasing
   // né cancellazione controlli null da parte del compilatore C
+  // M3 determinismo: niente .ident/date, percorsi sorgente normalizzati,
+  // --build-id=none sotto: due build dello stesso sorgente sono
+  // byte-identiche (test permanente in test/sistemi.js).
   const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
     '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
-    '-fno-delete-null-pointer-checks', '-std=c11', '-O2', '-Wall', '-Wextra'];
+    '-fno-delete-null-pointer-checks', '-fno-ident', '-Wdate-time',
+    `-ffile-prefix-map=${dir}=/dante`, `-ffile-prefix-map=${process.cwd()}=/dante`,
+    '-std=c11', '-O2', '-Wall', '-Wextra'];
   esegui(cc64[0], [...cc64[1], ...flag, '-c', fileC, '-o', oggetto]);
-  esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only', '-c', bootS, '-o', bootOggetto]);
+  esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only',
+    '-fno-ident', `-ffile-prefix-map=${dir}=/dante`, '-c', bootS, '-o', bootOggetto]);
+  // --fatal-warnings: un segmento RWX (warning ld) e un errore, non un avviso
   esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
+    '--fatal-warnings', ...(mappa ? ['-Map', mappa] : []),
     '-o', eseguibile, bootOggetto, oggetto]);
   esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
   if (fs.statSync(payload).size > 0x300000) {
@@ -464,8 +474,9 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg) {
     : ['gcc', ['-m32']];
   esegui(cc32[0], [...cc32[1], '-ffreestanding', '-fno-pic', '-c', wrapperS, '-o', wrapperO], dir);
   esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
-    '-o', bootElf, wrapperO]);
-  console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC})`);
+    '--fatal-warnings', '-o', bootElf, wrapperO]);
+  console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC}` +
+    (mappa ? `, mappa simboli: ${mappa}` : '') + ')');
 }
 
 function erroreUso(messaggio) {
@@ -487,7 +498,7 @@ function leggiArgomenti(argv) {
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
-  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica'];
+  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica', '--mappa'];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (booleane.includes(arg)) {
@@ -608,7 +619,7 @@ function avviaCLIInterna(argv) {
     analizza: ['--json'],
     formatta: ['--scrivi', '--verifica'],
     ir: [],
-    costruisci: ['--debug', '--uscita', '--target'],
+    costruisci: ['--debug', '--uscita', '--target', '--mappa'],
   };
   let comando, file, eseguibileArg;
   if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
@@ -700,13 +711,19 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'costruisci') {
       const uscita = flag.uscita || eseguibileArg ||
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
+      // M3: x86_64-freestanding e alias dichiarato di x86_64-none
+      if (flag.target === 'x86_64-freestanding') flag.target = 'x86_64-none';
       if (flag.target !== undefined && flag.target !== 'x86_64-none')
-        erroreUso(`target non supportato: "${flag.target}" (supportato: x86_64-none; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+        erroreUso(`target non supportato: "${flag.target}" (supportato: x86_64-none, alias x86_64-freestanding; aarch64-none e riscv64-none sono pianificati, non implementati)`);
       if (flag.target === 'x86_64-none') {
         if (flag.debug)
-          erroreUso('--debug non è supportato col target x86_64-none');
-        compilaFreestanding(fs, file, sorgente, uscita);
-      } else compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+          erroreUso('--debug non è supportato col target x86_64-none: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker');
+        compilaFreestanding(fs, file, sorgente, uscita, { mappa: !!flag.mappa });
+      } else {
+        if (flag.mappa)
+          erroreUso('--mappa è solo per il target freestanding: aggiungi --target x86_64-none');
+        compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      }
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,

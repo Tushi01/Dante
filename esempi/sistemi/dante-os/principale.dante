@@ -3,13 +3,18 @@
 # 100 Hz (IRQ0) + tastiera PS/2 (IRQ1) + seriale COM1 RX a IRQ4 con
 # ring buffer + ramfs + shell su seriale. Input seriale reale: i
 # comandi arrivano da IRQ4, la shell li legge dal ring del driver.
-# Riga shell max 63 byte in heap (partizione 96 KiB + 256, dopo il
+# Riga shell max 63 byte in heap (partizione 104 KiB + 256, dopo il
 # ring RX): oltre, errore e scarto fino a fine riga, mai overflow.
+# M5: memoria virtuale attiva allo boot (page table proprie, W^X,
+# guard page sotto stack boot e stack task, allocatore frame
+# componibile dal modulo memoria): overflow task = #PF sulla guard,
+# panic informato con CR2, non corruzione silenziosa.
 # Comandi: aiuto, elenco, crea NOME, scrivi NOME TESTO, leggi NOME,
 # tick, task, esci. Nomi ramfs 1-4 caratteri [a-z0-9].
 importa "seriale.dante"
 importa "tastiera.dante"
 importa "ramfs.dante"
+importa "memoria.dante"
 
 tick: u64 = u64(0)
 corrente: u64 = u64(0)
@@ -323,7 +328,7 @@ funzione esegui_comando(lung_riga: u64) {
         stampa4('t', 'o', '\n', u8(0))
         restituisci
     }
-    inizio_testo: u64 = salta_spazi(fine_nome, lung_riga)
+    inizio_contenuto: u64 = salta_spazi(fine_nome, lung_riga)
     se ramfs_esiste(nome) == falso {
         stampa4('e', 'r', 'r', 'o')
         stampa4('r', 'e', ':', ' ')
@@ -331,21 +336,21 @@ funzione esegui_comando(lung_riga: u64) {
         stampa4('v', 'i', '\n', u8(0))
         restituisci
     }
-    i: u64 = inizio_testo
+    i: u64 = inizio_contenuto
     mentre i < lung_riga {
-        se ramfs_scrivi(nome, i - inizio_testo, byte_riga(i)) == falso {
+        se ramfs_scrivi(nome, i - inizio_contenuto, byte_riga(i)) == falso {
             ok = falso
         }
         i = i + u64(1)
     }
-    se ramfs_tronca(nome, lung_riga - inizio_testo) == falso {
+    se ramfs_tronca(nome, lung_riga - inizio_contenuto) == falso {
         ok = falso
     }
     stampa4('s', 'c', 'r', 'i')
     stampa4('t', 't', 'o', ' ')
     stampa_nome(nome)
     seriale_scrivi_byte(' ')
-    seriale_scrivi_u64(lung_riga - inizio_testo)
+    seriale_scrivi_u64(lung_riga - inizio_contenuto)
     seriale_scrivi_byte('\n')
 }
 
@@ -565,11 +570,12 @@ funzione crea_task(slot: u64, ingresso: usize) {
         restituisci
     }
     pericoloso {
-        se inizio_heap() + usize(65536) + usize(slot) * usize(16384) > fine_heap() {
+        # stack 16 KiB con guard page 4 KiB sotto (scollegata in avvio)
+        se inizio_heap() + usize(65536) + usize(slot) * usize(20480) > fine_heap() {
             ok = falso
             restituisci
         }
-        base: usize = inizio_heap() + usize(65536) + usize(slot - u64(1)) * usize(16384)
+        base: usize = inizio_heap() + usize(69632) + usize(slot - u64(1)) * usize(20480)
         cima: usize = base + usize(16384)
         scrivi_volatile(puntatore[usize](base), usize(12648430))
         # Frame iniziale per cambia_contesto, verso l'alto:
@@ -603,13 +609,24 @@ funzione avvio() {
     seriale_inizializza()
     pericoloso {
         tabella = inizio_heap()
-        riga = inizio_heap() + usize(98560)
-        # K02 layout assert partizioni: scheduler 0..96KiB, RX+riga
-        # 96..128KiB, ramfs da 128KiB (ramfs_inizializza verifica)
-        se tabella + usize(98304) > fine_heap() o riga + usize(64) > inizio_heap() + usize(131072) {
+        riga = inizio_heap() + usize(106752)
+        # K02/M5 layout assert partizioni: tabella 0..64KiB, stack
+        # task+guard 64..104KiB, RX+riga 104..128KiB, ramfs 128KiB,
+        # bitmap allocatore 256KiB (moduli verificano i loro confini)
+        se tabella + usize(106496) > fine_heap() o riga + usize(64) > inizio_heap() + usize(131072) {
             ok = falso
         }
         carica_idt()
+        se memoria_inizializza() == falso {
+            ok = falso
+        }
+        # guard page sotto gli stack task (base-4096 per slot)
+        se scollega_guardia(inizio_heap() + usize(65536)) == falso {
+            ok = falso
+        }
+        se scollega_guardia(inizio_heap() + usize(86016)) == falso {
+            ok = falso
+        }
         rimappa_pic()
         scrivi_porta_u8(u16(67), u8(54))
         scrivi_porta_u8(u16(64), u8(156))

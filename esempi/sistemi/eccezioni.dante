@@ -1,6 +1,7 @@
 # Dante Systems M11a: IDT + eccezioni, handler in Dante.
 # Page fault deliberato (lettura a 2 GiB, fuori identity-map 1 GiB):
-# gestore_eccezione stampa vettore/codice su COM1 ed esce da QEMU.
+# gestore_eccezione stampa vettore/codice/CR2 (intrinseco leggi_cr2)
+# su COM1 ed esce da QEMU.
 funzione scrivi_byte(valore: u8) {
     pericoloso {
         attesa: u64 = u64(0)
@@ -34,6 +35,10 @@ funzione gestore_eccezione(vettore: u64, codice: u64) {
     scrivi_numero(vettore)
     scrivi_byte('-')
     scrivi_numero(codice)
+    scrivi_byte('-')
+    pericoloso {
+        scrivi_numero(leggi_cr2())
+    }
     scrivi_byte('\n')
     pericoloso {
         scrivi_porta_u32(u16(1281), u32(0))

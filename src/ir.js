@@ -810,7 +810,11 @@ function generaIR(sorgente, nomeFile, opzioni = {}) {
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
   'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-  'trampolino_fine'].includes(v.nome) ||
+  'trampolino_fine',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo'].includes(v.nome) ||
         (typeof v.tipoInferito === 'string' &&
           /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|puntatore\[)/.test(v.tipoInferito)))
       return v;

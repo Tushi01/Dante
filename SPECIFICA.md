@@ -831,13 +831,16 @@ nome = errore statico; default tipi fissi = 0 ovunque. Blocco
 `pericoloso { ... }`: solo lì dereferenziazione `*p`, assegnazione
 `*p = v`, conversione `puntatore[T](indirizzo)`, conversione
 puntatore→`usize`/`isize` e intrinseci hardware (porta/volatile,
-IDT/PIC, Multiboot/heap, contesto: elenco in
+IDT/PIC, Multiboot/heap, contesto, registri controllo/CPUID/NX/TLB,
+confini ELF: elenco in
 `docs/SYSTEMS_PROGRAMMING.md`); fuori, diagnostica italiana. Dereferenziabili solo
 tipi fissi e puntatori. Entry freestanding: `funzione avvio()` senza
 parametri né ritorno; primo livello solo funzioni, globali systems
 costanti e definizioni di tipo. CLI:
 `dante costruisci kernel.dante --target x86_64-none --uscita kernel.elf`
-produce ELF64 freestanding (niente libc/runtime/refcount) più
+produce ELF64 freestanding W^X (testo RX, dati RW, niente
+libc/runtime/refcount; alias target `x86_64-freestanding`,
+`--mappa` mappa simboli) più
 `kernel.boot.elf` Multiboot1 per QEMU. I nomi dei tipi fissi e degli
 intrinseci sono riservati: breaking minore dichiarato per programmi
 che li usavano come identificatori. Dettagli: docs/SYSTEMS_PROGRAMMING.md,

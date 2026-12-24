@@ -137,6 +137,8 @@ const PROVE_QEMU = [
   'boot QEMU M11c: allocatore fisico, esaurimento e riuso',
   'boot QEMU M11b: tastiera PS/2 via sendkey',
   'boot QEMU K01: panic seriale default senza handler',
+  'boot QEMU M4: CPU senza long mode, BOOT-NO-LM dichiarato',
+  'boot QEMU M5: memoria virtuale W^X, demand RO/NX, unmap+TLB, guard',
   'boot QEMU K02: heap azzerato al boot',
 ];
 const mancanti = ['ld', 'objcopy', 'readelf', 'nm']
@@ -147,6 +149,8 @@ if (process.platform !== 'linux')
   mancanti.push(`piattaforma ${process.platform} (build freestanding provata su Linux)`);
 if (mancanti.length) {
   salta('build freestanding ELF64 senza dipendenze dinamiche',
+    `mancano: ${mancanti.join(', ')}`);
+  salta('M3 ELF W^X, alias target, --mappa, build deterministica',
     `mancano: ${mancanti.join(', ')}`);
   for (const nome of PROVE_QEMU)
     salta(nome, `mancano: ${mancanti.join(', ')}`);
@@ -171,6 +175,59 @@ if (mancanti.length) {
     assert.match(simboli, / T _start$/m);
     assert.match(simboli, / T dante_avvio$/m);
     assert.ok(fs.existsSync(path.join(dir, 'kernel.boot.elf')));
+  });
+  prova('M3 ELF W^X, alias target, --mappa, build deterministica', () => {
+    const crypto = require('crypto');
+    const hash = (f) => crypto.createHash('sha256')
+      .update(fs.readFileSync(f)).digest('hex');
+    // segmenti kernel: RX + RW, mai W+E insieme; wrapper RX + R
+    for (const [file, attesi] of [[uscita, ['R E', 'RW']],
+        [path.join(dir, 'kernel.boot.elf'), ['R E', 'R']]]) {
+      const seg = spawnSync('readelf', ['-lW', file], { encoding: 'utf8' }).stdout;
+      const load = seg.split('\n').filter((r) => / LOAD /.test(r))
+        .map((r) => r.trim().match(/(RWE|R E|RW|R)\s+0x[0-9a-f]+$/)[1]);
+      assert.deepStrictEqual(load, attesi, seg);
+      assert.ok(!/RWE|R W E/.test(seg), seg);
+    }
+    const sezioni = spawnSync('readelf', ['-SW', uscita], { encoding: 'utf8' }).stdout;
+    assert.match(sezioni, /\.text\s+PROGBITS\s+\S+\s+\S+\s+\S+\s+\S+\s+AX/);
+    assert.match(sezioni, /\.rodata\s+PROGBITS\s+\S+\s+\S+\s+\S+\s+\S+\s+A\s/);
+    assert.match(sezioni, /\.data\s+PROGBITS\s+\S+\s+\S+\s+\S+\s+\S+\s+WA/);
+    assert.match(sezioni, /\.bss\s+NOBITS\s+\S+\s+\S+\s+\S+\s+\S+\s+WA/);
+    const simboli = spawnSync('nm', [uscita], { encoding: 'utf8' }).stdout;
+    for (const sym of ['__inizio_testo', '__fine_testo', '__inizio_dati', '__fine_dati'])
+      assert.match(simboli, new RegExp(' ' + sym + '$', 'm'), sym);
+    // alias + mappa + determinismo byte-identico a parita di uscita
+    const prima = [hash(uscita), hash(path.join(dir, 'kernel.boot.elf'))];
+    const r = spawnSync(process.execPath,
+      [path.join(__dirname, '..', 'dante.js'), 'costruisci',
+       path.join(__dirname, '..', 'esempi', 'sistemi', 'seriale.dante'),
+       '--target', 'x86_64-freestanding', '--mappa', '--uscita', uscita],
+      { encoding: 'utf8' });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.match(r.stdout, /mappa simboli:/);
+    assert.deepStrictEqual(
+      [hash(uscita), hash(path.join(dir, 'kernel.boot.elf'))], prima);
+    const mappaTesto = fs.readFileSync(uscita + '.map', 'utf8');
+    assert.match(mappaTesto, /__inizio_testo/);
+    assert.match(mappaTesto, /\.text/);
+    // incompatibili dichiarate, exit 2
+    for (const [args, atteso] of [
+        [['--mappa'], /--mappa è solo per il target freestanding/],
+        [['--target', 'x86_64-none', '--debug'], /--debug non è supportato/],
+        [['--target', 'x86_64-freestanding', '--target', 'x86_64-none'],
+          /--target è stato dato due volte/]]) {
+      const e = spawnSync(process.execPath,
+        [path.join(__dirname, '..', 'dante.js'), 'costruisci',
+         path.join(__dirname, '..', 'esempi', 'sistemi', 'seriale.dante'),
+         ...args, '--uscita', path.join(dir, 'incompatibile.elf')],
+        { encoding: 'utf8' });
+      assert.strictEqual(e.status, 2, e.stdout + e.stderr);
+      assert.match(e.stderr, atteso);
+    }
+    // feature hosted incompatibile col freestanding: rifiuto, non simulazione
+    assert.throws(() => generaIRSystems(
+      'funzione avvio() { x: testo = "ciao" }'), /non supporta il tipo testo/);
   });
   if (!haStrumento('qemu-system-x86_64')) {
     for (const nome of PROVE_QEMU)
@@ -198,7 +255,7 @@ if (mancanti.length) {
          '-serial', 'stdio', '-display', 'none', '-monitor', 'none',
          '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
         { encoding: 'utf8', timeout: 15000 });
-      assert.strictEqual(r.stdout, 'ECCEZIONE-14-0\n');
+      assert.strictEqual(r.stdout, 'ECCEZIONE-14-0-2147483648\n');
       assert.strictEqual(r.status, 1);
     });
     const costruisciEsempio = (nome) => {
@@ -380,7 +437,8 @@ if (mancanti.length) {
          '-monitor', 'none',
          '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
         { encoding: 'utf8', timeout: 8000 });
-      assert.strictEqual(r.stdout, 'PANIC-14-0\n');
+      assert.match(r.stdout,
+        /^PANIC-14-0\nCR2=0000000080000000 RIP=[0-9a-f]{16} RSP=[0-9a-f]{16} RFLAGS=[0-9a-f]{16} RAX=[0-9a-f]{16} RBX=[0-9a-f]{16} RCX=[0-9a-f]{16} RDX=[0-9a-f]{16} RSI=[0-9a-f]{16} RDI=[0-9a-f]{16} RBP=[0-9a-f]{16}\n$/);
     });
     prova('boot QEMU K02: heap azzerato al boot', () => {
       const boot = costruisciSorgente('heapzero', [
@@ -420,6 +478,22 @@ if (mancanti.length) {
         { encoding: 'utf8', timeout: 15000 });
       assert.strictEqual(r.stdout, 'HEAP-0\n');
       assert.strictEqual(r.status, 1);
+    });
+    prova('boot QEMU M5: memoria virtuale W^X, demand RO/NX, unmap+TLB, guard', () => {
+      const r = spawnSync('qemu-system-x86_64',
+        ['-m', '64', '-kernel', costruisciEsempio('memoria'),
+         '-serial', 'stdio', '-display', 'none', '-monitor', 'none',
+         '-device', 'isa-debug-exit,iobase=0x501,iosize=4'],
+        { encoding: 'utf8', timeout: 15000 });
+      assert.strictEqual(r.stdout, 'MEMORIA-OK\n');
+      assert.strictEqual(r.status, 1);
+    });
+    prova('boot QEMU M4: CPU senza long mode, BOOT-NO-LM dichiarato', () => {
+      const r = spawnSync('qemu-system-x86_64',
+        ['-cpu', 'qemu32', '-kernel', path.join(dir, 'kernel.boot.elf'),
+         '-serial', 'stdio', '-display', 'none', '-monitor', 'none'],
+        { encoding: 'utf8', timeout: 8000 });
+      assert.strictEqual(r.stdout, 'BOOT-NO-LM\n');
     });
   }
 }
@@ -714,10 +788,50 @@ prova('P1 F4-F8/F10: dimensione struttura/puntatore, default, ombra, __p, wrap, 
 prova('K01/K03: panic, IST1/TSS, allineamenti stub/trampolino nel generato', () => {
   const c = generaCFreestanding(generaIRSystems('funzione avvio() {}'));
   assert.ok(c.includes('PANIC-'));
-  assert.ok(c.includes('dante_panic(vettore, codice)'));
+  assert.ok(c.includes('dante_panic(vettore, codice, frame)'));
   assert.ok(c.includes('(i == 8) ? 1 : 0'));
   assert.ok(c.includes('ltr'));
   assert.ok(c.includes('dante_ist1_top'));
+});
+
+prova('M4 intrinseci CR/CPUID/NX/TLB/confini: pericoloso e tipi', () => {
+  assert.throws(() => controllaTipi('funzione avvio() { x: u64 = leggi_cr2() }'),
+    /pericoloso/);
+  assert.throws(() => controllaTipi(
+    'funzione avvio() { pericoloso { scrivi_cr3(u32(4096)) } }'),
+    /scrivi_cr3.*u64/);
+  assert.throws(() => controllaTipi(
+    'funzione avvio() { pericoloso { invalida_tlb(u64(4096)) } }'),
+    /invalida_tlb.*usize/);
+  assert.throws(() => eseguiDante(
+    'funzione f() { pericoloso { x: u64 = leggi_cr3() } }\nf()'),
+    /intrinseco hardware/);
+  assert.throws(() => generaIR(
+    'funzione avvio() { pericoloso { x: u64 = leggi_cr2() } }'),
+    /--target x86_64-none/);
+  const ir = generaIRSystems(`funzione avvio() {
+    pericoloso {
+        a: u64 = leggi_cr0() + leggi_cr4()
+        b: booleano = abilita_nx()
+        c: u32 = cpuid_edx(u32(2147483649)) & cpuid_ecx(u32(1))
+        d: usize = fine_testo() - inizio_testo() + guardia_stack()
+        invalida_tlb(usize(4096))
+        chiama_indirizzo(usize(4096))
+    }
+}`);
+  const c = generaCFreestanding(ir);
+  for (const atteso of ['dante_leggi_cr0()', 'dante_abilita_nx()',
+      'dante_cpuid_edx(', 'invlpg', '__inizio_testo', 'dante_stack_guard'])
+    assert.ok(c.includes(atteso), atteso);
+  // IR a mano: intrinseco fuori pericoloso / tipo ritorno falso
+  const fuori = JSON.parse(JSON.stringify(generaIRSystems(
+    'funzione avvio() { pericoloso { x: u64 = leggi_cr2() } }')));
+  fuori.funzioni[0].corpo = fuori.funzioni[0].corpo[0].corpo;
+  assert.throws(() => verificaIRSystems(fuori), /fuori da pericoloso/);
+  const tipoFalso = JSON.parse(JSON.stringify(generaIRSystems(
+    'funzione avvio() { pericoloso { x: booleano = abilita_nx() } }')));
+  tipoFalso.funzioni[0].corpo[0].corpo[0].expr.tipo = 'u64';
+  assert.throws(() => verificaIRSystems(tipoFalso), /abilita_nx restituisce booleano/);
 });
 
 console.log(`\nsistemi: ${passati} PASS, 0 FAIL, ${saltati} SKIP`);

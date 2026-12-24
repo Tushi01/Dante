@@ -204,11 +204,14 @@ supportata senza implementazione, documentazione e test
   composto con shell seriale M14), boot QEMU
   Multiboot1 con wrapper ELF32, seriale COM1 verificata da
   `test/sistemi.js`. NON supportati e rifiutati con diagnostica:
-  tipi heap/`numero`/`testo` nel freestanding, allocazione, strutture
-  come valori systems completi, malloc/memoria virtuale, APIC, layout tastiera, scheduler preemptive/processi ring 3,
-  CR2/registri CPU come intrinseci (IST1/TSS per double fault e
-  panic seriale default implementati in Systems 2.0 M2),
-  AArch64/RISC-V (pianificati), LLVM. Identity-map 1 GiB, stack
-  64 KiB fisso, mappa Multiboot letta dall'allocatore esempio: adatto a QEMU,
+  tipi heap/`numero`/`testo` nel freestanding, strutture
+  come valori systems completi, malloc generale, APIC, layout tastiera, scheduler preemptive/processi ring 3,
+  AArch64/RISC-V (pianificati), LLVM. Systems 2.0 M3-M5: segmenti
+  ELF W^X, guardia CPUID, panic CR2/registri, intrinseci
+  CR/CPUID/NX/TLB, memoria virtuale Dante con guard page e demand
+  da handler (modulo memoria, Dante OS la attiva); programmi che
+  non la inizializzano restano su identity-map boot RWX dichiarata.
+  Identity-map 1 GiB, stack
+  64 KiB fisso, mappa Multiboot letta dall'allocatore: adatto a QEMU,
   non ancora a hardware reale. Letterali interi oltre 2^53-1 rifiutati in conversione (niente letterali 64-bit pieni). Niente `&variabile`, `p[i]`. Ownership/borrowing: proposta
   documentata in docs/MEMORY_MODEL.md, non implementata.

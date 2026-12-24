@@ -147,3 +147,42 @@ limiti NOT TESTED espliciti. Nessuna milestone autorizza merge/release.
 - Resta M3+: CR2/registri panic, guard page, preemption, ring 3,
   memoria virtuale, APIC, Limine, AArch64, hardware reale
   (NOT TESTED), ownership.
+
+## Esiti M3/M4/M5 (Systems 2.0, questo branch)
+
+Nota: la missione M3-M5 ha ridefinito le milestone rispetto alla
+tabella M1-M12 sopra (M3 backend ELF, M4 boot, M5 memoria
+virtuale): gli esiti sotto seguono la missione, la tabella resta
+il piano originale per il resto (preemption, ring3, APIC, Limine,
+AArch64, hardware reale: NOT TESTED).
+
+- M3 backend ELF: segmenti PT_LOAD W^X (testo+rodata RX,
+  dati+bss+heap RW a pagina separata, wrapper RX+R, mai RWE,
+  warning ld fatale), simboli confini `__inizio/__fine_testo/dati`,
+  alias CLI `x86_64-freestanding`, `--mappa` opzionale protetta
+  come ancillare, determinismo doppia build byte-identica provato,
+  incompatibili `--debug`/`--mappa` fuori contesto = errore d'uso.
+- M4 boot: guardia CPUID (long mode/PAE/MSR, `BOOT-NO-LM` provato
+  QEMU `-cpu qemu32`), flag Multiboot bit1 mappa richiesta, GDT
+  esplicita documentata, CR0 WP, EFER.NXE da CPUID, panic con
+  CR2/RIP/RSP/RFLAGS/registri dal frame stub, intrinseci
+  pericoloso tipizzati `leggi_cr0/cr2/cr3/cr4`, `scrivi_cr3`,
+  `invalida_tlb`, `abilita_nx`, `cpuid_eax/edx/ecx`, confini ELF,
+  `guardia_stack`, `chiama_indirizzo`; guard page stack boot
+  riservata e scollegata dalla VM.
+- M5 memoria virtuale: modulo Dante `dante-os/memoria.dante`
+  (allocatore frame bitmap + PML4/PDPT/PD/PT, split 2 MiB,
+  identity 1 GiB RW+NX, testo RX, dati RW+NX, pagina nulla/guard
+  scollegate, verifica prima di CR3), API mappa/scollega/permessi
+  con W^X imposto e rifiuti anti-alias/remap kernel/frame tabella,
+  TLB `invlpg`, demand/recupero da handler; Dante OS la attiva
+  allo boot con guard task scollegate e allocatore componibile.
+  QEMU `MEMORIA-OK`: mappa nuova scrivi/leggi, RO/NX fault
+  catturati e recuperati, unmap+TLB, guard overflow, sonde ostili,
+  esaurimento frame pulito. Revisione avversaria interna inclusa
+  (alias PT/dati, cpuid_eax per NX, hint allocatore a cavallo di
+  byte).
+- Limiti onesti: identity 1 GiB, niente ring3/preemption/APIC/
+  malloc, single-core, handler demand scritto dal kernel, boot
+  RWX transitorio se la VM non viene inizializzata, hardware
+  reale e CI QEMU NOT TESTED (workflow non pushato).

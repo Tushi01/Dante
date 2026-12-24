@@ -1,0 +1,234 @@
+# Dante Systems M5: memoria virtuale in Dante, prova QEMU.
+# Page table proprie (modulo dante-os/memoria.dante): mappa pagina
+# nuova e scrivi/leggi, W^X rifiutato dall'API, violazione RO e NX
+# catturate con recupero demand in handler, unmap+TLB (il fault dopo
+# scollega prova l'invalidazione), guard page sotto uno stack.
+# Transcript atteso: MEMORIA-OK
+importa "dante-os/memoria.dante"
+
+recuperi: u64 = u64(0)
+errori: u64 = u64(0)
+frame_ro: usize = usize(0)
+frame_nx: usize = usize(0)
+frame_scollegata: usize = usize(0)
+frame_guardia: usize = usize(0)
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione stampa_numero(n: u64) {
+    se n >= u64(10) {
+        stampa_numero(n / u64(10))
+    }
+    scrivi_byte(u8(48) + u8(n % u64(10)))
+}
+
+funzione base_virtuale() -> usize {
+    restituisci usize(1073741824)
+}
+
+funzione gestore_eccezione(vettore: u64, codice: u64) {
+    # recupero demand: rimappa la pagina faultata con i permessi
+    # giusti e ritorna; iretq riesegue l'istruzione faultata.
+    cr2: u64 = u64(0)
+    pericoloso {
+        cr2 = leggi_cr2()
+    }
+    pagina: usize = usize(cr2) & ~usize(4095)
+    se vettore != u64(14) {
+        errori = errori + u64(1)
+        restituisci
+    }
+    se pagina == base_virtuale() + usize(4096) e codice == u64(3) {
+        # scrittura su RO (P+W): demand scrivibile
+        se mappa_pagina(pagina, frame_ro, vero, falso) {
+            recuperi = recuperi + u64(1)
+        } altrimenti {
+            errori = errori + u64(1)
+        }
+    } altrimenti se pagina == base_virtuale() + usize(8192) e codice == u64(17) {
+        # fetch da NX (P+I/D): demand eseguibile, resta RO (W^X)
+        se mappa_pagina(pagina, frame_nx, falso, vero) {
+            recuperi = recuperi + u64(1)
+        } altrimenti {
+            errori = errori + u64(1)
+        }
+    } altrimenti se pagina == base_virtuale() + usize(12288) e codice == u64(0) {
+        # lettura dopo scollega: demand rimappa (prova TLB invalidata)
+        se mappa_pagina(pagina, frame_scollegata, vero, falso) {
+            recuperi = recuperi + u64(1)
+        } altrimenti {
+            errori = errori + u64(1)
+        }
+    } altrimenti se pagina == base_virtuale() + usize(16384) e codice == u64(2) {
+        # overflow nella guard page (W, non presente): demand mappa
+        se mappa_pagina(pagina, frame_guardia, vero, falso) {
+            recuperi = recuperi + u64(1)
+        } altrimenti {
+            errori = errori + u64(1)
+        }
+    } altrimenti {
+        errori = errori + u64(1)
+        scrivi_byte('!')
+        scrivi_byte(u8(48) + u8(codice % u64(10)))
+        scrivi_byte(u8(48) + u8(cr2 / u64(4096) % u64(10)))
+        scrivi_byte('-')
+        stampa_numero(cr2)
+        scrivi_byte('\n')
+        pericoloso {
+            scrivi_porta_u32(u16(1281), u32(0))
+        }
+        mentre vero { }
+    }
+}
+
+funzione avvio() {
+    ok: booleano = vero
+    pericoloso {
+        carica_idt()
+    }
+    se memoria_inizializza() == falso o memoria_attiva() == falso {
+        ok = falso
+    }
+    pericoloso {
+        # CR0 PG+WP, CR4 PAE, NX attivo su QEMU qemu64
+        se leggi_cr0() & u64(2147549185) != u64(2147549185) {
+            ok = falso
+        }
+        se leggi_cr4() & u64(32) == u64(0) o memoria_nx() == falso {
+            ok = falso
+        }
+        se pagina_scrivibile(inizio_testo()) o pagina_eseguibile(inizio_testo()) == falso {
+            ok = falso
+        }
+        se pagina_eseguibile(inizio_dati()) o pagina_scrivibile(inizio_dati()) == falso {
+            ok = falso
+        }
+        se pagina_presente(guardia_stack()) o pagina_presente(usize(0)) {
+            ok = falso
+        }
+    }
+    # mappa pagina nuova RW+NX, scrivi via VA, leggi via fisico e VA
+    frame: usize = alloca_frame()
+    se frame == usize(0) o mappa_pagina(base_virtuale(), frame, vero, falso) == falso {
+        ok = falso
+    }
+    se indirizzo_fisico(base_virtuale()) != frame o pagina_eseguibile(base_virtuale()) {
+        ok = falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_virtuale()), u8(90))
+        se leggi_volatile(puntatore[u8](frame)) != u8(90) {
+            ok = falso
+        }
+        se leggi_volatile(puntatore[u8](base_virtuale())) != u8(90) {
+            ok = falso
+        }
+    }
+    # W^X imposto dall'API e allineamento/canonical rifiutati
+    se mappa_pagina(base_virtuale() + usize(40960), frame, vero, vero) {
+        ok = falso
+    }
+    se mappa_pagina(base_virtuale() + usize(1), frame, vero, falso) {
+        ok = falso
+    }
+    se mappa_pagina(usize(140737488355328), frame, vero, falso) {
+        ok = falso
+    }
+    # violazione RO -> fault 3 -> demand scrivibile -> scrittura ok
+    frame_ro = alloca_frame()
+    se mappa_pagina(base_virtuale() + usize(4096), frame_ro, falso, falso) == falso {
+        ok = falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_virtuale() + usize(4096)), u8(66))
+        se leggi_volatile(puntatore[u8](frame_ro)) != u8(66) {
+            ok = falso
+        }
+    }
+    # violazione NX -> fault 17 -> demand eseguibile RO -> ret ok
+    frame_nx = alloca_frame()
+    pericoloso {
+        scrivi_volatile(puntatore[u8](frame_nx), u8(195))
+    }
+    se mappa_pagina(base_virtuale() + usize(8192), frame_nx, falso, falso) == falso {
+        ok = falso
+    }
+    pericoloso {
+        chiama_indirizzo(base_virtuale() + usize(8192))
+    }
+    se pagina_scrivibile(base_virtuale() + usize(8192)) {
+        ok = falso
+    }
+    # unmap + TLB: lettura faulta (0) nonostante accesso precedente
+    frame_scollegata = alloca_frame()
+    se mappa_pagina(base_virtuale() + usize(12288), frame_scollegata, vero, falso) == falso {
+        ok = falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_virtuale() + usize(12288)), u8(165))
+    }
+    se scollega_pagina(base_virtuale() + usize(12288)) == falso o pagina_presente(base_virtuale() + usize(12288)) {
+        ok = falso
+    }
+    pericoloso {
+        se leggi_volatile(puntatore[u8](base_virtuale() + usize(12288))) != u8(165) {
+            ok = falso
+        }
+    }
+    # guard page: stack mappato a +20480, guardia scollegata a +16384;
+    # scrittura da overflow (push oltre il fondo) faulta e recupera
+    frame_stack: usize = alloca_frame()
+    frame_guardia = alloca_frame()
+    se mappa_pagina(base_virtuale() + usize(20480), frame_stack, vero, falso) == falso {
+        ok = falso
+    }
+    se pagina_presente(base_virtuale() + usize(16384)) {
+        ok = falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u64](base_virtuale() + usize(20480) - usize(8)), u64(12345))
+        se leggi_volatile(puntatore[u64](base_virtuale() + usize(20480) - usize(8))) != u64(12345) {
+            ok = falso
+        }
+    }
+    se recuperi != u64(4) o errori != u64(0) {
+        ok = falso
+    }
+    se ok {
+        scrivi_byte('M')
+        scrivi_byte('E')
+        scrivi_byte('M')
+        scrivi_byte('O')
+        scrivi_byte('R')
+        scrivi_byte('I')
+        scrivi_byte('A')
+        scrivi_byte('-')
+        scrivi_byte('O')
+        scrivi_byte('K')
+        scrivi_byte('\n')
+    } altrimenti {
+        scrivi_byte('M')
+        scrivi_byte('E')
+        scrivi_byte('M')
+        scrivi_byte('O')
+        scrivi_byte('R')
+        scrivi_byte('I')
+        scrivi_byte('A')
+        scrivi_byte('-')
+        scrivi_byte('F')
+        scrivi_byte('A')
+        scrivi_byte('I')
+        scrivi_byte('L')
+        scrivi_byte('\n')
+    }
+}

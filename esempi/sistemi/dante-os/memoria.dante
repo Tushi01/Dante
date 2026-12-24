@@ -1,0 +1,616 @@
+# Dante Systems M5: memoria virtuale + allocatore fisico, in Dante.
+# Modulo componibile di Dante OS: bitmap frame da mappa Multiboot
+# (heap+256 KiB, come esempi/sistemi/allocatore.dante) e page table
+# proprie a 4 livelli (PML4/PDPT/PD/PT, pagine 4 KiB, split delle
+# pagine grandi 2 MiB identity quando serve granularita).
+#
+# Politica W^X imposta dall'API: mappa_pagina rifiuta scrivibile e
+# eseguibile insieme. memoria_inizializza mappa identity 0..1 GiB
+# RW+NX, poi testo RX, dati/heap RW+NX a 4 KiB, scollega pagina
+# nulla e guard page dello stack boot, verifica e solo allora
+# cambia CR3: se qualcosa fallisce resta la identity-map del boot
+# e restituisce falso (mai mezzo-switch).
+#
+# Contratti dichiarati: frame delle tabelle non vanno liberati con
+# libera_frame; mappa_pagina da handler funziona solo se le tabelle
+# intermedie esistono gia (alloca_frame rifiuta in handler, K05);
+# niente ring3/utente ancora (bit U sempre 0); indirizzi virtuali
+# canonici bassi (< 2^47), fisici < 1 GiB (identity-map).
+radice: usize = usize(0)
+registro_tabelle: usize = usize(0)
+conteggio_tabelle: u64 = u64(0)
+attiva: booleano = falso
+nx_attivo: booleano = falso
+alloc_pronto: booleano = falso
+liberi: u64 = u64(0)
+suggerimento: u64 = u64(0)
+
+funzione leggi_u64(indirizzo: usize) -> u64 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u64](indirizzo))
+    }
+    restituisci u64(0)
+}
+
+funzione scrivi_u64(indirizzo: usize, valore: u64) {
+    pericoloso {
+        scrivi_volatile(puntatore[u64](indirizzo), valore)
+    }
+}
+
+funzione leggi_u32(indirizzo: usize) -> u32 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u32](indirizzo))
+    }
+    restituisci u32(0)
+}
+
+# --- allocatore fisico (bitmap, mappa Multiboot) ---
+
+funzione bitmap() -> usize {
+    pericoloso {
+        restituisci inizio_heap() + usize(262144)
+    }
+    restituisci usize(0)
+}
+
+funzione segna(frame: u64, usato: booleano) {
+    pericoloso {
+        p: puntatore[u8] = puntatore[u8](bitmap() + usize(frame / u64(8)))
+        bit: u8 = u8(1) << u8(frame % u64(8))
+        prima: u8 = leggi_volatile(p)
+        se usato {
+            scrivi_volatile(p, prima | bit)
+            se prima & bit == u8(0) {
+                liberi = liberi - u64(1)
+            }
+        } altrimenti {
+            scrivi_volatile(p, prima & ~bit)
+            se prima & bit != u8(0) {
+                liberi = liberi + u64(1)
+            }
+        }
+    }
+}
+
+funzione riserva_intervallo(base: u64, estensione: u64) {
+    se base >= u64(1073741824) {
+        restituisci
+    }
+    fine_intervallo: u64 = base + estensione
+    se fine_intervallo > u64(1073741824) o fine_intervallo < base {
+        fine_intervallo = u64(1073741824)
+    }
+    frame: u64 = base / u64(4096)
+    mentre frame * u64(4096) < fine_intervallo {
+        segna(frame, vero)
+        frame = frame + u64(1)
+    }
+}
+
+funzione inizializza_allocatore() -> booleano {
+    se alloc_pronto {
+        restituisci vero
+    }
+    pericoloso {
+        se magic_multiboot() != u32(732803074) {
+            restituisci falso
+        }
+        info: usize = usize(info_multiboot())
+        se info == usize(0) o leggi_u32(info) & u32(64) == u32(0) {
+            restituisci falso
+        }
+        lunghezza_mappa: u64 = u64(leggi_u32(info + usize(44)))
+        mappa: usize = usize(leggi_u32(info + usize(48)))
+        se mappa == usize(0) o bitmap() + usize(32768) > fine_heap() {
+            restituisci falso
+        }
+        fine: usize = mappa + usize(lunghezza_mappa)
+        i: usize = usize(0)
+        mentre i < usize(32768) {
+            scrivi_volatile(puntatore[u8](bitmap() + i), u8(255))
+            i = i + usize(1)
+        }
+        liberi = u64(0)
+        alloc_pronto = vero
+        voce: usize = mappa
+        mentre voce + usize(24) <= fine {
+            dimensione_voce: u64 = u64(leggi_u32(voce))
+            se dimensione_voce < u64(20) {
+                fermati
+            }
+            base: u64 = u64(leggi_u32(voce + usize(4))) | u64(leggi_u32(voce + usize(8))) << u64(32)
+            estensione: u64 = u64(leggi_u32(voce + usize(12))) | u64(leggi_u32(voce + usize(16))) << u64(32)
+            se leggi_u32(voce + usize(20)) == u32(1) e base < u64(1073741824) {
+                fine_intervallo: u64 = base + estensione
+                se fine_intervallo > u64(1073741824) o fine_intervallo < base {
+                    fine_intervallo = u64(1073741824)
+                }
+                primo: u64 = (base + u64(4095)) / u64(4096)
+                ultimo: u64 = fine_intervallo / u64(4096)
+                riservati: u64 = (u64(fine_heap()) + u64(4095)) / u64(4096)
+                se primo < riservati {
+                    primo = riservati
+                }
+                frame: u64 = primo
+                mentre frame < ultimo {
+                    segna(frame, falso)
+                    frame = frame + u64(1)
+                }
+            }
+            voce = voce + usize(dimensione_voce) + usize(4)
+        }
+        voce = mappa
+        mentre voce + usize(24) <= fine {
+            dimensione_voce: u64 = u64(leggi_u32(voce))
+            se dimensione_voce < u64(20) {
+                fermati
+            }
+            se leggi_u32(voce + usize(20)) != u32(1) {
+                base: u64 = u64(leggi_u32(voce + usize(4))) | u64(leggi_u32(voce + usize(8))) << u64(32)
+                estensione: u64 = u64(leggi_u32(voce + usize(12))) | u64(leggi_u32(voce + usize(16))) << u64(32)
+                riserva_intervallo(base, estensione)
+            }
+            voce = voce + usize(dimensione_voce) + usize(4)
+        }
+        riserva_intervallo(u64(info), u64(128))
+        riserva_intervallo(u64(mappa), lunghezza_mappa)
+    }
+    restituisci vero
+}
+
+pubblica funzione frame_liberi() -> u64 {
+    restituisci liberi
+}
+
+pubblica funzione alloca_frame() -> usize {
+    se alloc_pronto == falso {
+        restituisci usize(0)
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci usize(0)
+        }
+    }
+    risultato: usize = usize(0)
+    pericoloso {
+        i: usize = usize(suggerimento)
+        giri: u64 = u64(0)
+        mentre giri < u64(32768) {
+            byte: u8 = leggi_volatile(puntatore[u8](bitmap() + i))
+            se byte != u8(255) {
+                bit: u64 = u64(0)
+                mentre bit < u64(8) {
+                    se byte & u8(1) << u8(bit) == u8(0) {
+                        frame: u64 = u64(i) * u64(8) + bit
+                        segna(frame, vero)
+                        suggerimento = u64(i)
+                        risultato = usize(frame * u64(4096))
+                        bit = u64(8)
+                        giri = u64(32768)
+                    } altrimenti {
+                        bit = bit + u64(1)
+                    }
+                }
+            } altrimenti {
+                i = i + usize(1)
+                se i >= usize(32768) {
+                    i = usize(0)
+                }
+                giri = giri + u64(1)
+            }
+        }
+    }
+    restituisci risultato
+}
+
+pubblica funzione libera_frame(indirizzo: usize) {
+    se alloc_pronto == falso o e_tabella(indirizzo) {
+        restituisci
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci
+        }
+        riservati: usize = (fine_heap() + usize(4095)) / usize(4096) * usize(4096)
+        se indirizzo >= riservati e indirizzo < usize(1073741824) e indirizzo & usize(4095) == usize(0) {
+            segna(u64(indirizzo) / u64(4096), falso)
+            se u64(indirizzo) / u64(32768) < suggerimento {
+                suggerimento = u64(indirizzo) / u64(32768)
+            }
+        }
+    }
+}
+
+# --- page table ---
+
+funzione bit_nx() -> u64 {
+    se nx_attivo {
+        restituisci u64(1) << u64(63)
+    }
+    restituisci u64(0)
+}
+
+funzione azzera_pagina(pagina: usize) {
+    i: usize = usize(0)
+    mentre i < usize(4096) {
+        scrivi_u64(pagina + i, u64(0))
+        i = i + usize(8)
+    }
+}
+
+funzione e_tabella(pagina: usize) -> booleano {
+    se registro_tabelle == usize(0) {
+        restituisci pagina == radice e radice != usize(0)
+    }
+    i: u64 = u64(0)
+    mentre i < conteggio_tabelle {
+        se usize(leggi_u64(registro_tabelle + usize(i) * usize(8))) == pagina {
+            restituisci vero
+        }
+        i = i + u64(1)
+    }
+    restituisci falso
+}
+
+funzione nuova_tabella() -> usize {
+    # registro delle tabelle (max 512): mappa/libera le rifiutano,
+    # un alias RW su una PT aggirerebbe W^X dall'interno
+    se conteggio_tabelle >= u64(512) {
+        restituisci usize(0)
+    }
+    pagina: usize = alloca_frame()
+    se pagina != usize(0) {
+        azzera_pagina(pagina)
+        se registro_tabelle != usize(0) {
+            scrivi_u64(registro_tabelle + usize(conteggio_tabelle) * usize(8),
+                u64(pagina))
+            conteggio_tabelle = conteggio_tabelle + u64(1)
+        }
+    }
+    restituisci pagina
+}
+
+funzione indice(va: usize, scorrimento: u64) -> usize {
+    restituisci usize(u64(va) >> scorrimento & u64(511))
+}
+
+# Cammina fino alla PT di va; crea=true alloca i livelli mancanti e
+# splitta una pagina grande 2 MiB in 512 pagine 4 KiB identity con
+# gli stessi permessi. Restituisce 0 se manca e crea=false o se
+# l'allocazione fallisce (tabelle parziali restano, retry ok).
+funzione tabella_foglia(va: usize, crea: booleano) -> usize {
+    tabella: usize = radice
+    livello: u64 = u64(39)
+    mentre livello > u64(21) {
+        voce: u64 = leggi_u64(tabella + indice(va, livello) * usize(8))
+        se voce & u64(1) == u64(0) {
+            se crea == falso {
+                restituisci usize(0)
+            }
+            nuova: usize = nuova_tabella()
+            se nuova == usize(0) {
+                restituisci usize(0)
+            }
+            scrivi_u64(tabella + indice(va, livello) * usize(8),
+                u64(nuova) | u64(3))
+            tabella = nuova
+        } altrimenti {
+            tabella = usize(voce & u64(4503599627366400))
+        }
+        livello = livello - u64(9)
+    }
+    voce_pd: u64 = leggi_u64(tabella + indice(va, u64(21)) * usize(8))
+    se voce_pd & u64(1) == u64(0) {
+        se crea == falso {
+            restituisci usize(0)
+        }
+        nuova: usize = nuova_tabella()
+        se nuova == usize(0) {
+            restituisci usize(0)
+        }
+        scrivi_u64(tabella + indice(va, u64(21)) * usize(8),
+            u64(nuova) | u64(3))
+        restituisci nuova
+    }
+    se voce_pd & u64(128) != u64(0) {
+        se crea == falso {
+            restituisci usize(0)
+        }
+        nuova: usize = nuova_tabella()
+        se nuova == usize(0) {
+            restituisci usize(0)
+        }
+        base: u64 = voce_pd & u64(4503599625273344)
+        flag: u64 = voce_pd & (u64(3) | bit_nx())
+        i: u64 = u64(0)
+        mentre i < u64(512) {
+            scrivi_u64(nuova + usize(i) * usize(8),
+                base + i * u64(4096) | flag)
+            i = i + u64(1)
+        }
+        scrivi_u64(tabella + indice(va, u64(21)) * usize(8),
+            u64(nuova) | u64(3))
+        pericoloso {
+            se attiva {
+                invalida_tlb(va)
+            }
+        }
+        restituisci nuova
+    }
+    restituisci usize(voce_pd & u64(4503599627366400))
+}
+
+funzione voce_foglia(va: usize) -> u64 {
+    # voce PT, o voce PD se pagina grande, o 0 se assente
+    tabella: usize = radice
+    livello: u64 = u64(39)
+    mentre livello > u64(21) {
+        voce: u64 = leggi_u64(tabella + indice(va, livello) * usize(8))
+        se voce & u64(1) == u64(0) {
+            restituisci u64(0)
+        }
+        tabella = usize(voce & u64(4503599627366400))
+        livello = livello - u64(9)
+    }
+    voce_pd: u64 = leggi_u64(tabella + indice(va, u64(21)) * usize(8))
+    se voce_pd & u64(1) == u64(0) o voce_pd & u64(128) != u64(0) {
+        restituisci voce_pd
+    }
+    pt: usize = usize(voce_pd & u64(4503599627366400))
+    restituisci leggi_u64(pt + indice(va, u64(12)) * usize(8))
+}
+
+funzione in_testo(indirizzo: usize) -> booleano {
+    risultato: booleano = falso
+    pericoloso {
+        inizio: usize = inizio_testo() & ~usize(4095)
+        fine: usize = (fine_testo() + usize(4095)) & ~usize(4095)
+        risultato = indirizzo >= inizio e indirizzo < fine
+    }
+    restituisci risultato
+}
+
+funzione in_dati(indirizzo: usize) -> booleano {
+    risultato: booleano = falso
+    pericoloso {
+        risultato = indirizzo >= inizio_dati() e indirizzo < fine_dati()
+    }
+    restituisci risultato
+}
+
+pubblica funzione mappa_pagina(va: usize, pa: usize, scrivibile: booleano, eseguibile: booleano) -> booleano {
+    # W^X imposto: mai scrivibile ed eseguibile insieme, mai remap
+    # del testo kernel, mai alias scrivibile sul testo o sulle
+    # tabelle, mai eseguibile sui dati kernel
+    se radice == usize(0) o scrivibile e eseguibile {
+        restituisci falso
+    }
+    se in_testo(va) o in_dati(va) e eseguibile {
+        restituisci falso
+    }
+    se scrivibile e in_testo(pa) o e_tabella(pa) {
+        restituisci falso
+    }
+    se va & usize(4095) != usize(0) o pa & usize(4095) != usize(0) {
+        restituisci falso
+    }
+    se u64(va) >> u64(47) != u64(0) o pa >= usize(1073741824) {
+        restituisci falso
+    }
+    pt: usize = tabella_foglia(va, vero)
+    se pt == usize(0) o e_tabella(pa) {
+        # pa puo essere diventato una tabella durante la camminata
+        restituisci falso
+    }
+    voce: u64 = u64(pa) | u64(1)
+    se scrivibile {
+        voce = voce | u64(2)
+    }
+    se eseguibile == falso {
+        voce = voce | bit_nx()
+    }
+    scrivi_u64(pt + indice(va, u64(12)) * usize(8), voce)
+    pericoloso {
+        se attiva {
+            invalida_tlb(va)
+        }
+    }
+    restituisci vero
+}
+
+funzione scollega_interna(va: usize) -> booleano {
+    se radice == usize(0) o va & usize(4095) != usize(0) {
+        restituisci falso
+    }
+    se u64(va) >> u64(47) != u64(0) {
+        restituisci falso
+    }
+    pt: usize = tabella_foglia(va, vero)
+    se pt == usize(0) {
+        restituisci falso
+    }
+    indirizzo_voce: usize = pt + indice(va, u64(12)) * usize(8)
+    se leggi_u64(indirizzo_voce) & u64(1) == u64(0) {
+        restituisci falso
+    }
+    scrivi_u64(indirizzo_voce, u64(0))
+    pericoloso {
+        se attiva {
+            invalida_tlb(va)
+        }
+    }
+    restituisci vero
+}
+
+pubblica funzione scollega_pagina(va: usize) -> booleano {
+    # mai scollegare testo/dati kernel dall'API pubblica
+    se in_testo(va) o in_dati(va) {
+        restituisci falso
+    }
+    restituisci scollega_interna(va)
+}
+
+pubblica funzione scollega_guardia(va: usize) -> booleano {
+    # solo pagine heap: guard page degli stack task dell'OS
+    dentro: booleano = falso
+    pericoloso {
+        dentro = va >= inizio_heap() e va < fine_heap()
+    }
+    se dentro == falso {
+        restituisci falso
+    }
+    restituisci scollega_interna(va)
+}
+
+pubblica funzione pagina_presente(va: usize) -> booleano {
+    se radice == usize(0) {
+        restituisci falso
+    }
+    restituisci voce_foglia(va) & u64(1) != u64(0)
+}
+
+pubblica funzione pagina_scrivibile(va: usize) -> booleano {
+    se radice == usize(0) {
+        restituisci falso
+    }
+    voce: u64 = voce_foglia(va)
+    restituisci voce & u64(1) != u64(0) e voce & u64(2) != u64(0)
+}
+
+pubblica funzione pagina_eseguibile(va: usize) -> booleano {
+    se radice == usize(0) {
+        restituisci falso
+    }
+    voce: u64 = voce_foglia(va)
+    restituisci voce & u64(1) != u64(0) e voce & bit_nx() == u64(0)
+}
+
+pubblica funzione indirizzo_fisico(va: usize) -> usize {
+    se radice == usize(0) {
+        restituisci usize(0)
+    }
+    voce: u64 = voce_foglia(va)
+    se voce & u64(1) == u64(0) {
+        restituisci usize(0)
+    }
+    se voce & u64(128) != u64(0) {
+        restituisci usize(voce & u64(4503599625273344)) + (va & usize(2097151))
+    }
+    restituisci usize(voce & u64(4503599627366400)) + (va & usize(4095))
+}
+
+pubblica funzione memoria_attiva() -> booleano {
+    restituisci attiva
+}
+
+pubblica funzione memoria_nx() -> booleano {
+    restituisci nx_attivo
+}
+
+funzione mappa_interna(va: usize, pa: usize, scrivibile: booleano, eseguibile: booleano) -> booleano {
+    pt: usize = tabella_foglia(va, vero)
+    se pt == usize(0) o e_tabella(pa) {
+        # pa puo essere diventato una tabella durante la camminata
+        restituisci falso
+    }
+    voce: u64 = u64(pa) | u64(1)
+    se scrivibile {
+        voce = voce | u64(2)
+    }
+    se eseguibile == falso {
+        voce = voce | bit_nx()
+    }
+    scrivi_u64(pt + indice(va, u64(12)) * usize(8), voce)
+    pericoloso {
+        se attiva {
+            invalida_tlb(va)
+        }
+    }
+    restituisci vero
+}
+
+funzione mappa_intervallo(inizio: usize, fine: usize, scrivibile: booleano, eseguibile: booleano) -> booleano {
+    pagina: usize = inizio & ~usize(4095)
+    ultima: usize = (fine + usize(4095)) & ~usize(4095)
+    mentre pagina < ultima {
+        se mappa_interna(pagina, pagina, scrivibile, eseguibile) == falso {
+            restituisci falso
+        }
+        pagina = pagina + usize(4096)
+    }
+    restituisci vero
+}
+
+pubblica funzione memoria_inizializza() -> booleano {
+    se attiva {
+        restituisci vero
+    }
+    se inizializza_allocatore() == falso {
+        restituisci falso
+    }
+    pericoloso {
+        nx_attivo = abilita_nx()
+    }
+    registro_tabelle = alloca_frame()
+    se registro_tabelle == usize(0) {
+        restituisci falso
+    }
+    azzera_pagina(registro_tabelle)
+    conteggio_tabelle = u64(0)
+    radice = nuova_tabella()
+    se radice == usize(0) {
+        restituisci falso
+    }
+    pdpt: usize = nuova_tabella()
+    pd: usize = nuova_tabella()
+    se pdpt == usize(0) o pd == usize(0) {
+        restituisci falso
+    }
+    scrivi_u64(radice, u64(pdpt) | u64(3))
+    scrivi_u64(pdpt, u64(pd) | u64(3))
+    i: u64 = u64(0)
+    mentre i < u64(512) {
+        scrivi_u64(pd + usize(i) * usize(8),
+            i * u64(2097152) | u64(131) | bit_nx())
+        i = i + u64(1)
+    }
+    ok: booleano = vero
+    pericoloso {
+        se mappa_intervallo(inizio_testo(), fine_testo(), falso, vero) == falso {
+            ok = falso
+        }
+        se mappa_intervallo(inizio_dati(), fine_dati(), vero, falso) == falso {
+            ok = falso
+        }
+        se scollega_interna(usize(0)) == falso {
+            ok = falso
+        }
+        se scollega_interna(guardia_stack()) == falso {
+            ok = falso
+        }
+        # verifica W^X/guard prima dello switch, mai a meta
+        se pagina_eseguibile(inizio_testo()) == falso o pagina_scrivibile(inizio_testo()) {
+            ok = falso
+        }
+        se pagina_scrivibile(inizio_dati()) == falso o pagina_eseguibile(inizio_dati()) {
+            ok = falso
+        }
+        se pagina_presente(guardia_stack()) o pagina_presente(usize(0)) {
+            ok = falso
+        }
+    }
+    se ok == falso {
+        restituisci falso
+    }
+    pericoloso {
+        prima: booleano = leggi_flag_interrupt()
+        disabilita_interrupt()
+        scrivi_cr3(u64(radice))
+        attiva = vero
+        se prima {
+            abilita_interrupt()
+        }
+    }
+    restituisci vero
+}

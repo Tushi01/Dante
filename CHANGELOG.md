@@ -8,6 +8,14 @@ state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
 ## [Non rilasciato] - Dante Systems (branch feat/systems-bare-metal)
+Systems 2.0 M3-M5: backend ELF W^X (segmenti RX/RW, alias
+x86_64-freestanding, --mappa, build deterministica), boot con
+guardia CPUID/long-mode (BOOT-NO-LM), flag Multiboot mappa, GDT
+documentata, panic con CR2/registri, intrinseci tipizzati
+CR/CPUID/NX/TLB/confini ELF (nomi riservati nuovi, breaking minore
+dichiarato), memoria virtuale in Dante (page table proprie,
+mappa/scollega/permessi W^X, demand RO/NX da handler, unmap+TLB,
+guard page boot/task, allocatore componibile in Dante OS).
 Systems 2.0 M0-M2 (audit `docs/SYSTEMS_AUDIT.md`): M1 sistemi in
 suite principale + job CI QEMU gate 0 SKIP (workflow locale, push
 dichiarato bloccato senza permesso workflows); M2 P0 protezione

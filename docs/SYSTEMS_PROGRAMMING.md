@@ -53,7 +53,13 @@ funzione avvio() {
   usize`, `fine_heap() -> usize`, `cambia_contesto(puntatore[usize], usize)`,
   `indirizzo_funzione(nome) -> usize` (nome nudo di funzione
   `() -> niente`), `leggi_flag_interrupt() -> booleano`,
-  `in_handler() -> booleano`, `trampolino_fine() -> usize`. Conversione `usize(puntatore)`
+  `in_handler() -> booleano`, `trampolino_fine() -> usize`,
+  `leggi_cr0/cr2/cr3/cr4() -> u64`, `scrivi_cr3(u64)`,
+  `invalida_tlb(usize)`, `abilita_nx() -> booleano` (falso dichiarato
+  se CPUID non offre NX), `cpuid_eax/edx/ecx(u32) -> u32`,
+  `inizio_testo/fine_testo/inizio_dati/fine_dati/guardia_stack() ->
+  usize` (confini ELF W^X e guard page stack boot),
+  `chiama_indirizzo(usize)`. Conversione `usize(puntatore)`
   solo in `pericoloso`.
 - Operatori bit a bit su interi fissi: `& | ^ << >>` e `~` unario.
   Letterali esadecimali `0x...` e carattere `'A'` (tipo `u8`).
@@ -67,6 +73,14 @@ ordinaria. Costruisci con:
 ```text
 dante costruisci kernel.dante --target x86_64-none --uscita kernel.elf
 ```
+
+Alias dichiarato `--target x86_64-freestanding`; `--mappa` scrive
+`<uscita>.map` (mappa simboli linker, ancillare protetto come gli
+altri); `--debug`/`--mappa` fuori contesto sono errori d'uso.
+Segmenti ELF W^X: testo+rodata RX, dati+bss+heap RW a pagina
+separata, wrapper RX+R, mai RWE; simboli sempre presenti; due build
+dello stesso sorgente con la stessa uscita sono byte-identiche
+(provato).
 
 L'uscita è un ELF64 freestanding più un'immagine di boot Multiboot1
 per QEMU (`kernel.boot.elf`): QEMU `-kernel` accetta solo ELF32
@@ -107,7 +121,10 @@ condiviso con gli handler (tick, contatori). Divisione per zero nel
 subset systems è un trap software (`PANIC-DIV0`), non raggiunge
 `gestore_eccezione` vettore 0: dichiarato. Esempio provato in
 QEMU: `esempi/sistemi/eccezioni.dante` (page fault deliberato,
-seriale `ECCEZIONE-14-0`).
+seriale `ECCEZIONE-14-0-2147483648`, CR2 letto con `leggi_cr2()` in
+handler). Senza handler il panic stampa anche CR2/RIP/RSP/RFLAGS e
+registri generali dal frame stub (M4). CPU senza long mode:
+`BOOT-NO-LM` seriale e halt dalla guardia CPUID di boot.
 
 ## Timer e tastiera (M11b)
 
@@ -138,7 +155,7 @@ Multiboot, frame sotto `fine_heap()` riservati. Heap azzerato al
 boot (provato `HEAP-0` in QEMU); `inizializzato` solo dopo
 validazione magic/info/mappa; allocazioni mai da handler. Provato in QEMU `-m 64`: allocazioni distinte allineate,
 riuso dopo free, esaurimento completo, `ALLOC-OK`. Allocatore
-heap generale (malloc) e memoria virtuale: non implementati.
+heap generale (malloc): non implementato; memoria virtuale sotto.
 
 ## Scheduler cooperativo (M12)
 
@@ -152,9 +169,10 @@ dà l'ingresso senza puntatori a funzione nel linguaggio.
 `esempi/sistemi/scheduler.dante` è uno scheduler **cooperativo
 dichiarato, non preemptive**: task kernel con stack separati su
 heap (16 KiB, canarino a base stack: controllo diagnostico
-best-effort, rileva solo overflow che rientrano puliti a
-`cedi`/fine; overflow grandi corrompono in silenzio, niente
-guard page con identity-map 2 MiB), `cedi()` volontario
+best-effort; in Dante OS gli stack task hanno anche guard page
+scollegata dalla memoria virtuale M5, overflow = #PF/panic con
+CR2; l'esempio scheduler standalone resta su identity-map di boot
+senza guard, dichiarato), `cedi()` volontario
 round-robin che preserva l'IF del chiamante, `dormi(tick)`
 svegliato dal tick PIT (solo da task). L'handler IRQ conta solo
 i tick; `cedi()` dentro un handler è un trap dichiarato
@@ -186,8 +204,9 @@ crea/scrivi/leggi/dimensione/cancella/conta con errori come
 valori; prima di `ramfs_inizializza()` tutto è rifiutato e
 inizializzare due volte non formatta), `principale.dante`
 (kernel che li importa e cabla IRQ1). Layout heap a partizioni
-fisse dichiarato con assert: tabella/stack scheduler 0..96 KiB,
-ring RX/riga shell 96..128 KiB, ramfs a `inizio_heap()+128 KiB`
+fisse dichiarato con assert: tabella 0..64 KiB, stack task+guard
+64..104 KiB, ring RX/riga shell 104..128 KiB, ramfs a
+`inizio_heap()+128 KiB`
 (128..193 KiB), bitmap allocatore a `inizio_heap()+256 KiB`:
 componibili senza collisioni (K02). Provato in QEMU come parte del kernel composto M14 (transcript
 shell esatta, sendkey PS/2 incluso; il vecchio output `RAMFS-OK`
@@ -210,9 +229,11 @@ seriale: `aiuto`, `elenco`, `crea NOME`, `scrivi NOME TESTO`,
 [a-z0-9]); errori come messaggi (argomenti extra e byte non validi inclusi),
 riga massima 63 byte con scarto oltre il limite e backspace che
 corregge anche l'eccesso, `task` mostra anche i byte RX persi. Layout
-heap a partizioni fisse con assert: tabella/stack scheduler
-0..96 KiB, ring RX e riga shell a 96 KiB, ramfs a 128 KiB, bitmap
-allocatore a 256 KiB. TX seriale con timeout limitato, drain RX
+heap a partizioni fisse con assert: tabella 0..64 KiB, stack
+task+guard 64..104 KiB, ring RX e riga shell a 104 KiB, ramfs a
+128 KiB, bitmap allocatore a 256 KiB. Allo boot attiva la memoria
+virtuale M5 (sotto) e scollega le guard page task: la shell gira
+su page table Dante W^X (transcript invariata, provato). TX seriale con timeout limitato, drain RX
 limitato per IRQ, mutazioni ramfs/allocatore mai da handler. Provato in QEMU con
 input seriale via socket e sendkey PS/2: transcript esatta
 (tick/battiti asseriti per formato/minimo, sono valori temporali),
@@ -231,3 +252,43 @@ in tutti i motori, locale annotata omonima è ombra lecita,
 parametro omonimo idem, `per`/cattura omonimi sono errore statico,
 globale `numero` resta non riassegnabile in funzione. Dichiara lo
 stato kernel prima delle funzioni che lo usano.
+
+## Memoria virtuale (Systems 2.0 M5)
+
+Modulo Dante componibile `esempi/sistemi/dante-os/memoria.dante`
+(allocatore frame bitmap da mappa Multiboot + page table proprie),
+importato da Dante OS e dall'esempio `esempi/sistemi/memoria.dante`.
+API pubblica: `memoria_inizializza() -> booleano`,
+`memoria_attiva()/memoria_nx() -> booleano`,
+`alloca_frame() -> usize`, `libera_frame(usize)`,
+`frame_liberi() -> u64`,
+`mappa_pagina(va, pa, scrivibile, eseguibile) -> booleano`,
+`scollega_pagina(va) -> booleano`, `scollega_guardia(va)` (solo
+heap, guard task), `pagina_presente/scrivibile/eseguibile(va)`,
+`indirizzo_fisico(va) -> usize`.
+
+`memoria_inizializza` costruisce PML4/PDPT/PD/PT in frame allocati:
+identity 0..1 GiB RW+NX con pagine grandi 2 MiB, split a 4 KiB
+dove serve, testo RX, dati/heap RW+NX, pagina nulla e guard page
+stack boot scollegate, verifica W^X/guard e solo allora `scrivi_cr3`:
+fallimento = resta la identity-map di boot e restituisce `falso`.
+W^X imposto dall'API: `mappa_pagina` rifiuta scrivibile+eseguibile,
+remap del testo kernel, alias scrivibile su testo o frame tabella
+(registro tabelle, max 512), eseguibile sui dati kernel, indirizzi
+non allineati/non canonici; `scollega_pagina` rifiuta testo/dati
+kernel. Ogni mappa/scollega invalida la TLB (`invlpg`). Contratti:
+frame tabella non liberabili (rifiutati), mappa da handler solo se
+le tabelle intermedie esistono (allocatore mai da handler), niente
+bit utente/ring3, VA canonici bassi, PA < 1 GiB, single-core.
+
+Provato in QEMU (`MEMORIA-OK`, -m 64): mappa pagina nuova
+scrivi/leggi via VA e fisico, violazioni RO (codice 3) e NX
+(codice 17) catturate con recupero demand in handler Dante
+(rimappa + iretq riesegue), unmap+TLB (lettura dopo scollega
+faulta codice 0 nonostante accesso precedente), guard page stack
+(scrittura da overflow faulta codice 2 e recupera), sonde ostili
+alias/remap/scollega kernel rifiutate, esaurimento frame con
+mappa fallita pulita. Dante OS gira con VM attiva e guard task
+scollegate (transcript shell esatta). Limiti: niente demand
+automatico generico (lo scrive l'handler del kernel), niente
+swap/COW/processi, malloc generale assente.

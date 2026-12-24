@@ -20,14 +20,22 @@ const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u32',
   'abilita_interrupt', 'disabilita_interrupt', 'rimappa_pic',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
-  'leggi_flag_interrupt', 'in_handler', 'trampolino_fine'];
+  'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo'];
 const ARITA_INTRINSECI = { leggi_porta_u8: 1, scrivi_porta_u8: 2,
   leggi_porta_u32: 1, scrivi_porta_u32: 2, leggi_volatile: 1,
   scrivi_volatile: 2, carica_idt: 0, abilita_interrupt: 0,
   disabilita_interrupt: 0, rimappa_pic: 0, smaschera_irq: 1,
   maschera_irq: 1, info_multiboot: 0, magic_multiboot: 0,
   inizio_heap: 0, fine_heap: 0, cambia_contesto: 2,
-  leggi_flag_interrupt: 0, in_handler: 0, trampolino_fine: 0 };
+  leggi_flag_interrupt: 0, in_handler: 0, trampolino_fine: 0,
+  leggi_cr0: 0, leggi_cr2: 0, leggi_cr3: 0, leggi_cr4: 0, scrivi_cr3: 1,
+  invalida_tlb: 1, abilita_nx: 0, cpuid_eax: 1, cpuid_edx: 1, cpuid_ecx: 1,
+  inizio_testo: 0, fine_testo: 0, inizio_dati: 0, fine_dati: 0,
+  guardia_stack: 0, chiama_indirizzo: 1 };
 
 class Abbassatore {
   constructor(definizioni) {
@@ -551,12 +559,21 @@ function verificaIRSystems(ir) {
       rimappa_pic: [], smaschera_irq: ['u8'], maschera_irq: ['u8'],
       info_multiboot: [], magic_multiboot: [], inizio_heap: [],
       fine_heap: [], cambia_contesto: ['puntatore[usize]', 'usize'],
-      leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [] }[e.nome];
+      leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [],
+      leggi_cr0: [], leggi_cr2: [], leggi_cr3: [], leggi_cr4: [],
+      scrivi_cr3: ['u64'], invalida_tlb: ['usize'], abilita_nx: [],
+      cpuid_eax: ['u32'], cpuid_edx: ['u32'], cpuid_ecx: ['u32'], inizio_testo: [],
+      fine_testo: [], inizio_dati: [], fine_dati: [], guardia_stack: [],
+      chiama_indirizzo: ['usize'] }[e.nome];
     const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u32: 'u32',
       info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
       inizio_heap: 'usize', fine_heap: 'usize',
       leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
-      trampolino_fine: 'usize', scrivi_volatile: 'niente' }[e.nome] || 'niente';
+      trampolino_fine: 'usize', scrivi_volatile: 'niente',
+      leggi_cr0: 'u64', leggi_cr2: 'u64', leggi_cr3: 'u64', leggi_cr4: 'u64',
+      abilita_nx: 'booleano', cpuid_eax: 'u32', cpuid_edx: 'u32', cpuid_ecx: 'u32',
+      inizio_testo: 'usize', fine_testo: 'usize', inizio_dati: 'usize',
+      fine_dati: 'usize', guardia_stack: 'usize' }[e.nome] || 'niente';
     if (e.nome === 'leggi_volatile' || e.nome === 'scrivi_volatile') {
       const p = tipiArg[0];
       if (!ePuntatore(p) || !(eBasso(dentroPuntatore(p)) || ePuntatore(dentroPuntatore(p))))
@@ -753,6 +770,20 @@ function generaCFreestanding(ir) {
         if (e.nome === 'leggi_flag_interrupt') return 'dante_leggi_flag_interrupt()';
         if (e.nome === 'in_handler') return '(dante_in_handler > 0)';
         if (e.nome === 'trampolino_fine') return '(uintptr_t)dante_trampolino_fine';
+        if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(e.nome))
+          return `dante_${e.nome}()`;
+        if (e.nome === 'scrivi_cr3') return `dante_scrivi_cr3(${args[0]})`;
+        if (e.nome === 'invalida_tlb') return `dante_invalida_tlb(${args[0]})`;
+        if (e.nome === 'abilita_nx') return 'dante_abilita_nx()';
+        if (e.nome === 'cpuid_eax') return `dante_cpuid_eax(${args[0]})`;
+        if (e.nome === 'cpuid_edx') return `dante_cpuid_edx(${args[0]})`;
+        if (e.nome === 'cpuid_ecx') return `dante_cpuid_ecx(${args[0]})`;
+        if (e.nome === 'inizio_testo') return '(uintptr_t)__inizio_testo';
+        if (e.nome === 'fine_testo') return '(uintptr_t)__fine_testo';
+        if (e.nome === 'inizio_dati') return '(uintptr_t)__inizio_dati';
+        if (e.nome === 'fine_dati') return '(uintptr_t)__fine_dati';
+        if (e.nome === 'guardia_stack') return '(uintptr_t)dante_stack_guard';
+        if (e.nome === 'chiama_indirizzo') return `dante_chiama_indirizzo(${args[0]})`;
         if (e.nome === 'leggi_volatile')
           return `(*(volatile ${tipoC(e.tipo)}*)(${args[0]}))`;
         if (e.nome === 'scrivi_volatile')
@@ -843,6 +874,9 @@ function generaCFreestanding(ir) {
     'extern uint32_t dante_mb_info;',
     'extern char __heap_start[];',
     'extern char __heap_end[];',
+    'extern char __inizio_testo[]; extern char __fine_testo[];',
+    'extern char __inizio_dati[]; extern char __fine_dati[];',
+    'extern char dante_stack_guard[];',
     'extern char dante_gdt64[];',
     'extern char dante_tss[];',
     'extern char dante_ist1_top[];',
@@ -855,6 +889,30 @@ function generaCFreestanding(ir) {
     '    uint64_t flag;',
     '    __asm__ volatile ("pushfq; pop %0" : "=r"(flag) :: "memory");',
     '    return (flag & 0x200) != 0;',
+    '}',
+    '/* M4/M5: registri controllo, CPUID, NX, TLB (solo pericoloso). */',
+    'static inline uint64_t dante_leggi_cr0(void) { uint64_t v; __asm__ volatile ("mov %%cr0, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr2(void) { uint64_t v; __asm__ volatile ("mov %%cr2, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr3(void) { uint64_t v; __asm__ volatile ("mov %%cr3, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr4(void) { uint64_t v; __asm__ volatile ("mov %%cr4, %0" : "=r"(v)); return v; }',
+    'static inline void dante_scrivi_cr3(uint64_t v) { __asm__ volatile ("mov %0, %%cr3" : : "r"(v) : "memory"); }',
+    'static inline void dante_invalida_tlb(uintptr_t a) { __asm__ volatile ("invlpg (%0)" : : "r"(a) : "memory"); }',
+    'static inline uint32_t dante_cpuid_eax(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return a; }',
+    'static inline uint32_t dante_cpuid_edx(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return d; }',
+    'static inline uint32_t dante_cpuid_ecx(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return c; }',
+    'static inline _Bool dante_abilita_nx(void) {',
+    '    /* NX solo se CPUID 0x80000001 EDX.20; altrimenti falso dichiarato,',
+    '       mai bit NX riservato nelle PTE. */',
+    '    if (dante_cpuid_eax(0x80000000u) < 0x80000001u) return 0;',
+    '    if (!(dante_cpuid_edx(0x80000001u) & (1u << 20))) return 0;',
+    '    uint32_t basso, alto;',
+    '    __asm__ volatile ("rdmsr" : "=a"(basso), "=d"(alto) : "c"(0xC0000080u));',
+    '    basso |= (1u << 11); /* EFER.NXE */',
+    '    __asm__ volatile ("wrmsr" : : "a"(basso), "d"(alto), "c"(0xC0000080u));',
+    '    return 1;',
+    '}',
+    'static inline void dante_chiama_indirizzo(uintptr_t a) {',
+    '    ((void (*)(void))(uintptr_t)a)();',
     '}',
     '/* K01: panic seriale default. Mai cli;hlt muto: PANIC-<vettore>-<codice>',
     '   su COM1 (polling limitato), poi halt. Handler Dante se dichiarato. */',
@@ -870,10 +928,30 @@ function generaCFreestanding(ir) {
     '    while (n) { cifre[i++] = (char)(48 + n % 10); n /= 10; }',
     '    while (i) dante_panic_byte((uint8_t)cifre[--i]);',
     '}',
-    'static void dante_panic(uint64_t vettore, uint64_t codice) {',
+    'static void dante_panic_esadecimale(uint64_t n) {',
+    '    for (int i = 60; i >= 0; i -= 4) {',
+    '        uint8_t c = (uint8_t)((n >> i) & 15);',
+    '        dante_panic_byte((uint8_t)(c < 10 ? 48 + c : 87 + c));',
+    '    }',
+    '}',
+    '/* M4 panic informato: frame stub = r15..rax, vettore, codice,',
+    '   rip, cs, rflags, rsp, ss. CR2 letto dal registro, mai indovinato. */',
+    'static void dante_panic(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
     '    __asm__ volatile ("cli" ::: "memory");',
     '    dante_panic_testo("PANIC-"); dante_panic_numero(vettore);',
     '    dante_panic_byte(45); dante_panic_numero(codice); dante_panic_byte(10);',
+    '    dante_panic_testo("CR2="); dante_panic_esadecimale(dante_leggi_cr2());',
+    '    dante_panic_testo(" RIP="); dante_panic_esadecimale(frame[17]);',
+    '    dante_panic_testo(" RSP="); dante_panic_esadecimale(frame[20]);',
+    '    dante_panic_testo(" RFLAGS="); dante_panic_esadecimale(frame[19]);',
+    '    dante_panic_testo(" RAX="); dante_panic_esadecimale(frame[14]);',
+    '    dante_panic_testo(" RBX="); dante_panic_esadecimale(frame[13]);',
+    '    dante_panic_testo(" RCX="); dante_panic_esadecimale(frame[12]);',
+    '    dante_panic_testo(" RDX="); dante_panic_esadecimale(frame[11]);',
+    '    dante_panic_testo(" RSI="); dante_panic_esadecimale(frame[10]);',
+    '    dante_panic_testo(" RDI="); dante_panic_esadecimale(frame[9]);',
+    '    dante_panic_testo(" RBP="); dante_panic_esadecimale(frame[8]);',
+    '    dante_panic_byte(10);',
     '    for (;;) __asm__ volatile ("cli; hlt");',
     '}',
     'static void dante_panic_msg(const char* m) {',
@@ -1017,7 +1095,7 @@ function generaCFreestanding(ir) {
   const haEccezioni = ir.funzioni.some((f) => f.nome === 'gestore_eccezione');
   const haInterrupt = ir.funzioni.some((f) => f.nome === 'gestore_interrupt');
   parti.push(
-    'void dante_gestore(uint64_t vettore, uint64_t codice) {',
+    'void dante_gestore(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
     '    /* K07 IRQ spurio PIC: IRQ7 senza ISR = niente EOI/handler;',
     '       IRQ15 spurio = EOI solo master. */',
     '    if (vettore == 39) {',
@@ -1033,10 +1111,10 @@ function generaCFreestanding(ir) {
     '    dante_in_handler++;',
     haEccezioni
       ? '    if (vettore < 32) { df_gestore__eccezione(vettore, codice); dante_in_handler--; return; }'
-      : '    if (vettore < 32) dante_panic(vettore, codice);',
+      : '    if (vettore < 32) dante_panic(vettore, codice, frame);',
     haInterrupt
       ? '    df_gestore__interrupt(vettore);'
-      : '    if (vettore >= 48) dante_panic(vettore, codice);',
+      : '    if (vettore >= 48) dante_panic(vettore, codice, frame);',
     '    dante_in_handler--;',
     '    /* EOI PIC automatico per IRQ rimappati 32-47, dichiarato. */',
     '    if (vettore >= 40 && vettore < 48) dante_scrivi_porta_u8(0xA0, 0x20);',
@@ -1050,17 +1128,25 @@ const BOOT_ASM = String.raw`
 /* Stub di entry Dante Systems: unico assembly, solo boot.
    Multiboot1 (QEMU -kernel) -> long mode -> dante_avvio (Dante). */
 .set MB_MAGIC, 0x1BADB002
+/* Header Multiboot1: flag bit1 = richiedi info memoria + mappa
+   (l'allocatore fisico la esige; senza, QEMU la dava lo stesso,
+   un bootloader vero no). Checksum = -(magic+flag). */
 .section .multiboot, "a"
 .align 4
 .long MB_MAGIC
-.long 0
-.long -MB_MAGIC
+.long 2
+.long -(MB_MAGIC + 2)
 .section .bss
 .align 4096
 pml4: .skip 4096
 pdpt: .skip 4096
 pd: .skip 4096
-.align 16
+/* M4/M5 guard page stack boot: pagina riservata sotto lo stack,
+   la memoria virtuale la scollega (overflow = #PF, non corruzione).
+   Finche la VM non parte resta identity-mapped: dichiarato. */
+.align 4096
+.global dante_stack_guard
+dante_stack_guard: .skip 4096
 stack_bottom: .skip 65536
 stack_top:
 .align 16
@@ -1076,10 +1162,17 @@ dante_ist1_top:
 dante_mb_magic: .long 0
 .global dante_mb_info
 dante_mb_info: .long 0
+dante_nx_supportato: .byte 0
 .section .data
 .align 8
 .global dante_gdt64
 dante_gdt64:
+/* GDT esplicita (M4), selettori: 0x00 nullo, 0x08 codice, 0x10 dati,
+   0x18 TSS (16 byte, riempito da dante_carica_idt con IST1).
+   Codice 0x00AF9A000000FFFF: base 0 limite 4GiB, presente ring0,
+   eseguibile/leggibile, L=1 (64 bit), G=1. Dati 0x00AF92000000FFFF:
+   presente ring0, scrivibile, L=1 (in long mode base/limite ignorati
+   tranne FS/GS). Niente ring3 ancora: nessun descrittore utente. */
 gdt64:
 .quad 0
 .quad 0x00AF9A000000FFFF
@@ -1097,6 +1190,36 @@ _start:
     mov %eax, dante_mb_magic
     mov %ebx, dante_mb_info
     mov $stack_top, %esp
+    /* M4 guardia CPUID: senza long mode/PAE/MSR niente triple fault
+       muto: messaggio seriale BOOT-NO-LM e halt. NX registrato per
+       EFER.NXE (opzionale: senza, niente bit NX nelle PTE). */
+    pushfd
+    pop %eax
+    mov %eax, %ecx
+    xor $0x200000, %eax
+    push %eax
+    popfd
+    pushfd
+    pop %eax
+    cmp %ecx, %eax
+    je dante_boot_no_lm
+    mov $0x80000000, %eax
+    cpuid
+    cmp $0x80000001, %eax
+    jb dante_boot_no_lm
+    mov $0x80000001, %eax
+    cpuid
+    test $0x20000000, %edx
+    jz dante_boot_no_lm
+    test $0x100000, %edx
+    jz 1f
+    movb $1, dante_nx_supportato
+1:  mov $1, %eax
+    cpuid
+    test $0x40, %edx
+    jz dante_boot_no_lm
+    test $0x20, %edx
+    jz dante_boot_no_lm
     mov $__bss_start, %edi
     mov $__bss_end, %ecx
     sub %edi, %ecx
@@ -1131,10 +1254,14 @@ _start:
     mov $0xC0000080, %ecx
     rdmsr
     or $0x100, %eax
-    wrmsr
+    cmpb $0, dante_nx_supportato
+    je 1f
+    or $0x800, %eax
+1:  wrmsr
     mov %cr0, %eax
     and $0xFFFFFFF3, %eax
-    or $0x80000003, %eax
+    /* PG+WP+MP+PE: WP rende le pagine RO vere anche in ring0 (M5) */
+    or $0x80010003, %eax
     mov %eax, %cr0
     lgdt gdt64_ptr
     ljmp $0x08, $long_mode
@@ -1152,6 +1279,28 @@ long_mode:
 2:  cli
     hlt
     jmp 2b
+.code32
+dante_boot_no_lm:
+    mov $dante_boot_no_lm_msg, %esi
+1:  lodsb
+    test %al, %al
+    jz 2f
+    mov $100000, %ecx
+3:  mov $0x3FD, %dx
+    in %dx, %al
+    test $0x20, %al
+    jnz 4f
+    dec %ecx
+    jnz 3b
+4:  mov -1(%esi), %al
+    mov $0x3F8, %dx
+    out %al, %dx
+    jmp 1b
+2:  cli
+    hlt
+    jmp 2b
+dante_boot_no_lm_msg: .asciz "BOOT-NO-LM\n"
+.code64
 /* Context switch cooperativo M12: assembly giustificato, in C non si
    può cambiare rsp. Salva rflags+callee-saved sul vecchio stack,
    salva rsp in *rdi, carica rsp da rsi, ripristina e ret.
@@ -1475,6 +1624,7 @@ dante_stub_comune:
     push %r15
     mov 120(%rsp), %rdi
     mov 128(%rsp), %rsi
+    mov %rsp, %rdx
     cld
     push %rbp
     mov %rsp, %rbp
@@ -1762,25 +1912,41 @@ dante_stub_tabella:
 .section .note.GNU-stack,"",@progbits
 `;
 
+// M3 backend ELF W^X: due segmenti PT_LOAD, testo+rodata RX e
+// dati+bss+heap RW (mai un unico RWE). I confini __inizio/__fine_*
+// sono la mappa che la memoria virtuale (M5) applica anche in paging:
+// ELF e page table dicono la stessa cosa. .data inizia a pagina nuova
+// cosi RX e RW non condividono mai una pagina.
 const LINKER_SCRIPT = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  dati PT_LOAD FLAGS(6);
+}
 SECTIONS {
   . = 0x100000;
-  .multiboot : SUBALIGN(1) { *(.multiboot) *(.text.boot) }
-  .text : { *(.text) }
+  __inizio_testo = .;
+  .multiboot : SUBALIGN(1) { *(.multiboot) *(.text.boot) } :testo
+  .text : { *(.text) } :testo
   ASSERT(_start == 0x10000c, "_start deve stare subito dopo header Multiboot1")
-  .rodata : { *(.rodata) }
-  .data : { *(.data) }
+  .rodata : { *(.rodata) } :testo
+  __fine_testo = .;
+  . = ALIGN(4096);
+  __inizio_dati = .;
+  .data : { *(.data) } :dati
   .bss : {
     __bss_start = .;
     *(.bss) *(COMMON)
     __bss_end = .;
-  }
+  } :dati
   . = ALIGN(4096);
   .heap (NOLOAD) : {
     __heap_start = .;
     . += 0x100000;
     __heap_end = .;
-  }
+  } :dati
+  __fine_dati = __heap_end;
+  ASSERT(__inizio_dati % 4096 == 0, "dati RW devono iniziare a pagina nuova (W^X)")
+  ASSERT(__fine_testo <= __inizio_dati, "testo RX prima dei dati RW")
   ASSERT(__heap_start % 4096 == 0, "heap deve iniziare allineato a pagina")
   ASSERT(__heap_end - __heap_start == 0x100000, "heap deve essere 1 MiB")
   ASSERT(__bss_end <= __heap_start, "heap dopo BSS")
@@ -1795,8 +1961,8 @@ const WRAPPER_ASM = String.raw`
 .section .multiboot, "a"
 .align 4
 .long MB_MAGIC
-.long 0
-.long -MB_MAGIC
+.long 2
+.long -(MB_MAGIC + 2)
 .section .text
 .code32
 .global _start
@@ -1822,12 +1988,19 @@ payload_end:
 .section .note.GNU-stack,"",@progbits
 `;
 
+// Anche il wrapper ELF32 e W^X: codice RX, payload sola lettura R
+// a pagina nuova (viene copiato a 0x100000, mai eseguito in posto).
 const WRAPPER_LINKER = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  sola_lettura PT_LOAD FLAGS(4);
+}
 SECTIONS {
   . = 0x400000;
-  .multiboot : { *(.multiboot) }
-  .text : { *(.text) }
-  .rodata : { *(.rodata) }
+  .multiboot : { *(.multiboot) } :testo
+  .text : { *(.text) } :testo
+  . = ALIGN(4096);
+  .rodata : { *(.rodata) } :sola_lettura
 }
 `;
 

@@ -205,6 +205,11 @@ funzione libera_frame(indirizzo: usize) {
         riservati: usize = (fine_heap() + usize(4095)) / usize(4096) * usize(4096)
         se indirizzo >= riservati e indirizzo < usize(1073741824) e indirizzo & usize(4095) == usize(0) {
             segna(u64(indirizzo) / u64(4096), falso)
+            # hint mai oltre un frame appena liberato: la prossima
+            # allocazione lo riusa (prima lo saltava a cavallo di byte)
+            se u64(indirizzo) / u64(32768) < suggerimento {
+                suggerimento = u64(indirizzo) / u64(32768)
+            }
         }
     }
 }

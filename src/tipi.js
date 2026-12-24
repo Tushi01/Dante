@@ -64,6 +64,10 @@ const NOMI_RISERVATI = new Set([
   'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
   'fine_heap', 'cambia_contesto', 'indirizzo_funzione',
   'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
@@ -1667,7 +1671,11 @@ class ControlloreTipi {
         'maschera_irq', 'info_multiboot', 'magic_multiboot',
         'inizio_heap', 'fine_heap', 'cambia_contesto',
         'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-        'trampolino_fine'].includes(expr.nome)) {
+        'trampolino_fine',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo'].includes(expr.nome)) {
       if (!contesto.pericoloso)
         this.errore(`"${expr.nome}" è un intrinseco hardware pericoloso: mettilo in un blocco pericoloso { ... }`, expr);
       // indirizzo_funzione prende un nome nudo: non è un'espressione.
@@ -1697,6 +1705,19 @@ class ControlloreTipi {
         vuole(0, []); return 'booleano';
       }
       if (expr.nome === 'trampolino_fine') { vuole(0, []); return 'usize'; }
+      // M4/M5: registri controllo tipizzati, CPUID, NX, TLB, confini ELF
+      if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(expr.nome)) {
+        vuole(0, []); return 'u64';
+      }
+      if (expr.nome === 'scrivi_cr3') { vuole(1, ['u64']); return 'niente'; }
+      if (expr.nome === 'invalida_tlb') { vuole(1, ['usize']); return 'niente'; }
+      if (expr.nome === 'abilita_nx') { vuole(0, []); return 'booleano'; }
+      if (['cpuid_eax', 'cpuid_edx', 'cpuid_ecx'].includes(expr.nome)) {
+        vuole(1, ['u32']); return 'u32';
+      }
+      if (['inizio_testo', 'fine_testo', 'inizio_dati', 'fine_dati',
+          'guardia_stack'].includes(expr.nome)) { vuole(0, []); return 'usize'; }
+      if (expr.nome === 'chiama_indirizzo') { vuole(1, ['usize']); return 'niente'; }
       if (expr.nome === 'cambia_contesto') {
         vuole(2, ['puntatore[usize]', 'usize']); return 'niente';
       }
