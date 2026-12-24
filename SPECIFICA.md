@@ -3,8 +3,8 @@
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.1. Versione linguaggio/strumenti: 1.1.0**
-(`dante versione` stampa `Dante 1.1.0`). La 1.1 chiude il buco di
+**Versione specifica: 1.1. Versione linguaggio/strumenti: 1.1.1**
+(`dante versione` stampa `Dante 1.1.1`). La 1.1 chiude il buco di
 soundness A1 con un'eccezione di compatibilità dichiarata
 (`docs/COMPATIBILITA.md`): programmi che mescolavano tipi attraverso
 alias di contenitori vuoti, prima accettati per errore, ora sono
@@ -12,9 +12,11 @@ rifiutati dal controllo statico. Da 1.0 le API pubbliche sono
 congelate dentro la major 1: elenco in `docs/API.md`, policy in
 `docs/COMPATIBILITA.md`, limiti e NOT TESTED in `docs/LIMITI.md`.
 Questa specifica descrive **solo** ciò che è implementato e testato
-(interprete, IR e backend C hanno la stessa semantica: la suite di
-conformità in `test/conformita.js`, inclusi i casi golden con output
-congelato in `test/conformita/`, li confronta programma per programma).
+(interprete, IR e backend C hanno la stessa semantica, con le
+divergenze note dichiarate in `docs/LIMITI.md`: limite di 2 milioni
+di passi solo nell'interprete, ultimo bit libm/`Math`. La suite di
+conformità in `test/conformita.js`, inclusi i casi golden con output congelato in
+`test/conformita/`, li confronta programma per programma).
 
 Stato roadmap: **0.2 stabilizzazione, 0.3 frontend modulare e IR,
 0.4 backend nativo, 0.5 runtime e memoria (conteggio dei riferimenti,
@@ -33,7 +35,7 @@ il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/5
 piattaforme, installazione verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
 strumenti sono testati, la compilazione nativa resta **NOT TESTED**
-(vedi sotto e `docs/LIMITI.md`). 1.1.0 è la versione corrente (minor A1, vedi CHANGELOG).
+(vedi sotto e `docs/LIMITI.md`). 1.1.1 è la versione corrente (consolidamento; minor A1 in 1.1.0, vedi CHANGELOG).
 
 ## Grammatica
 
@@ -55,7 +57,7 @@ istruzione    := "importa" TESTO
                  [ "->" tipo ] blocco
                | "restituisci" [ espressione ]
                | "salta" | "fermati"
-               | destinazione ("=" | "+=" | "-=" | "*=" | "/=") espressione
+               | destinazione ("=" | "+=" | "-=" | "*=" | "/=" | "%=") espressione
                | NOME ":" tipo "=" espressione
                | espressione
 caso          := "caso" modello blocco | "altrimenti" blocco
@@ -89,13 +91,22 @@ primaria      := NUMERO | TESTO | "vero" | "falso" | "niente" | NOME
 ```
 
 - Le istruzioni finiscono a fine riga o con `;` opzionale; davanti a `}`
-  il separatore non serve. L'indentazione è solo estetica.
-- Commenti con `#` fino a fine riga.
+  il separatore non serve. L'indentazione è solo estetica. Fine riga:
+  LF, CRLF o CR solo. Virgola finale ammessa in liste, dizionari,
+  argomenti di chiamata e parametri di funzione.
+- Commenti con `#` fino a fine riga (niente commenti di blocco).
 - Letterali numero: cifre con parte decimale opzionale (`12`, `12.5`);
   niente notazione esponenziale nel sorgente (`numero("1e3")` la accetta).
-- Letterali testo: virgolette doppie, escape `\n`, `\t`, `\\`, `\"`
-  (un `\x` sconosciuto vale `x`). Un testo non può andare a capo.
-- Nomi: lettere (anche accentate), cifre e `_`, non iniziano con cifra.
+  Oltre il massimo rappresentabile (circa 1.8e308) è un errore statico,
+  mai `Infinity` silenzioso.
+- Letterali testo: virgolette doppie, escape `\n`, `\r`, `\t`, `\\`,
+  `\"`; un escape sconosciuto (es. `\x`) è un errore posizionato.
+  Un testo non può andare a capo.
+- Nomi: lettere Unicode di ogni alfabeto (accentate, greche, ...),
+  segni combinanti (la forma NFD è accettata e normalizzata NFC:
+  `città` precomposta e NFD sono lo stesso nome), cifre e `_`, non
+  iniziano con cifra. Un carattere non valido è un errore con il suo
+  codepoint (es. `U+0301`), senza caratteri invisibili nel messaggio.
   Parole chiave: `se altrimenti mentre ripeti volte per in funzione
   restituisci scrivi chiedi vero falso niente forse e o non salta fermati
   importa pubblica struttura enumerazione scegli caso prova`.
@@ -158,8 +169,13 @@ per interprete e compilatore.
 - Confronti di ordine: due numeri o due testi (ordine per punto di codice
   Unicode). `==`/`!=`: tipi uguali (o `forse` con il suo contenuto/`niente`);
   i testi, le enumerazioni e gli esiti si confrontano per contenuto, liste,
-  dizionari e strutture per identità (stesso oggetto).
-- Assegnazioni composte `+= -= *= /=`: come `x = x <op> valore`, il tipo
+  dizionari e strutture per identità (stesso oggetto). L'uguaglianza per
+  contenuto di enumerazioni ed esiti vale a **qualunque profondità** (non
+  c'è un limite oltre il quale valori uguali risultano diversi): la visita
+  è iterativa con coppie già viste, quindi valori profondi, sottovalori
+  condivisi e cicli attraverso liste/dizionari/strutture (confrontati per
+  identità) terminano sempre, identici in interprete e nativo.
+- Assegnazioni composte `+= -= *= /= %=`: come `x = x <op> valore`, il tipo
   di `x` non cambia (`testo += numero` concatena). La variabile deve esistere.
 
 ### Niente null: `forse`
@@ -168,9 +184,11 @@ Un valore che può mancare è `forse T`; il vuoto è `niente`. Usare un
 `forse` dove serve `T` è un errore statico. Modi per gestirlo:
 
 - controllo: `se x != niente { ... }` — dentro il ramo `x` è `T`
-  (vale anche per `altrimenti` di `se x == niente`, per `mentre x != niente`
+  (vale anche per `altrimenti` e per le condizioni e i corpi di
+  `altrimenti se` dopo `se x == niente`, per `mentre x != niente`
   e dentro `e`/`o`: `x != niente e x > 5`). Nel ramo ristretto si può
-  riassegnare `x = niente` o `x += 1`: lo slot resta `forse T`.
+  riassegnare `x = niente` o `x += 1`: lo slot resta `forse T` e dopo
+  `x = niente` il restringimento non vale più.
 - riserva: `oppure(x, valore)` restituisce `T`.
 - confronto: `x == niente`, `x == 7`, `x == y` sono sempre leciti.
 
@@ -258,7 +276,9 @@ per prodotto in prezzi { scrivi prodotto }
   (default `numero` se irrisolti, annotazione obbligatoria solo per
   `pubblica` irrisolta nel modulo). I contenitori mutabili sono
   invarianti: `dizionario[K, V]` non è assegnabile a
-  `dizionario[K, forse V]`.
+  `dizionario[K, forse V]`. Una chiave letterale ripetuta nel
+  letterale (`{"a": 1, "a": 2}`) è un errore statico; chiavi calcolate
+  duplicate a runtime sostituiscono il valore (posizione invariata).
 - Leggere `d[chiave]` dà **`forse V`**: chiave assente = `niente`, mai
   un errore e mai null. Scrivere `d[chiave] = valore` inserisce o
   sostituisce (la posizione di inserimento resta la prima).
@@ -320,12 +340,24 @@ p = Punto(x: 3, y: 4)
 scrivi ipotenusa(p.x, p.y), risposta
 ```
 
-- `importa "percorso.dante"` solo a primo livello; percorso relativo al
-  file che importa. Funziona da terminale (interprete, `controlla`,
-  `ir`, `costruisci`); nel playground è un errore italiano chiaro.
-  Percorsi speciali (0.8): `importa "std/<modulo>.dante"` dalla libreria
-  standard e `importa "<nome-dipendenza>/<modulo>.dante"` dalle
-  dipendenze dichiarate in `dante.toml` (vedi sotto).
+- `importa "percorso.dante"` solo a primo livello e solo file `.dante`
+  (estensione case-insensitive: `.DANTE` vale come `.dante`, come su
+  Windows; lo stesso vale per l'`ingresso` del manifesto e per il
+  file dato alla CLI); percorso relativo al file che importa. Funziona da terminale
+  (interprete, `controlla`, `ir`, `costruisci`); nel playground è un
+  errore italiano chiaro. Percorsi speciali (0.8):
+  `importa "std/<modulo>.dante"` dalla libreria standard e
+  `importa "<nome-dipendenza>/<modulo>.dante"` dalle dipendenze
+  dichiarate in `dante.toml` (vedi sotto): questi due sono contenuti
+  nella loro cartella (symlink verso fuori rifiutati). Gli import
+  locali invece sono liberi per scelta: percorsi assoluti e `../`
+  sono ammessi, come in molti linguaggi — chi esegue il programma
+  controlla il suo albero di file (vedi `docs/LIMITI.md`).
+  `DANTE_LIBRERIA`, se impostata (anche vuota), è la cartella della
+  libreria standard ed è autorevole: se non è una cartella esistente
+  è un errore, senza fallback silenzioso alla copia inclusa. Una
+  dipendenza non può chiamarsi `std`: il nome è riservato alla
+  libreria standard.
 - **Visibilità**: solo le dichiarazioni con `pubblica` (funzione,
   struttura, enumerazione, variabile globale) sono visibili fuori dal
   modulo. Le altre sono private: rinominate internamente `modulo.nome`,
@@ -394,7 +426,13 @@ reale; aggiungerli in modo compatibile è possibile, rimuoverli no.
   un ciclo. Codice dopo `restituisci` è irraggiungibile ma controllato.
 - Limiti: chiamate annidate oltre **1000** = errore italiano (interprete e
   nativo). L'interprete ferma anche i programmi oltre 2 milioni di passi;
-  il nativo no (un ciclo infinito nativo gira finché lo fermi tu).
+  il nativo no (un ciclo infinito nativo gira finché lo fermi tu). È un
+  limite dell'interprete, non un errore del programma: si alza con la
+  variabile d'ambiente `DANTE_LIMITE_PASSI=<n>` (`0` = nessun limite;
+  spazi ai bordi tollerati, valori oltre 2^53 clampati a
+  `Number.MAX_SAFE_INTEGER`; vale per `dante esegui` e `dante testa`,
+  il playground resta al default), e il messaggio d'errore lo dichiara
+  e suggerisce l'alternativa di compilare in nativo.
 
 ## Funzioni incorporate e conversioni
 
@@ -410,21 +448,42 @@ reale; aggiungerli in modo compatibile è possibile, rimuoverli no.
 | `numero(x)` | testo/numero → numero | spazi ai bordi ok (anche Unicode, es. NBSP), esponente e `inf`/`Infinity` ok, `nan` no; testo non valido = errore runtime, stessa grammatica in interprete e nativo |
 | `testo(x)` | numero/testo/booleano → testo | stesso formato di `scrivi` |
 | `casuale(min, max)` | numero, numero → numero | interi finiti inclusi, `min <= max` e intervallo finito altrimenti errore runtime (NaN/infiniti inclusi), in entrambi i motori |
-| `arrotonda(x)` | numero → numero | metà verso +infinito (`arrotonda(-2.5)` = `-2`) |
+| `arrotonda(x)` | numero → numero | metà verso +infinito (`arrotonda(-2.5)` = `-2`); NaN/infiniti invariati, `arrotonda(-0.5)` è `-0` (come `Math.round`; osservabile con `potenza(x, -1)`) |
 | `oppure(x, riserva)` | forse T, T → T | |
 | `verifica(condizione, messaggio)` | booleano, testo → niente | 0.7: se falsa, errore runtime `verifica fallita: messaggio`; per `dante testa` |
 
 `chiedi "domanda"` stampa `domanda ` (se non vuota) e legge una riga da
 stdin, restituita senza il newline finale (spazi conservati); a fine input
 restituisce `""`. Nel playground usa la finestra del browser.
+**Testo ai confini di input**: il testo Dante è UTF-8 valido senza NUL.
+Byte che arrivano da `chiedi`/stdin, da `leggi_file` o dai nomi di
+`elenca_cartella` si decodificano in entrambi i motori come un
+`TextDecoder` non fatale (regole WHATWG): ogni sequenza UTF-8 invalida o
+troncata — byte `0xFF`, overlong, surrogati UTF-8, sequenze tagliate a
+fine input — diventa U+FFFD (un solo U+FFFD per la parte valida massima
+di una sequenza troncata), e anche il byte NUL diventa U+FFFD invece di
+troncare il testo. Un BOM in input resta U+FEFF. Nel sorgente, invece,
+un NUL (anche in un letterale o un commento) è un errore lessicale;
+byte UTF-8 invalidi nel sorgente sono decodificati in silenzio come
+U+FFFD (decodifica non fatale, prima del lexer: interprete e nativo
+vedono lo stesso testo; in un letterale o commento resta il carattere
+U+FFFD, fuori è un carattere non riconosciuto).
 `scrivi a, b` stampa i valori separati da uno spazio e va a capo; liste,
 dizionari, strutture, enumerazioni, `forse` ed esiti si stampano
 ricorsivamente (`[1, niente]`, `{pane: 2}`, `Persona { eta: 21 }`,
-`Forma.Cerchio(3)`, `errore: zero`), con profondità massima 100.
+`Forma.Cerchio(3)`, `errore: zero`), con profondità massima 100: ogni
+lista/dizionario/struttura/enumerazione/esito consuma un livello per i
+valori contenuti, il wrapper `forse` è trasparente (non consuma
+livelli), oltre il limite il valore composto si stampa `...`, mentre
+`niente` e i booleani si stampano sempre per intero. Il conteggio è
+identico in interprete e nativo, anche su strutture cicliche.
 Formato dei numeri: cifra più corta che riletta dà lo stesso valore,
 notazione decimale tra `0.000001` e `1e21` escluso (come JavaScript),
 identico in interprete e nativo. Indici: interi da 0, fuori intervallo o
-frazionari = errore runtime italiano con posizione.
+frazionari = errore runtime italiano con posizione. Se stdout è una pipe
+chiusa dal lettore (es. `programma | head`), entrambi i motori terminano
+con codice 141 (128 + SIGPIPE) e stderr vuoto; altri errori di scrittura
+su stdout (es. disco pieno) sono ignorati in entrambi.
 
 ## Errori
 
@@ -502,22 +561,26 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.1.0` | 0 |
+| `dante versione` | `Dante 1.1.1` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
-  istruzione per riga; conserva commenti e righe vuote (massimo una).
+  istruzione per riga; conserva commenti (anche in coda sulla stessa
+  riga) e righe vuote (massimo una). `--verifica` accetta file con
+  fine-riga CRLF/CR già formattati; `--scrivi` scrive sempre LF.
   Proprietà testate: **idempotente** (`formatta(formatta(x)) ==
   formatta(x)` su esempi e libreria) e **preserva la semantica** (gli
   esempi formattati danno lo stesso output in interprete e nativo).
 - **Linter** (`analizza`, singolo file, non segue gli import; prima
   controlla i tipi): avvisi italiani con codice stabile —
   `variabile-non-usata` (anche parametri), `funzione-non-usata`,
-  `codice-irraggiungibile` (dopo `restituisci`/`fermati`/`salta` o un
-  `se`/`scegli` che esce sempre), `ombra` (parametro o cattura che
-  nasconde un nome esterno), `nome-non-conforme` (variabili/funzioni in
-  `minuscolo_con_trattini`, tipi/varianti con maiuscola iniziale). I nomi
-  con prefisso `_` e le dichiarazioni `pubblica` sono esenti dalle regole
-  di non-uso. È un'analisi sintattica approssimata per scope
+  `codice-irraggiungibile` (dopo `restituisci`/`fermati`/`salta`, un
+  `se`/`scegli` che esce sempre o un `mentre vero` senza `fermati`),
+  `ombra` (parametro o cattura che nasconde un nome esterno),
+  `nome-non-conforme` (variabili/funzioni in `minuscolo_con_trattini`,
+  tipi/varianti con maiuscola iniziale), `import-non-usato` (modulo
+  `std/` importato senza usare nessuno dei suoi nomi). I nomi con
+  prefisso `_`, le dichiarazioni `pubblica`, la variabile di un `per`
+  e le catture di `scegli` sono esenti dalle regole di non-uso. È un'analisi sintattica approssimata per scope
   funzione/programma, non un'analisi di flusso completa.
 - **LSP** (`dante lsp`, JSON-RPC su stdio con framing Content-Length):
   `initialize` (sincronizzazione completa), `didOpen/didChange/didClose`
@@ -525,7 +588,8 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
   `hover`, `completion` (parole chiave, incorporate, simboli del
   documento), `documentSymbol`, `shutdown`/`exit`. Limiti onesti: niente
   rename, riferimenti, formatting LSP o analisi multi-file; hover e
-  completamento sono minimi (descrizioni incorporate + simboli locali).
+  completamento coprono parole chiave, incorporate, tutti i nomi
+  pubblici `std/` e i simboli locali.
 - **Debug**: `costruisci --debug` compila con `-g -O0` e direttive
   `#line` che mappano il C generato sulle righe del sorgente Dante, così
   gdb mostra simboli e righe Dante (testato: `.debug_info` presente,
@@ -547,7 +611,7 @@ con prefisso `_` (non API pubbliche, nomi riservati).
 |---|---|
 | `std/file.dante` | `leggi_file(percorso) -> esito[testo]`, `scrivi_file`, `aggiungi_a_file` (`esito[booleano]`), `esiste(percorso) -> booleano`, `elenca_cartella(percorso) -> esito[lista[testo]]` (nomi ordinati, senza `.`/`..`), `crea_cartella` (un livello; se esiste è successo), `rimuovi_file` (solo file/collegamenti: su una cartella è un errore `esito`, in entrambi i motori) |
 | `std/testo.dante` | `maiuscolo`, `minuscolo`, `taglia_spazi`, `dividi(testo, separatore) -> lista[testo]`, `unisci(lista[testo], separatore)`, `contiene_testo`, `inizia_con`, `finisce_con`, `sostituisci` |
-| `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo`, `pavimento`, `soffitto`, `seno`, `coseno` (radianti) |
+| `std/matematica.dante` | `pi_greco`, `radice`, `potenza`, `assoluto`, `minimo`, `massimo` (come `Math.min`/`Math.max`: NaN si propaga, tra `-0` e `+0` il minimo è `-0` e il massimo `+0`), `pavimento`, `soffitto`, `seno`, `coseno` (radianti) |
 | `std/collezioni.dante` | `inverti_numeri/testi`, `ordina_numeri/testi` (crescente, lista nuova), `primo_numero/testo`, `ultimo_numero/testo` (`forse`), `somma_numeri`, `media_numeri -> esito[numero]`, `contiene_numero`, `contiene_elemento` |
 | `std/tempo.dante` | `ora() -> numero` (secondi Unix interi), `aspetta(secondi)` (blocca il programma; `aspetta(Infinity)` è un errore runtime, NaN/negativi non aspettano, attese enormi sono clampate uguale nei due motori) |
 
@@ -557,8 +621,10 @@ con messaggio italiano deterministico (`non riesco a leggere il file
 con posizione (dentro la libreria: la riga indicata è quella del modulo
 standard). `maiuscolo`/`minuscolo` coprono ASCII e latino-1 (`caffè` →
 `CAFFÈ`, `ÿ` ↔ `Ÿ`); oltre (es. `ß`) il carattere resta invariato, in
-interprete e nativo. `taglia_spazi` taglia spazio/tab/CR/LF. I file sono
-testo UTF-8 senza NUL (un NUL tronca il testo nel nativo). Le funzioni
+interprete e nativo. `taglia_spazi` taglia spazio/tab/CR/LF. I file letti con `leggi_file`
+seguono la decodifica ai confini di input descritta sopra (UTF-8
+invalido e NUL diventano U+FFFD in entrambi i motori); `scrivi_file`
+scrive il testo Dante così com'è, in UTF-8. Le funzioni
 su collezioni sono tipizzate per elemento (numeri/testi) perché i
 generics utente sono rimandati. `seno`/`coseno`/`radice`/`potenza`
 usano la libm/`Math` della piattaforma: l'ultimo bit può differire tra
@@ -581,16 +647,20 @@ rete = { git = "https://esempio/rete.git", revisione = "abc123" }
 ```
 
 `dante installa` risolve le dipendenze e scrive **`dante.blocco`**
-(JSON, versione 1): per `percorso` l'impronta SHA-256 dei sorgenti
-`.dante` della dipendenza, per `git` il commit esatto (clona/aggiorna in
+(JSON, versione 1): per `percorso` l'impronta SHA-256 di **tutti i
+file regolari** della dipendenza (ricorsiva, asset non-`.dante`
+inclusi: fine-riga normalizzati solo per i `.dante`, gli altri file
+con i byte grezzi; dei symlink entra il percorso bersaglio), per
+`git` il commit esatto (clona/aggiorna in
 `.dante/dipendenze/<nome>` con il `git` di sistema, checkout della
 `revisione` se dichiarata). Nel codice:
 `importa "<nome-dipendenza>/<modulo>.dante"`. `esegui/controlla/
 costruisci/testa` senza file usano l'ingresso del manifesto trovato
-salendo dalla cartella corrente e **verificano il blocco** se esiste
-(dipendenza cambiata o commit diverso = errore che chiede `dante
-installa`); senza blocco le dipendenze locali funzionano comunque e
-quelle git devono essere già installate. Offline: le dipendenze
+salendo dalla cartella corrente; `esegui`, `costruisci` e `testa`
+**verificano il blocco** se esiste, anche in un progetto senza
+dipendenze (blocco incoerente, dipendenza cambiata o commit diverso
+= errore che chiede `dante installa`); senza blocco le dipendenze
+locali funzionano comunque e quelle git devono essere già installate. Offline: le dipendenze
 `percorso` non toccano mai la rete; quelle `git` la toccano solo in
 `installa` se mancano o vanno aggiornate (i test usano un repository git
 locale). Limiti: niente registro pacchetti, niente risoluzione di

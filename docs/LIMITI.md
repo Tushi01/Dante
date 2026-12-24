@@ -1,6 +1,6 @@
-# Limiti e funzionalità supportate di Dante 1.0
+# Limiti e funzionalità supportate di Dante 1.1
 
-Documento onesto di riferimento: cosa Dante 1.0 fa, cosa non fa, e cosa
+Documento onesto di riferimento: cosa Dante 1.1.1 fa, cosa non fa, e cosa
 è **NOT TESTED**. Regola di progetto: nessuna funzionalità è dichiarata
 supportata senza implementazione, documentazione e test
 (`docs/ROADMAP_TECNICA.md`).
@@ -26,9 +26,9 @@ supportata senza implementazione, documentazione e test
   tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
   completa verde sulle tre piattaforme, installazione verificata su
   Linux, macOS e Windows, release deterministica verificata in CI.
-  1.1.0 è la versione corrente (minor con eccezione dichiarata che
-  chiude l'audit A1, vedi CHANGELOG); resta NOT TESTED solo il
-  nativo Windows (sotto).
+  1.1.1 è la versione corrente (minor con eccezione dichiarata che
+  chiude l'audit A1, vedi CHANGELOG); i NOT TESTED dichiarati sono
+  sotto (nativo Windows, Node 18, browser/playground, npm, GPG).
 
 ## Limiti del linguaggio
 
@@ -45,14 +45,22 @@ supportata senza implementazione, documentazione e test
   strutture ed enumerazioni solo a primo livello; dentro una funzione
   le globali si leggono ma non si riassegnano.
 - `numero` è un double: niente interi a precisione arbitraria;
-  letterali senza notazione esponenziale nel sorgente.
+  letterali senza notazione esponenziale nel sorgente, oltre il
+  massimo double errore statico (mai `Infinity` silenzioso).
+- Confronto con `niente`: `niente == x` è lecito anche se `x` non è
+  un `forse` (risultato sempre falso, `!=` sempre vero); non è un
+  errore statico, per non rompere il controllo di presenza generico.
 - Chiamate annidate oltre 1000 = errore; l'interprete ferma i
-  programmi oltre 2 milioni di passi, il nativo no.
+  programmi oltre 2 milioni di passi, il nativo no. Il limite è
+  configurabile con `DANTE_LIMITE_PASSI=<n>` (`0` = nessun limite) e il
+  messaggio lo dichiara come limite dell'interprete.
 - `seno`/`coseno`/`radice`/`potenza` usano libm/`Math` della
   piattaforma: l'ultimo bit può differire tra interprete e nativo.
 - `maiuscolo`/`minuscolo` coprono ASCII e latino-1; oltre (es. `ß`)
-  il carattere resta invariato. I file sono testo UTF-8 senza NUL
-  (un NUL tronca il testo nel nativo).
+  il carattere resta invariato. Il testo Dante è UTF-8 senza NUL: ai
+  confini di input (`chiedi`, `leggi_file`, nomi di `elenca_cartella`)
+  byte invalidi e NUL diventano U+FFFD in entrambi i motori; nel
+  sorgente un NUL è un errore lessicale.
 
 ## Limiti di memoria e runtime
 
@@ -80,8 +88,12 @@ supportata senza implementazione, documentazione e test
 
 ## Limiti di strumenti ed ecosistema
 
+- Diagnostica singola: sintassi e controllo tipi si fermano al primo
+  errore (codici per classe in `docs/API.md`), niente recupero
+  multi-errore nel parser.
 - LSP minimo: niente rename, riferimenti, formatting LSP o analisi
-  multi-file; hover/completion di base.
+  multi-file; hover/completion coprono parole chiave, incorporate e
+  tutti i nomi pubblici `std/`.
 - Niente debugger interattivo Dante (niente breakpoint/step): solo
   simboli nativi `-g`/`#line` per gdb e traccia interprete.
 - Linter a singolo file (non segue gli import), analisi approssimata.
@@ -91,7 +103,11 @@ supportata senza implementazione, documentazione e test
   `dante installa`.
 - Playground browser: `importa` non disponibile (moduli solo da
   terminale).
-- Release **non firmate** in 1.0: infrastruttura di firma non
+- Import locali liberi per scelta: `importa` accetta solo file
+  `.dante`, ma percorsi assoluti e `../` locali sono ammessi (solo
+  `std/` e dipendenze di progetto sono contenuti nella loro
+  cartella). Chi esegue un programma controlla il suo albero.
+- Release finora **non firmate**: infrastruttura di firma non
   disponibile (chiave GPG di Tushi, mai generata da Muse). Processo
   di firma documentato in `docs/RILASCIO.md`; gli artefatti hanno
   impronte SHA-256 in `SHA256SUMS`.
@@ -115,3 +131,10 @@ supportata senza implementazione, documentazione e test
   dal 2026-12-24, dopo i fix 1.0.2.
 - **Firma GPG delle release**: processo documentato, nessuna firma
   prodotta (custodia chiave di Tushi).
+- **Node 18**: `package.json` dichiara `node >= 18`, ma la CI gira
+  Node 20/22: Node 18 è NOT TESTED.
+- **Browser/playground**: nessun test in un browser vero; la suite
+  verifica solo che `playground.html` contenga il bundle corrente
+  (gate anti-drift), non che la pagina funzioni in un browser.
+- **npm**: pubblicazione su npm e `npm link`/`npm install` dal
+  pacchetto sono NOT TESTED (nessun canale npm attivo).

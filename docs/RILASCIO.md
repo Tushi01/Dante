@@ -7,7 +7,10 @@ node test/test.js        # gate unico: deve essere verde
 node rilascio.js         # scrive dist/dante-<versione>.tar.gz, .zip, SHA256SUMS
 ```
 
-`rilascio.js` è deterministico (elenco file esplicito e ordinato,
+`rilascio.js` è deterministico (manifest esplicito `ELENCO_RELEASE`
+nel codice: file estranei nelle cartelle, file elencati mancanti o
+symlink fanno fallire la generazione; `--uscita` dentro una cartella
+del manifest, es. `src/`, è rifiutata; elenco ordinato,
 timestamp fissi da `SOURCE_DATE_EPOCH` o 0, uid/gid 0, modi
 normalizzati): due esecuzioni sullo stesso albero producono byte
 identici e quindi le stesse impronte in `dist/SHA256SUMS`. La cartella
@@ -21,11 +24,12 @@ sha256sum -c SHA256SUMS   # Linux; macOS: shasum -a 256 -c SHA256SUMS
 ```
 
 Installazione dagli artefatti: estrai tarball/zip, poi
-`sh installa.sh` (Linux/macOS, verificata in CI il 2026-12-24 su
-entrambe) o `installa.ps1` (Windows, verificata in CI); serve
-Node.js >= 18. Da
-repository: `npm link` o `node bin/dante.js` espongono il comando
-`dante` dichiarato in `package.json`.
+`sh installa.sh` (Linux/macOS) o `installa.ps1` (Windows); serve
+Node.js >= 18. Onestà: la CI verifica l'installazione **dal
+checkout** del repository (stessi script e file), non estraendo gli
+artefatti tarball/zip pubblicati. Da repository: `npm link` o
+`node bin/dante.js` espongono il comando `dante` dichiarato in
+`package.json` (npm stesso è NOT TESTED, vedi `docs/LIMITI.md`).
 
 ## Note di rilascio (template)
 
@@ -53,7 +57,7 @@ corrispondente di `CHANGELOG.md` è la fonte):
 
 ## Firma GPG (processo; chiave di Tushi)
 
-Stato 1.0: **release non firmate** — l'infrastruttura di firma non è
+Stato attuale (1.1.1): **release non firmate** — l'infrastruttura di firma non è
 disponibile e la custodia della chiave è di Tushi: Muse non genera,
 non custodisce e non usa chiavi private. Quando Tushi avrà una chiave
 GPG di release, il processo è:

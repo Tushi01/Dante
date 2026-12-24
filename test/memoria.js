@@ -13,7 +13,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { generaC } = require('../dante.js');
+const { generaC, scegliCompilatoreC,
+} = require('../dante.js');
 const { PROGRAMMI, eseguiInterprete } = require('./conformita.js');
 
 // Regressioni audit 1.0.2: B1 (temporanei heap vivi attraverso una prova
@@ -81,10 +82,31 @@ const PROGRAMMA_PROFONDA_LARGA = [
   'l = []',
   'scrivi "lista rilasciata"',
 ].join('\n');
+// B10: stdlib con file/chiedi/testo/collezioni/matematica sotto
+// sanitizer, con allocazioni vive 0 e nello sweep di fallimento
+// allocazione (prima lo sweep copriva solo il programma ricco)
+const PROGRAMMA_STDLIB = [
+  'importa "std/file.dante"',
+  'importa "std/testo.dante"',
+  'importa "std/collezioni.dante"',
+  'importa "std/matematica.dante"',
+  'scrivi scrivi_file("dante-memoria-std.txt", "caffè")',
+  'letto = leggi_file("dante-memoria-std.txt")',
+  'scegli letto {',
+  '    caso successo(t) { scrivi t, maiuscolo(t), lunghezza(t) }',
+  '    caso errore(m) { scrivi m }',
+  '}',
+  'nome = chiedi "Nome?"',
+  'scrivi nome, lunghezza(nome)',
+  'scrivi ordina_numeri([3, 1, 2]), potenza(minimo(-0, 0), -1)',
+  'scrivi elenca_cartella("cartella-inesistente-memoria")',
+  'scrivi rimuovi_file("dante-memoria-std.txt")',
+].join('\n');
 const PROGRAMMI_VIVE_ZERO = [
   ['prova con temporanei vivi (B1)', PROGRAMMA_PROVA_TEMPORANEI],
   ['catena profonda 200000 (B2)', PROGRAMMA_CATENA_PROFONDA],
   ['enum profonda e lista larga (B2)', PROGRAMMA_PROFONDA_LARGA],
+  ['stdlib file/chiedi (B10)', PROGRAMMA_STDLIB, ['risposta']],
 ];
 
 const PROGRAMMI_MEMORIA = [
@@ -180,7 +202,7 @@ function reportSanitizer(stderr) {
 }
 
 async function eseguiMemoria() {
-  const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
+  const compilatore = scegliCompilatoreC().compilatore;
   const falliti = [];
   let passati = 0;
   let saltati = 0;
@@ -270,7 +292,7 @@ async function eseguiMemoria() {
 
     // regressioni B1/B2 in build normale: allocazioni vive 0 a fine
     // programma (il leak B1 e il crash B2 non devono tornare)
-    for (const [nome, codice] of PROGRAMMI_VIVE_ZERO) {
+    for (const [nome, codice, risposte = []] of PROGRAMMI_VIVE_ZERO) {
       const base = path.join(dir, 'vive-' + nome.replace(/[^a-z0-9]+/gi, '-'));
       fs.writeFileSync(base + '.c', generaC(codice));
       const compilazione = spawnSync(compilatore,
@@ -282,6 +304,7 @@ async function eseguiMemoria() {
       }
       const esecuzione = spawnSync(base, [], {
         encoding: 'utf8', timeout: 20000,
+        input: risposte.join('\n') + (risposte.length ? '\n' : ''),
         env: { ...process.env, DANTE_STATISTICHE_MEMORIA: '1' },
       });
       if (esecuzione.status === 0 &&
@@ -301,21 +324,38 @@ async function eseguiMemoria() {
          '-o', exeAlloc, riccoC, '-lm'], { encoding: 'utf8' });
       if (comp.status !== 0) falliti.push('compilazione sanitizer programma ricco fallita');
     }
-    let allocOk = true;
-    for (let limite = 0; limite <= 60 && allocOk; limite++) {
-      const esecuzione = spawnSync(exeAlloc, [], {
-        encoding: 'utf8', timeout: 10000,
-        env: { ...process.env, DANTE_LIMITE_ALLOCAZIONI: String(limite) },
-      });
-      const pulito = !reportSanitizer(esecuzione.stderr || '');
-      const atteso = esecuzione.status === 0 ||
-        (esecuzione.status === 1 && (esecuzione.stderr || '').includes('Errore: memoria esaurita'));
-      if (!pulito || !atteso) {
-        allocOk = false;
-        falliti.push(`fallimento allocazione al limite ${limite}: codice ${esecuzione.status}\n${(esecuzione.stderr || '').slice(0, 1000)}`);
+    // sweep su programma ricco e su stdlib file/chiedi (B10): a ogni
+    // limite successo o "memoria esaurita", mai crash né sanitizer
+    const sweepAllocazioni = (exe, input) => {
+      for (let limite = 0; limite <= 60; limite++) {
+        const esecuzione = spawnSync(exe, [], {
+          encoding: 'utf8', timeout: 10000, input,
+          env: { ...process.env, DANTE_LIMITE_ALLOCAZIONI: String(limite) },
+        });
+        const pulito = !reportSanitizer(esecuzione.stderr || '');
+        const atteso = esecuzione.status === 0 ||
+          (esecuzione.status === 1 && (esecuzione.stderr || '').includes('Errore: memoria esaurita'));
+        if (!pulito || !atteso) {
+          falliti.push(`fallimento allocazione ${path.basename(exe)} al limite ${limite}: codice ${esecuzione.status}\n${(esecuzione.stderr || '').slice(0, 1000)}`);
+          return false;
+        }
       }
-    }
-    if (allocOk) passati++;
+      return true;
+    };
+    if (sweepAllocazioni(exeAlloc, '')) passati++;
+    const stdlibC = path.join(dir, 'stdlib.c');
+    fs.writeFileSync(stdlibC, generaC(PROGRAMMA_STDLIB));
+    const exeAllocStdlib = path.join(dir, 'stdlib-alloc');
+    const compStdlib = spawnSync(compilatore, sanitizerOk
+      ? ['-std=c11', '-O1', '-g', '-fsanitize=address,undefined,float-cast-overflow',
+         '-fno-sanitize-recover=all', '-DDANTE_VERIFICA_MEMORIA',
+         '-o', exeAllocStdlib, stdlibC, '-lm']
+      : ['-std=c11', '-O2', '-Wall', '-Wextra', '-Wno-infinite-recursion',
+         '-Werror', '-o', exeAllocStdlib, stdlibC, '-lm'],
+      { encoding: 'utf8' });
+    if (compStdlib.status !== 0)
+      falliti.push('compilazione programma stdlib fallita\n' + compStdlib.stderr);
+    else if (sweepAllocazioni(exeAllocStdlib, 'risposta\n')) passati++;
 
     // limite onesto: un ciclo di riferimenti non viene raccolto dal
     // conteggio (allocazioni vive > 0), ma stampa e uscita restano pulite
@@ -346,6 +386,8 @@ async function eseguiMemoria() {
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(path.join(process.cwd(), 'dante-memoria-std.txt'),
+      { force: true });
   }
   return { passati, saltati, falliti };
 }

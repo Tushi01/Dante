@@ -3,7 +3,18 @@
 # Prefisso predefinito: $env:DANTE_PREFIX oppure $env:LOCALAPPDATA\Dante
 # Richiede Node.js >= 18. NOTA: su Windows sono verificati interprete e
 # strumenti; la compilazione nativa e' NOT TESTED (docs/LIMITI.md).
-param([string]$Prefisso = $(if ($env:DANTE_PREFIX) { $env:DANTE_PREFIX } else { Join-Path $env:LOCALAPPDATA "Dante" }))
+# F-11 (allineato a installa.sh, NON TESTED qui: niente PowerShell in
+# questo ambiente): argomenti rigorosi via CmdletBinding, prefisso
+# mancante = errore italiano invece di Join-Path su LOCALAPPDATA vuoto
+[CmdletBinding()]
+param([string]$Prefisso = $env:DANTE_PREFIX)
+if (-not $Prefisso) {
+  if (-not $env:LOCALAPPDATA) {
+    Write-Error "LOCALAPPDATA non impostata: indica dove installare con -Prefisso CARTELLA (o DANTE_PREFIX)"
+    exit 2
+  }
+  $Prefisso = Join-Path $env:LOCALAPPDATA "Dante"
+}
 $ErrorActionPreference = "Stop"
 
 $Sorgente = Split-Path -Parent $MyInvocation.MyCommand.Path

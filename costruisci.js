@@ -14,11 +14,29 @@ const MODULI = [
   'src/lsp.js', 'src/cli.js', 'src/index.js',
 ];
 
+// F-09: la lista MODULI deve coincidere con src/*.js: un modulo nuovo
+// dimenticato (o uno rimosso) e' un errore chiaro, non un bundle che
+// crasha a runtime con un require irrisolvibile
+function verificaModuli() {
+  const presenti = fs.readdirSync(path.join(radice, 'src'))
+    .filter((n) => n.endsWith('.js')).map((n) => `src/${n}`).sort();
+  const elencati = [...MODULI].sort();
+  const mancanti = presenti.filter((m) => !elencati.includes(m));
+  const estranei = elencati.filter((m) => !presenti.includes(m));
+  if (mancanti.length || estranei.length)
+    throw new Error(
+      'costruisci.js: la lista MODULI non coincide con src/' +
+      (mancanti.length ? `; in src/ ma non elencati: ${mancanti.join(', ')} (aggiungili a MODULI)` : '') +
+      (estranei.length ? `; elencati ma assenti da src/: ${estranei.join(', ')} (toglili da MODULI)` : ''));
+}
+
 function costruisciBundle() {
+  verificaModuli();
   const parti = [];
   parti.push(`// Dante — linguaggio di programmazione italiano. Bundle generato da
 // costruisci.js dai moduli in src/: NON modificare a mano, modifica src/
 // e rigenera con: node costruisci.js
+// Copyright (c) 2026 Tushi — licenza MIT (testo completo in LICENSE).
 // Zero dipendenze: Node (CLI + test) e browser (playground).
 'use strict';
 const __danteModuli = {};
@@ -64,6 +82,13 @@ if (typeof window !== 'undefined') window.Dante = __dante;
 }
 
 if (require.main === module) {
+  const argomenti = process.argv.slice(2);
+  if (argomenti.length > 1 ||
+      (argomenti.length && argomenti[0] !== '--verifica')) {
+    console.error('Errore: argomento non riconosciuto: ' +
+      argomenti.join(' ') + '\nUso: node costruisci.js [--verifica]');
+    process.exit(2);
+  }
   const bundle = costruisciBundle();
   const destinazione = path.join(radice, 'dante.js');
   if (process.argv[2] === '--verifica') {
@@ -78,4 +103,4 @@ if (require.main === module) {
     console.log(`dante.js generato da ${MODULI.length} moduli (${bundle.length} byte).`);
   }
 }
-module.exports = { costruisciBundle };
+module.exports = { costruisciBundle, verificaModuli, MODULI };

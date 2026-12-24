@@ -9,7 +9,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { eseguiDante, generaC, ErroreDante } = require('../dante.js');
+const { eseguiDante, generaC, ErroreDante, scegliCompilatoreC,
+} = require('../dante.js');
 
 const PROGRAMMI = [
   ['aritmetica e precedenze', 'scrivi 2 + 3 * 4\nscrivi (2 + 3) * 4\nscrivi 10 - 4 - 3\nscrivi -2 * 3'],
@@ -20,6 +21,9 @@ const PROGRAMMI = [
     'scrivi 10 % 3', 'scrivi -10 % 3', 'scrivi 7 / 2',
   ].join('\n')],
   ['testi e unicode', 'scrivi lunghezza("caffè"), "caffè"[4]\nper c in "aèb" { scrivi c }\nscrivi "à" > "z"\nscrivi "a\\nb"'],
+  ['nomi greci e NFD (A10)', 'α = 2\nβ = 3\ncitta\u0300 = "Roma"\nscrivi α + β, città'],
+  ['virgola finale e %= (A14)', 'x = [1, 2,]\nn = 10\nn %= 3\nscrivi x, n'],
+  ['CR solo fine riga (A14)', 'x = 1\rscrivi x + 1\r'],
   ['concatenazioni', 'scrivi "voto: " + 30\nscrivi 30 + " punti"\nx = "ciao"\nx += 3\nscrivi x'],
   ['liste base', 'spesa = ["pane", "latte"]\naggiungi(spesa, "uova")\nscrivi lunghezza(spesa), spesa[0], spesa\nper cosa in spesa { scrivi "-", cosa }'],
   ['scrivi: istantanea prima di mutazione nello stesso scrivi (audit C-04 residuo)', 'd = {"a": 1}\nscrivi d, rimuovi(d, "a")\nscrivi d\nx = [1, 2]\nfunzione muta(l: lista[numero]) -> booleano { aggiungi(l, 3); restituisci vero }\nscrivi x, muta(x)\nscrivi x'],
@@ -29,6 +33,7 @@ const PROGRAMMI = [
   ['forse numero', 'x: forse numero = niente\nscrivi x, oppure(x, 18), x == niente\ny: forse numero = 7\nse y != niente e y > 5 { scrivi y + 1 }\nscrivi y == 7, y != 8'],
   ['forse testo booleano lista', 't: forse testo = "ciao"\nb: forse booleano = niente\nl: forse lista[numero] = [1, 2]\nscrivi t, b, l, oppure(b, vero)'],
   ['forse riassegnato nel ramo ristretto', 'x: forse numero = 3\nmentre x != niente {\n    scrivi x\n    x += 1\n    se x > 4 { x = niente }\n}\nse x == niente { scrivi "finito" }'],
+  ['forse restringimento altrimenti se (A9)', 'funzione descrivi(x: forse numero) -> testo {\n    se x == niente { restituisci "assente" } altrimenti se x > 5 { restituisci "grande" } altrimenti { restituisci "piccolo" }\n}\nscrivi descrivi(niente), descrivi(7), descrivi(3)'],
   ['lista di forse', 'voti = [30, niente, 18]\nper v in voti { scrivi oppure(v, 0) }\nscrivi voti'],
   ['controllo di flusso', 'i = 0\nmentre i < 6 {\n    i += 1\n    se i == 2 { salta }\n    se i == 5 { fermati }\n    scrivi i\n}\nripeti 2.5 volte { scrivi "giro" }\nripeti -1 volte { scrivi "mai" }\nscrivi "fine"'],
   ['cortocircuito e/o', 'se falso e 1 / 0 == 0 { scrivi "no" } altrimenti { scrivi "ok e" }\nse vero o 1 / 0 == 0 { scrivi "ok o" }'],
@@ -342,6 +347,96 @@ const PROGRAMMI = [
     'aspetta(0)',
     'scrivi "ok"',
   ].join('\n')],
+  // C-12: il forse è trasparente nella profondità di stampa, l'esito
+  // consuma un livello; struttura ciclica identica byte a byte
+  ['C-12 stampa ciclica con forse trasparente', [
+    'struttura Nodo { valore: numero',
+    '    figlio: forse Nodo }',
+    'n = Nodo(valore: 1, figlio: niente)',
+    'n.figlio = n',
+    'scrivi n',
+  ].join('\n')],
+  ['C-12 stampa profonda enumerazione ed esito', [
+    'enumerazione Albero { Foglia(numero)',
+    '    Nodo(Albero) }',
+    'a = Albero.Foglia(7)',
+    'i = 0',
+    'mentre i < 150 {',
+    '    a = Albero.Nodo(a)',
+    '    i += 1',
+    '}',
+    'scrivi a',
+    'scrivi successo(a), errore("guasto")',
+  ].join('\n')],
+  // C-13: segno dello zero come Math.min/max/round, osservabile via
+  // potenza(x, -1); NaN/infiniti invariati (B10: anche in contenitori,
+  // sotto sanitizer via test/memoria.js)
+  ['C-13 segno zero minimo massimo arrotonda', [
+    'importa "std/matematica.dante"',
+    'inf = numero("inf")',
+    'nan = inf - inf',
+    'scrivi potenza(minimo(-0, 0), -1), potenza(minimo(0, -0), -1)',
+    'scrivi potenza(massimo(-0, 0), -1), potenza(massimo(0, -0), -1)',
+    'scrivi potenza(minimo(-0, -0), -1), potenza(massimo(-0, -0), -1)',
+    'scrivi potenza(arrotonda(-0.5), -1), potenza(arrotonda(-0.4), -1), potenza(arrotonda(0.5), -1)',
+    'scrivi arrotonda(-1.5), arrotonda(2.5), arrotonda(nan), arrotonda(inf), arrotonda(-inf)',
+    'scrivi minimo(nan, 1), massimo(1, nan), minimo(inf, 1), massimo(-inf, 1)',
+  ].join('\n')],
+  ['B10 speciali NaN infinito -0 in contenitori', [
+    'importa "std/collezioni.dante"',
+    'struttura Misura { valore: numero }',
+    'enumerazione Esito { Valore(numero) }',
+    'inf = numero("inf")',
+    'nan = inf - inf',
+    'l = [nan, inf, -inf, -0, 0, 1]',
+    'scrivi l, ordina_numeri(l)',
+    'd: dizionario[numero, testo] = {}',
+    'd[nan] = "nan"',
+    'd[inf] = "inf"',
+    'd[-0] = "zero"',
+    'scrivi lunghezza(d), contiene(d, nan), oppure(d[0], "?"), chiavi(d)',
+    'scrivi Misura(valore: nan), Esito.Valore(inf), successo(-0), errore("x")',
+    'scrivi Esito.Valore(nan) == Esito.Valore(nan), Esito.Valore(-0) == Esito.Valore(0)',
+  ].join('\n')],
+  // B12: uguaglianza per contenuto di enumerazioni/esiti a qualunque
+  // profondità (prima: falso oltre 100 anche se uguali), con coppie
+  // visitate per i sottovalori condivisi; cicli via strutture/liste
+  // restano identità e terminano
+  ['B12 uguaglianza enum profonda oltre 100', [
+    'enumerazione Albero { Foglia(numero)',
+    '    Nodo(Albero) }',
+    'a = Albero.Foglia(7)',
+    'b = Albero.Foglia(7)',
+    'c = Albero.Foglia(8)',
+    'i = 0',
+    'mentre i < 5000 {',
+    '    a = Albero.Nodo(a)',
+    '    b = Albero.Nodo(b)',
+    '    c = Albero.Nodo(c)',
+    '    i += 1',
+    '}',
+    'scrivi a == b, a == c, a != c, successo(a) == successo(b)',
+  ].join('\n')],
+  ['B12 uguaglianza enum condivisa e ciclica via struttura', [
+    'enumerazione Albero { Foglia(numero)',
+    '    Coppia(Albero, Albero) }',
+    'struttura Nodo { figli: lista[Nodo] }',
+    'enumerazione Scatola { Dentro(Nodo) }',
+    'a = Albero.Foglia(1)',
+    'b = Albero.Foglia(1)',
+    'i = 0',
+    'mentre i < 60 {',
+    '    a = Albero.Coppia(a, a)',
+    '    b = Albero.Coppia(b, b)',
+    '    i += 1',
+    '}',
+    'n = Nodo(figli: [])',
+    'aggiungi(n.figli, n)',
+    'm = Nodo(figli: [])',
+    'aggiungi(m.figli, m)',
+    'scrivi a == b, n == n, n == m',
+    'scrivi Scatola.Dentro(n) == Scatola.Dentro(n), Scatola.Dentro(n) == Scatola.Dentro(m)',
+  ].join('\n')],
   ['audit C-10 rimuovi_file non cancella cartelle', [
     'importa "std/file.dante"',
     'scrivi crea_cartella("dante-conformita-cartella")',
@@ -385,7 +480,7 @@ function casiGolden() {
 }
 
 function eseguiConformita() {
-  const compilatore = process.env.DANTE_CC || process.env.CC || 'cc';
+  const compilatore = scegliCompilatoreC().compilatore;
   const haCC = !spawnSync(compilatore, ['--version'], { encoding: 'utf8' }).error;
   if (!haCC)
     console.log(`SKIP conformità nativa: compilatore C "${compilatore}" non disponibile (interprete verificato contro i golden)`);

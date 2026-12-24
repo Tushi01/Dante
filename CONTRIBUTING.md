@@ -12,9 +12,10 @@ veloce, niente null.
 - **Sicurezza prima**: tipi statici, `forse` invece di null, ownership via
   di mezzo (sicurezza automatica di base, ownership solo dove serve).
 - **Leggero**: zero dipendenze, gira anche su hardware umile.
-- **Coerenza**: interprete, IR e backend C hanno la stessa semantica;
-  ogni regola in SPECIFICA.md ha test positivi e negativi, e i programmi
-  di conformità devono dare lo stesso risultato in interprete e nativo.
+- **Coerenza**: interprete, IR e backend C hanno la stessa semantica
+  (divergenze note in `docs/LIMITI.md`: passi interprete, libm);
+  ogni regola in SPECIFICA.md ha test positivi e negativi, e i programmi di conformità devono dare lo stesso
+  risultato in interprete e nativo.
 
 ## Sviluppo
 
@@ -36,11 +37,14 @@ node test/ecosistema.js                 # solo 0.8 (libreria/pacchetti/tutorial)
 python3 costruisci-playground.py        # rigenera playground.html
 ```
 
-Moduli: `src/errori.js` (diagnostica), `src/lexer.js`, `src/parser.js`
-(AST con span), `src/moduli.js` (import e visibilità), `src/tipi.js`
-(controllo tipi = semantica supportata), `src/interprete.js`, `src/ir.js`
-(IR tipizzata, verificatore, stampante), `src/backend-c.js` (runtime C a
-conteggio dei riferimenti, `docs/MEMORIA.md`), `src/cli.js`,
+Moduli (15, elenco verificato da `costruisci.js` contro `src/`):
+`src/errori.js`, `src/diagnostica.js`, `src/lexer.js`, `src/parser.js`
+(AST con span), `src/progetto.js` (manifesto/dipendenze/blocco),
+`src/moduli.js` (import e visibilità), `src/tipi.js` (controllo tipi
+= semantica supportata), `src/interprete.js`, `src/ir.js` (IR
+tipizzata, verificatore, stampante), `src/backend-c.js` (runtime C a
+conteggio dei riferimenti, `docs/MEMORIA.md`), `src/formatta.js`,
+`src/analizza.js` (linter), `src/lsp.js`, `src/cli.js`,
 `src/index.js`.
 
 Ogni modifica al linguaggio deve arrivare con test in `test/test.js`

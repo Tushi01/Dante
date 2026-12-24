@@ -2,7 +2,7 @@
 // Progetti e pacchetti (0.8): manifesto `dante.toml` (sottoinsieme TOML
 // documentato in SPECIFICA.md: sezioni [progetto]/[dipendenze], valori
 // testo e tabelle inline) e lockfile `dante.blocco` (JSON) che blocca le
-// dipendenze: per percorso locale con impronta SHA-256 dei sorgenti .dante,
+// dipendenze: per percorso locale con impronta SHA-256 di tutti i file,
 // per git con il commit esatto. Zero dipendenze; git si usa solo per
 // clonare/aggiornare dipendenze git in `dante installa`.
 const { ErroreDante } = require('./errori.js');
@@ -24,7 +24,7 @@ function leggiValore(testo, riga, nomeFile) {
       if (typeof valore !== 'string') throw new Error('non testo');
       return valore;
     } catch {
-      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio")`, riga, nomeFile);
+      throw erroreManifesto(`testo non valido: ${testo} (virgolette doppie; escape ammessi: \\" \\\\ \\n \\t; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio"; un # dentro le virgolette e' testo, fuori inizia un commento)`, riga, nomeFile);
     }
   }
   if (testo.startsWith('{') && testo.endsWith('}')) {
@@ -34,7 +34,12 @@ function leggiValore(testo, riga, nomeFile) {
     // divide sulle virgole fuori dalle virgolette
     const parti = [];
     let corrente = '', inTesto = false;
-    for (const c of dentro) {
+    for (let i = 0; i < dentro.length; i++) {
+      const c = dentro[i];
+      // D-21: \" dentro un testo non chiude le virgolette
+      if (inTesto && c === '\\' && i + 1 < dentro.length) {
+        corrente += c + dentro[++i]; continue;
+      }
       if (c === '"') inTesto = !inTesto;
       if (c === ',' && !inTesto) { parti.push(corrente); corrente = ''; }
       else corrente += c;
@@ -45,6 +50,8 @@ function leggiValore(testo, riga, nomeFile) {
       if (uguale < 0)
         throw erroreManifesto(`nella tabella inline serve chiave = "valore", non: ${parte.trim()}`, riga, nomeFile);
       const chiave = parte.slice(0, uguale).trim();
+      if (Object.prototype.hasOwnProperty.call(tabella, chiave))
+        throw erroreManifesto(`chiave "${chiave}" ripetuta nella tabella inline`, riga, nomeFile);
       tabella[chiave] = leggiValore(parte.slice(uguale + 1), riga, nomeFile);
       if (typeof tabella[chiave] !== 'string')
         throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
@@ -59,12 +66,19 @@ function leggiValore(testo, riga, nomeFile) {
 function leggiManifesto(testo, nomeFile) {
   const manifesto = { nome: null, versione: null, ingresso: 'principale.dante', dipendenze: [] };
   let sezione = null;
+  const sezioniViste = new Set();
+  const chiaviProgetto = new Set();
   const righe = testo.split('\n');
   righe.forEach((rigaGrezza, indice) => {
     const riga = indice + 1;
     // commento # fuori dalle virgolette
     let pulita = '', inTesto = false;
-    for (const c of rigaGrezza) {
+    for (let i = 0; i < rigaGrezza.length; i++) {
+      const c = rigaGrezza[i];
+      // D-21: \" non chiude il testo, quindi un # dopo resta nel testo
+      if (inTesto && c === '\\' && i + 1 < rigaGrezza.length) {
+        pulita += c + rigaGrezza[++i]; continue;
+      }
       if (c === '"') inTesto = !inTesto;
       if (c === '#' && !inTesto) break;
       pulita += c;
@@ -75,6 +89,9 @@ function leggiManifesto(testo, nomeFile) {
       const m = /^\[([A-Za-z0-9_-]+)\]$/.exec(pulita);
       if (!m) throw erroreManifesto(`sezione non valida: ${pulita}`, riga, nomeFile);
       sezione = m[1];
+      if (sezioniViste.has(sezione))
+        throw erroreManifesto(`sezione "[${sezione}]" ripetuta`, riga, nomeFile);
+      sezioniViste.add(sezione);
       if (!['progetto', 'dipendenze'].includes(sezione))
         throw erroreManifesto(
           `sezione sconosciuta "[${sezione}]": le sezioni sono [progetto] e [dipendenze]`, riga, nomeFile);
@@ -94,8 +111,15 @@ function leggiManifesto(testo, nomeFile) {
           riga, nomeFile);
       if (typeof valore !== 'string')
         throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
+      if (chiaviProgetto.has(chiave))
+        throw erroreManifesto(`chiave "${chiave}" ripetuta in [progetto]`, riga, nomeFile);
+      chiaviProgetto.add(chiave);
       manifesto[chiave] = valore;
     } else {
+      if (chiave === 'std')
+        throw erroreManifesto(
+          'dipendenza "std": il nome "std" è riservato alla libreria standard (importa "std/<modulo>.dante"): rinomina la dipendenza',
+          riga, nomeFile);
       // dipendenza: { percorso = "..." } oppure { git = "...", revisione = "..." }
       if (typeof valore === 'string')
         throw erroreManifesto(
@@ -124,6 +148,12 @@ function leggiManifesto(testo, nomeFile) {
   });
   if (!manifesto.nome)
     throw erroreManifesto('manca nome in [progetto]: esempio nome = "mio-progetto"', null, nomeFile);
+  // D-21: versione, se presente, e' semver semplice x.y.z
+  if (manifesto.versione !== null &&
+      !/^\d+\.\d+\.\d+$/.test(manifesto.versione))
+    throw erroreManifesto(
+      `versione non valida: "${manifesto.versione}" (serve x.y.z, esempio versione = "0.1.0")`,
+      null, nomeFile);
   // D-04: nome diventa il nome dell'eseguibile in "costruisci" senza file:
   // stessa regola di "dante nuovo", niente percorsi ("../fuga" rifiutato)
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(manifesto.nome))
@@ -138,6 +168,12 @@ function leggiManifesto(testo, nomeFile) {
       manifesto.ingresso.split('/').includes('..'))
     throw erroreManifesto(
       `ingresso non valido: "${manifesto.ingresso}" (deve essere un percorso relativo dentro il progetto, senza "..")`,
+      null, nomeFile);
+  // come importa (D-28): l'ingresso e' un file .dante, estensione
+  // case-insensitive
+  if (!/\.dante$/i.test(manifesto.ingresso))
+    throw erroreManifesto(
+      `ingresso non valido: "${manifesto.ingresso}" (deve essere un file .dante, come per importa)`,
       null, nomeFile);
   // D-12: git/revisione finiscono come argomenti di git: niente opzioni
   for (const dep of manifesto.dipendenze) {
@@ -169,8 +205,12 @@ function trovaManifesto(dirInizio) {
   }
 }
 
-// impronta SHA-256 dei sorgenti .dante di una dipendenza locale (ricorsiva,
-// percorsi relativi ordinati): blocca il contenuto nel lockfile
+// impronta SHA-256 di TUTTI i file regolari di una dipendenza locale
+// (ricorsiva, percorsi relativi ordinati; D-05: anche asset non-.dante,
+// cosi' modificarli rompe la verifica del blocco). Fine-riga
+// normalizzati solo per i .dante (CRLF/CR -> LF, stessa impronta su
+// ogni OS); gli altri file entrano con i byte grezzi. I symlink non
+// vengono seguiti: entra il percorso bersaglio (contenimento D-13).
 function improntaDipendenza(dir) {
   const fs = fsNode(), path = pathNode();
   const crypto = require('crypto');
@@ -181,14 +221,24 @@ function improntaDipendenza(dir) {
     for (const voce of voci) {
       if (voce.name === '.git' || voce.name === '.dante') continue;
       const relativo = prefisso ? `${prefisso}/${voce.name}` : voce.name;
-      if (voce.isDirectory()) visita(path.join(corrente, voce.name), relativo);
-      else if (voce.name.endsWith('.dante')) {
-        hash.update(relativo + '\n');
-        // D-05: fine-riga normalizzati (CRLF/CR -> LF, latin1 preserva i
-        // byte): stesso contenuto logico, stessa impronta su ogni OS
-        hash.update(fs.readFileSync(path.join(corrente, voce.name))
-          .toString('latin1').replace(/\r\n?/g, '\n'), 'latin1');
+      const percorso = path.join(corrente, voce.name);
+      if (voce.isSymbolicLink()) {
+        hash.update(`collegamento:${relativo}\n`);
+        hash.update(fs.readlinkSync(percorso));
         hash.update('\n');
+      } else if (voce.isDirectory()) {
+        hash.update(`cartella:${relativo}\n`);
+        visita(percorso, relativo);
+      } else if (voce.isFile()) {
+        hash.update(`file:${relativo}\n`);
+        const contenuto = fs.readFileSync(percorso);
+        if (voce.name.endsWith('.dante'))
+          hash.update(contenuto.toString('latin1')
+            .replace(/\r\n?/g, '\n'), 'latin1');
+        else hash.update(contenuto);
+        hash.update('\n');
+      } else {
+        hash.update(`altro:${relativo}\n`);
       }
     }
   };
@@ -375,7 +425,10 @@ function scriviBlocco(dirProgetto, blocco) {
   return file;
 }
 
-// se dante.blocco esiste, le dipendenze risolte devono coincidere
+// se dante.blocco esiste, deve coincidere col manifesto e con le
+// dipendenze risolte (D-22: progetto, formato, dipendenze extra o
+// mancanti, tipi e campi incoerenti = errore italiano, mai esecuzione
+// con un blocco che non descrive questo progetto)
 function verificaBlocco(dirProgetto, risoluzione) {
   const fs = fsNode(), path = pathNode();
   const file = path.join(dirProgetto, 'dante.blocco');
@@ -387,32 +440,69 @@ function verificaBlocco(dirProgetto, risoluzione) {
       'dante.blocco non è JSON valido: rigeneralo con "dante installa"',
       null, null, 'dante.dipendenze');
   }
+  const invalido = (dettaglio) => new ErroreDante(
+    `dante.blocco non è valido: ${dettaglio}; rigeneralo con "dante installa"`,
+    null, null, 'dante.dipendenze');
   if (!blocco || typeof blocco !== 'object' || Array.isArray(blocco) ||
       !Array.isArray(blocco.dipendenze) ||
       blocco.dipendenze.some((d) => !d || typeof d !== 'object' ||
         typeof d.nome !== 'string'))
-    throw new ErroreDante(
-      'dante.blocco non è valido: serve un oggetto JSON con "dipendenze" come lista; rigeneralo con "dante installa"',
-      null, null, 'dante.dipendenze');
-  const attese = new Map(blocco.dipendenze.map((d) => [d.nome, d]));
+    throw invalido('serve un oggetto JSON con "dipendenze" come lista');
+  if (blocco.versione !== 1)
+    throw invalido(`"versione" deve essere 1, non ${JSON.stringify(blocco.versione)}`);
+  const nomeProgetto = risoluzione.manifesto && risoluzione.manifesto.nome;
+  if (blocco.progetto !== nomeProgetto)
+    throw invalido(
+      `"progetto" è ${JSON.stringify(blocco.progetto)} ma dante.toml dice "${nomeProgetto}"`);
+  const chiaviExtra = Object.keys(blocco)
+    .filter((k) => !['versione', 'progetto', 'dipendenze'].includes(k));
+  if (chiaviExtra.length)
+    throw invalido(`chiavi sconosciute: ${chiaviExtra.join(', ')}`);
+  const attese = new Map();
+  for (const d of blocco.dipendenze) {
+    if (attese.has(d.nome))
+      throw invalido(`dipendenza "${d.nome}" ripetuta`);
+    attese.set(d.nome, d);
+  }
+  const risolte = new Map(risoluzione.dipendenze.map((d) => [d.nome, d]));
+  for (const nome of attese.keys())
+    if (!risolte.has(nome))
+      throw new ErroreDante(
+        `dante.blocco blocca la dipendenza "${nome}", che non è in dante.toml: esegui "dante installa" per rigenerarlo`,
+        null, null, 'dante.dipendenze');
   for (const dep of risoluzione.dipendenze) {
     const attesa = attese.get(dep.nome);
     if (!attesa)
       throw new ErroreDante(
         `dipendenza "${dep.nome}" non è in dante.blocco: esegui "dante installa" per bloccarla`,
         null, null, 'dante.dipendenze');
-    if (dep.tipo === 'percorso' && attesa.impronta !== dep.impronta)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
-    if (dep.tipo === 'git' && attesa.git !== dep.git)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
-    if (dep.tipo === 'git' && attesa.revisione !== dep.revisione)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}" al commit ${dep.revisione.slice(0, 12)} ma dante.blocco blocca ${String(attesa.revisione).slice(0, 12)}: esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
+    if (attesa.tipo !== dep.tipo)
+      throw invalido(
+        `dipendenza "${dep.nome}": "tipo" è ${JSON.stringify(attesa.tipo)} ma dante.toml la dichiara "${dep.tipo}"`);
+    if (dep.tipo === 'percorso') {
+      if (attesa.percorso !== dep.percorso)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": percorso in dante.blocco (${JSON.stringify(attesa.percorso)}) diverso da dante.toml ("${dep.percorso}"): esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+      if (typeof attesa.impronta !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(attesa.impronta))
+        throw invalido(`dipendenza "${dep.nome}": "impronta" deve essere SHA-256 esadecimale`);
+      if (attesa.impronta !== dep.impronta)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+    } else {
+      if (typeof attesa.git !== 'string' || typeof attesa.revisione !== 'string')
+        throw invalido(`dipendenza "${dep.nome}": servono "git" e "revisione" come testi`);
+      if (attesa.git !== dep.git)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+      if (attesa.revisione !== dep.revisione)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}" al commit ${dep.revisione.slice(0, 12)} ma dante.blocco blocca ${attesa.revisione.slice(0, 12)}: esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+    }
   }
   return true;
 }

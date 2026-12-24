@@ -7,13 +7,28 @@
 # compilatore C (cc/gcc/clang), non richiesto per l'interprete.
 set -eu
 
-PREFISSO="${DANTE_PREFIX:-$HOME/.local}"
-if [ "${1:-}" = "--prefisso" ]; then
-  [ -n "${2:-}" ] || { echo "Errore: --prefisso vuole una cartella" >&2; exit 2; }
-  PREFISSO="$2"
-elif [ -n "${1:-}" ]; then
-  echo "Uso: ./installa.sh [--prefisso CARTELLA]" >&2
-  exit 2
+# F-11: argomenti rigorosi e HOME assente = errore italiano, niente
+# "parameter not set" grezzo ne' argomenti extra ignorati in silenzio
+PREFISSO="${DANTE_PREFIX:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefisso)
+      [ -n "${2:-}" ] || { echo "Errore: --prefisso vuole una cartella" >&2; exit 2; }
+      [ -z "${PREFISSO_DA_ARG:-}" ] || { echo "Errore: --prefisso dato due volte: scegline uno" >&2; exit 2; }
+      PREFISSO="$2"; PREFISSO_DA_ARG=1; shift 2 ;;
+    --aiuto|-h)
+      echo "Uso: ./installa.sh [--prefisso CARTELLA]"; exit 0 ;;
+    *)
+      echo "Errore: argomento non riconosciuto: $1" >&2
+      echo "Uso: ./installa.sh [--prefisso CARTELLA]" >&2; exit 2 ;;
+  esac
+done
+if [ -z "$PREFISSO" ]; then
+  if [ -z "${HOME:-}" ]; then
+    echo "Errore: HOME non impostata: indica dove installare con --prefisso CARTELLA (o DANTE_PREFIX)" >&2
+    exit 2
+  fi
+  PREFISSO="$HOME/.local"
 fi
 
 # Niente "--": dirname BSD/macOS non lo accetta come opzione.
@@ -49,7 +64,12 @@ exec node '$DESTINAZIONE_ESCAPATA/dante.js' "\$@"
 EOF
 chmod 755 "$PREFISSO/bin/dante"
 
-echo "Installato: $("$PREFISSO/bin/dante" versione) in $DESTINAZIONE"
+# F-11: niente falso successo: il comando installato deve rispondere
+if ! VERSIONE_INSTALLATA="$("$PREFISSO/bin/dante" versione)"; then
+  echo "Errore: installazione non riuscita: $PREFISSO/bin/dante versione e' fallito" >&2
+  exit 1
+fi
+echo "Installato: $VERSIONE_INSTALLATA in $DESTINAZIONE"
 case ":$PATH:" in
   *":$PREFISSO/bin:"*) echo "Provalo: dante versione" ;;
   *) echo "Aggiungi $PREFISSO/bin al PATH, poi: dante versione" ;;

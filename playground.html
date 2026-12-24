@@ -41,6 +41,7 @@ code{color:#e0a458}
 // Dante — linguaggio di programmazione italiano. Bundle generato da
 // costruisci.js dai moduli in src/: NON modificare a mano, modifica src/
 // e rigenera con: node costruisci.js
+// Copyright (c) 2026 Tushi — licenza MIT (testo completo in LICENSE).
 // Zero dipendenze: Node (CLI + test) e browser (playground).
 'use strict';
 const __danteModuli = {};
@@ -157,14 +158,32 @@ const PAROLE_CHIAVE = new Set([
   'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
 ]);
 
-function tokenizza(sorgente, nomeFile, opzioni = {}) {
+function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
   // Blocchi con graffe { } come Rust/Go: l'indentazione è solo estetica.
   // Le istruzioni finiscono a fine riga, con ; oppure davanti a }.
   const token = [];
   let i = 0, riga = 1, colonna = 1;
+  let ultimaRigaCodice = 0; // per i commenti in coda (D-23)
   // BOM UTF-8 iniziale (editor Windows): si salta senza spostare le colonne,
   // così il primo token resta a riga 1, colonna 1 (audit A6)
   while (sorgente[i] === '\ufeff') i++;
+  // il testo Dante è UTF-8 senza NUL (C-09): un NUL nel sorgente — anche
+  // in un letterale o un commento — è un errore, non un troncamento
+  // silenzioso nel nativo né un carattere conservato nell'interprete
+  const indiceNul = sorgente.indexOf('\0');
+  if (indiceNul >= 0) {
+    let rigaNul = 1, colonnaNul = 1;
+    for (let j = i; j < indiceNul; j++) {
+      if (sorgente[j] === '\n') { rigaNul++; colonnaNul = 1; }
+      else colonnaNul++;
+    }
+    const span = creaSpan(rigaNul, colonnaNul, rigaNul, colonnaNul + 1,
+      indiceNul, indiceNul + 1);
+    if (nomeFile) span.nomeFile = nomeFile;
+    throw new ErroreDante(
+      'il sorgente contiene un carattere NUL: il testo Dante è UTF-8 senza NUL',
+      span);
+  }
   const spanDa = (r0, c0, i0) => {
     const s = creaSpan(r0, c0, riga, colonna, i0, i);
     if (nomeFile) s.nomeFile = nomeFile;
@@ -182,27 +201,50 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
       token.push({ tipo: 'FINE_RIGA', riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if (c === ' ' || c === '\t' || c === '\r') { avanzaCarattere(); continue; }
+    if (c === ' ' || c === '\t') { avanzaCarattere(); continue; }
+    if (c === '\r') {
+      // CRLF: il \n fa da fine riga; CR solo (vecchi file Mac) è una
+      // fine riga a tutti gli effetti (A14), non spazio silenzioso
+      i++;
+      if (sorgente[i] === '\n') continue;
+      riga++; colonna = 1;
+      token.push({ tipo: 'FINE_RIGA', riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
     if (c === '#') {
-      while (i < sorgente.length && sorgente[i] !== '\n') avanzaCarattere();
-      // il formatter (0.7) chiede i commenti per conservarli
+      while (i < sorgente.length && sorgente[i] !== '\n' && sorgente[i] !== '\r') avanzaCarattere();
+      // il formatter (0.7) chiede i commenti per conservarli; inCoda =
+      // c'era codice sulla stessa riga prima del commento (D-23)
       if (opzioni.commenti)
         opzioni.commenti.push({
           testo: sorgente.slice(i0, i).trimEnd(), riga: r0, colonna: c0,
+          inCoda: ultimaRigaCodice === r0,
         });
       continue;
     }
+    ultimaRigaCodice = r0;
     if (c === '"') {
       avanzaCarattere();
       let valore = '';
-      while (i < sorgente.length && sorgente[i] !== '"' && sorgente[i] !== '\n') {
-        if (sorgente[i] === '\\' && i + 1 < sorgente.length && sorgente[i + 1] !== '\n') {
+      // CR grezzo (solo o in CRLF) e' un a capo come LF: un letterale
+      // testo non attraversa la fine riga in nessuna forma
+      while (i < sorgente.length && sorgente[i] !== '"' &&
+             sorgente[i] !== '\n' && sorgente[i] !== '\r') {
+        if (sorgente[i] === '\\' && i + 1 < sorgente.length &&
+            sorgente[i + 1] !== '\n' && sorgente[i + 1] !== '\r') {
           const esc = sorgente[i + 1];
-          valore += esc === 'n' ? '\n' : esc === 't' ? '\t' : esc;
+          // escape veri (A13): \n \r \t \\ \" ; un escape ignoto è un
+          // errore posizionato, non più il carattere nudo silenzioso
+          const veri = { n: '\n', r: '\r', t: '\t', '\\': '\\', '"': '"' };
+          if (!(esc in veri))
+            throw new ErroreDante(
+              `escape non riconosciuto "\\${esc}" in un testo: usa \\n, \\r, \\t, \\\\ oppure \\"`,
+              spanDa(riga, colonna, i));
+          valore += veri[esc];
           avanzaCarattere(); avanzaCarattere();
         } else { valore += sorgente[i]; avanzaCarattere(); }
       }
-      if (i >= sorgente.length || sorgente[i] === '\n')
+      if (i >= sorgente.length || sorgente[i] === '\n' || sorgente[i] === '\r')
         throw new ErroreDante('testo non chiuso: manca la virgoletta finale (")', spanDa(r0, c0, i0));
       avanzaCarattere();
       token.push({ tipo: 'TESTO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
@@ -218,12 +260,26 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
         while (i < sorgente.length && /[0-9]/.test(sorgente[i])) avanzaCarattere();
       }
       const testo = sorgente.slice(i0, i);
-      token.push({ tipo: 'NUMERO', valore: Number(testo), riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      const valore = Number(testo);
+      // oltre il massimo double non diventa Infinity in silenzio (A13)
+      if (!Number.isFinite(valore))
+        throw new ErroreDante(
+          'numero troppo grande: supera il massimo rappresentabile (circa 1.8e308), scrivi un numero più piccolo',
+          spanDa(r0, c0, i0));
+      token.push({ tipo: 'NUMERO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if (/[A-Za-zÀ-ÖØ-öø-ÿ_]/.test(c)) {
-      while (i < sorgente.length && /[A-Za-zÀ-ÖØ-öø-ÿ0-9_]/.test(sorgente[i])) avanzaCarattere();
-      const parola = sorgente.slice(i0, i);
+    // identificatori Unicode (A10): lettere di ogni alfabeto (greco,
+    // cirillico, ...) e segni combinanti, così anche la forma NFD
+    // (lettera + diacritico) è accettata; il nome è normalizzato NFC,
+    // quindi città precomposta e città NFD sono lo stesso nome
+    if (/[\p{L}_]/u.test(String.fromCodePoint(sorgente.codePointAt(i)))) {
+      while (i < sorgente.length) {
+        const ch = String.fromCodePoint(sorgente.codePointAt(i));
+        if (!/[\p{L}\p{M}\p{N}_]/u.test(ch)) break;
+        i += ch.length; colonna++;
+      }
+      const parola = sorgente.slice(i0, i).normalize('NFC');
       token.push({
         tipo: PAROLE_CHIAVE.has(parola) ? parola.toUpperCase() : 'NOME',
         valore: parola, riga: r0, colonna: c0, span: spanDa(r0, c0, i0),
@@ -231,7 +287,7 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
       continue;
     }
     const due = sorgente.slice(i, i + 2);
-    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/='].includes(due)) {
+    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/=', '%='].includes(due)) {
       avanzaCarattere(); avanzaCarattere();
       token.push({ tipo: due, valore: due, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
@@ -241,10 +297,30 @@ function tokenizza(sorgente, nomeFile, opzioni = {}) {
       token.push({ tipo: c, valore: c, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    throw new ErroreDante(`carattere non riconosciuto: "${c}"`, spanDa(r0, c0, i0));
+    // carattere davvero invalido: messaggio col codepoint, senza
+    // stampare caratteri invisibili (combinanti soli, controlli) (A10)
+    const cp = sorgente.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    const codice = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+    const visibile = !/[\p{C}\p{M}\p{Z}]/u.test(ch);
+    throw new ErroreDante(
+      visibile
+        ? `carattere non riconosciuto: "${ch}" (${codice})`
+        : `carattere non riconosciuto (${codice}): è un carattere invisibile o un segno combinante senza lettera prima`,
+      spanDa(r0, c0, i0));
   }
   token.push({ tipo: 'FINE', riga, colonna, span: spanDa(riga, colonna, i) });
   return token;
+}
+
+// codice diagnostica stabile per classe (A11): sintassi dal lexer
+function tokenizza(sorgente, nomeFile, opzioni = {}) {
+  try {
+    return tokenizzaInterna(sorgente, nomeFile, opzioni);
+  } catch (e) {
+    if (e instanceof ErroreDante && e.codice === 'dante.errore') e.codice = 'dante.sintassi';
+    throw e;
+  }
 }
 
 module.exports = { tokenizza, PAROLE_CHIAVE };
@@ -272,11 +348,31 @@ class Parser {
   guarda() { return this.token[this.pos]; }
   avanza() { return this.token[this.pos++]; }
   accetta(tipo) { if (this.guarda().tipo === tipo) { this.pos++; return true; } return false; }
+  // descrizione umana di un token (A11): mai nomi interni come
+  // FINE_RIGA/FINE/NOME nei messaggi
+  descrivi(t) {
+    if (t.tipo === 'FINE_RIGA') return 'la fine della riga';
+    if (t.tipo === 'FINE') return 'la fine del file';
+    return `"${t.valore !== undefined ? t.valore : t.tipo}"`;
+  }
+  descriviAtteso(tipo) {
+    const nomi = { NOME: 'un nome', TESTO: 'un testo tra virgolette', NUMERO: 'un numero' };
+    if (nomi[tipo]) return nomi[tipo];
+    return `"${/^[A-Z_]+$/.test(tipo) ? tipo.toLowerCase() : tipo}"`;
+  }
   aspetta(tipo, messaggio) {
     const t = this.guarda();
     if (t.tipo !== tipo)
-      throw new ErroreDante(messaggio || `mi aspettavo "${tipo}" ma ho trovato "${t.valore || t.tipo}"`, t.span);
+      throw new ErroreDante(messaggio || `mi aspettavo ${this.descriviAtteso(tipo)} ma ho trovato ${this.descrivi(t)}`, t.span);
     return this.avanza();
+  }
+  // generics utente rimandati (A14): il messaggio lo dice, con rinvio
+  // alla decisione in SPECIFICA, invece di un errore generico
+  rifiutaGenerici(nome) {
+    if (this.guarda().tipo === '[')
+      throw new ErroreDante(
+        `i tipi generici definiti dall'utente (come ${nome}[T]) sono rimandati a una versione futura di Dante: usa i tipi parametrici incorporati lista[T], dizionario[K, V], esito[T], forse T, oppure dichiara una struttura/enumerazione concreta`,
+        this.guarda().span);
   }
   nodo(campi, tok) {
     return { ...campi, riga: tok.riga, colonna: tok.colonna, span: tok.span };
@@ -364,6 +460,7 @@ class Parser {
       case 'FUNZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "funzione" serve il nome').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('(', 'manca la parentesi aperta dopo il nome della funzione');
         const parametri = [];
         const leggiParametro = () => {
@@ -374,7 +471,10 @@ class Parser {
         };
         if (this.guarda().tipo !== ')') {
           leggiParametro();
-          while (this.accetta(',')) leggiParametro();
+          while (this.accetta(',')) {
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiParametro();
+          }
         }
         this.aspetta(')', 'manca la parentesi chiusa');
         let tipoRestituito = null;
@@ -407,6 +507,7 @@ class Parser {
       case 'STRUTTURA': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "struttura" serve il nome, esempio: struttura Persona { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per i campi della struttura');
         const campi = [];
         this.saltaSeparatori();
@@ -425,6 +526,7 @@ class Parser {
       case 'ENUMERAZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "enumerazione" serve il nome, esempio: enumerazione Colore { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per le varianti');
         const varianti = [];
         this.saltaSeparatori();
@@ -491,7 +593,7 @@ class Parser {
   // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
   espressioneOAssegna(t) {
     const expr = this.espressione();
-    if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
+    if (['=', '+=', '-=', '*=', '/=', '%='].includes(this.guarda().tipo)) {
       const operatore = this.avanza().tipo;
       let radice = expr;
       while (radice.tipo === 'campo' || radice.tipo === 'indice')
@@ -569,6 +671,7 @@ class Parser {
       this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo dizionario');
       return `dizionario[${chiave}, ${valore}]`;
     }
+    this.rifiutaGenerici(nome);
     // nome qualificato di un modulo importato: modulo.Persona
     if (this.accetta('.')) {
       const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
@@ -580,7 +683,7 @@ class Parser {
     const tipo = this.guarda().tipo;
     if (tipo === 'FINE_RIGA' || tipo === ';') { this.pos++; return; }
     if (tipo === 'FINE' || tipo === '}' || tipo === 'ALTRIMENTI') return;
-    throw new ErroreDante(`non capisco "${this.guarda().valore || tipo}" a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
+    throw new ErroreDante(`non capisco ${this.descrivi(this.guarda())} a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
   }
   // Precedenze (dalla più debole): o < e < confronti < + - < * / % < unari < indice/chiamata
   oLogico() {
@@ -653,7 +756,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ')') {
           leggiArgomento();
-          while (this.accetta(',')) leggiArgomento();
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiArgomento();
+          }
         }
         this.saltaSeparatori();
         this.aspetta(')', 'manca la parentesi chiusa');
@@ -689,7 +796,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ']') {
           elementi.push(this.espressione());
-          while (this.accetta(',')) { this.saltaSeparatori(); elementi.push(this.espressione()); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ']') break; // virgola finale (A14)
+            elementi.push(this.espressione());
+          }
         }
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
@@ -706,14 +817,18 @@ class Parser {
             coppie.push({ chiave, valore: this.espressione() });
           };
           leggiCoppia();
-          while (this.accetta(',')) { this.saltaSeparatori(); leggiCoppia(); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === '}') break; // virgola finale (A14)
+            leggiCoppia();
+          }
         }
         this.saltaSeparatori();
         this.aspetta('}', 'manca la graffa chiusa } del dizionario');
         return this.nodo({ tipo: 'dizionario', coppie }, t);
       }
       default:
-        throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
+        throw new ErroreDante(`non mi aspettavo ${this.descrivi(t)} qui`, t.span);
     }
   }
 }
@@ -743,7 +858,13 @@ function controllaProfonditaAST(istruzioni) {
 }
 
 function analizzaSintassi(sorgente, nomeFile, opzioni = {}) {
-  return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  try {
+    return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  } catch (e) {
+    // codice diagnostica stabile per classe (A11)
+    if (e instanceof ErroreDante && e.codice === 'dante.errore') e.codice = 'dante.sintassi';
+    throw e;
+  }
 }
 
 module.exports = { Parser, analizzaSintassi };
@@ -754,7 +875,7 @@ __danteDefinisci("src/progetto.js", function (module, exports, require) {
 // Progetti e pacchetti (0.8): manifesto `dante.toml` (sottoinsieme TOML
 // documentato in SPECIFICA.md: sezioni [progetto]/[dipendenze], valori
 // testo e tabelle inline) e lockfile `dante.blocco` (JSON) che blocca le
-// dipendenze: per percorso locale con impronta SHA-256 dei sorgenti .dante,
+// dipendenze: per percorso locale con impronta SHA-256 di tutti i file,
 // per git con il commit esatto. Zero dipendenze; git si usa solo per
 // clonare/aggiornare dipendenze git in `dante installa`.
 const { ErroreDante } = require('./errori.js');
@@ -776,7 +897,7 @@ function leggiValore(testo, riga, nomeFile) {
       if (typeof valore !== 'string') throw new Error('non testo');
       return valore;
     } catch {
-      throw erroreManifesto(`testo non valido: ${testo} (usa le virgolette doppie; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio")`, riga, nomeFile);
+      throw erroreManifesto(`testo non valido: ${testo} (virgolette doppie; escape ammessi: \\" \\\\ \\n \\t; per percorsi Windows usa / oppure raddoppia le \\: "C:\\\\progetti\\\\mio"; un # dentro le virgolette e' testo, fuori inizia un commento)`, riga, nomeFile);
     }
   }
   if (testo.startsWith('{') && testo.endsWith('}')) {
@@ -786,7 +907,12 @@ function leggiValore(testo, riga, nomeFile) {
     // divide sulle virgole fuori dalle virgolette
     const parti = [];
     let corrente = '', inTesto = false;
-    for (const c of dentro) {
+    for (let i = 0; i < dentro.length; i++) {
+      const c = dentro[i];
+      // D-21: \" dentro un testo non chiude le virgolette
+      if (inTesto && c === '\\' && i + 1 < dentro.length) {
+        corrente += c + dentro[++i]; continue;
+      }
       if (c === '"') inTesto = !inTesto;
       if (c === ',' && !inTesto) { parti.push(corrente); corrente = ''; }
       else corrente += c;
@@ -797,6 +923,8 @@ function leggiValore(testo, riga, nomeFile) {
       if (uguale < 0)
         throw erroreManifesto(`nella tabella inline serve chiave = "valore", non: ${parte.trim()}`, riga, nomeFile);
       const chiave = parte.slice(0, uguale).trim();
+      if (Object.prototype.hasOwnProperty.call(tabella, chiave))
+        throw erroreManifesto(`chiave "${chiave}" ripetuta nella tabella inline`, riga, nomeFile);
       tabella[chiave] = leggiValore(parte.slice(uguale + 1), riga, nomeFile);
       if (typeof tabella[chiave] !== 'string')
         throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
@@ -811,12 +939,19 @@ function leggiValore(testo, riga, nomeFile) {
 function leggiManifesto(testo, nomeFile) {
   const manifesto = { nome: null, versione: null, ingresso: 'principale.dante', dipendenze: [] };
   let sezione = null;
+  const sezioniViste = new Set();
+  const chiaviProgetto = new Set();
   const righe = testo.split('\n');
   righe.forEach((rigaGrezza, indice) => {
     const riga = indice + 1;
     // commento # fuori dalle virgolette
     let pulita = '', inTesto = false;
-    for (const c of rigaGrezza) {
+    for (let i = 0; i < rigaGrezza.length; i++) {
+      const c = rigaGrezza[i];
+      // D-21: \" non chiude il testo, quindi un # dopo resta nel testo
+      if (inTesto && c === '\\' && i + 1 < rigaGrezza.length) {
+        pulita += c + rigaGrezza[++i]; continue;
+      }
       if (c === '"') inTesto = !inTesto;
       if (c === '#' && !inTesto) break;
       pulita += c;
@@ -827,6 +962,9 @@ function leggiManifesto(testo, nomeFile) {
       const m = /^\[([A-Za-z0-9_-]+)\]$/.exec(pulita);
       if (!m) throw erroreManifesto(`sezione non valida: ${pulita}`, riga, nomeFile);
       sezione = m[1];
+      if (sezioniViste.has(sezione))
+        throw erroreManifesto(`sezione "[${sezione}]" ripetuta`, riga, nomeFile);
+      sezioniViste.add(sezione);
       if (!['progetto', 'dipendenze'].includes(sezione))
         throw erroreManifesto(
           `sezione sconosciuta "[${sezione}]": le sezioni sono [progetto] e [dipendenze]`, riga, nomeFile);
@@ -846,8 +984,15 @@ function leggiManifesto(testo, nomeFile) {
           riga, nomeFile);
       if (typeof valore !== 'string')
         throw erroreManifesto(`"${chiave}" deve essere un testo tra virgolette`, riga, nomeFile);
+      if (chiaviProgetto.has(chiave))
+        throw erroreManifesto(`chiave "${chiave}" ripetuta in [progetto]`, riga, nomeFile);
+      chiaviProgetto.add(chiave);
       manifesto[chiave] = valore;
     } else {
+      if (chiave === 'std')
+        throw erroreManifesto(
+          'dipendenza "std": il nome "std" è riservato alla libreria standard (importa "std/<modulo>.dante"): rinomina la dipendenza',
+          riga, nomeFile);
       // dipendenza: { percorso = "..." } oppure { git = "...", revisione = "..." }
       if (typeof valore === 'string')
         throw erroreManifesto(
@@ -876,6 +1021,12 @@ function leggiManifesto(testo, nomeFile) {
   });
   if (!manifesto.nome)
     throw erroreManifesto('manca nome in [progetto]: esempio nome = "mio-progetto"', null, nomeFile);
+  // D-21: versione, se presente, e' semver semplice x.y.z
+  if (manifesto.versione !== null &&
+      !/^\d+\.\d+\.\d+$/.test(manifesto.versione))
+    throw erroreManifesto(
+      `versione non valida: "${manifesto.versione}" (serve x.y.z, esempio versione = "0.1.0")`,
+      null, nomeFile);
   // D-04: nome diventa il nome dell'eseguibile in "costruisci" senza file:
   // stessa regola di "dante nuovo", niente percorsi ("../fuga" rifiutato)
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(manifesto.nome))
@@ -890,6 +1041,12 @@ function leggiManifesto(testo, nomeFile) {
       manifesto.ingresso.split('/').includes('..'))
     throw erroreManifesto(
       `ingresso non valido: "${manifesto.ingresso}" (deve essere un percorso relativo dentro il progetto, senza "..")`,
+      null, nomeFile);
+  // come importa (D-28): l'ingresso e' un file .dante, estensione
+  // case-insensitive
+  if (!/\.dante$/i.test(manifesto.ingresso))
+    throw erroreManifesto(
+      `ingresso non valido: "${manifesto.ingresso}" (deve essere un file .dante, come per importa)`,
       null, nomeFile);
   // D-12: git/revisione finiscono come argomenti di git: niente opzioni
   for (const dep of manifesto.dipendenze) {
@@ -921,8 +1078,12 @@ function trovaManifesto(dirInizio) {
   }
 }
 
-// impronta SHA-256 dei sorgenti .dante di una dipendenza locale (ricorsiva,
-// percorsi relativi ordinati): blocca il contenuto nel lockfile
+// impronta SHA-256 di TUTTI i file regolari di una dipendenza locale
+// (ricorsiva, percorsi relativi ordinati; D-05: anche asset non-.dante,
+// cosi' modificarli rompe la verifica del blocco). Fine-riga
+// normalizzati solo per i .dante (CRLF/CR -> LF, stessa impronta su
+// ogni OS); gli altri file entrano con i byte grezzi. I symlink non
+// vengono seguiti: entra il percorso bersaglio (contenimento D-13).
 function improntaDipendenza(dir) {
   const fs = fsNode(), path = pathNode();
   const crypto = require('crypto');
@@ -933,14 +1094,24 @@ function improntaDipendenza(dir) {
     for (const voce of voci) {
       if (voce.name === '.git' || voce.name === '.dante') continue;
       const relativo = prefisso ? `${prefisso}/${voce.name}` : voce.name;
-      if (voce.isDirectory()) visita(path.join(corrente, voce.name), relativo);
-      else if (voce.name.endsWith('.dante')) {
-        hash.update(relativo + '\n');
-        // D-05: fine-riga normalizzati (CRLF/CR -> LF, latin1 preserva i
-        // byte): stesso contenuto logico, stessa impronta su ogni OS
-        hash.update(fs.readFileSync(path.join(corrente, voce.name))
-          .toString('latin1').replace(/\r\n?/g, '\n'), 'latin1');
+      const percorso = path.join(corrente, voce.name);
+      if (voce.isSymbolicLink()) {
+        hash.update(`collegamento:${relativo}\n`);
+        hash.update(fs.readlinkSync(percorso));
         hash.update('\n');
+      } else if (voce.isDirectory()) {
+        hash.update(`cartella:${relativo}\n`);
+        visita(percorso, relativo);
+      } else if (voce.isFile()) {
+        hash.update(`file:${relativo}\n`);
+        const contenuto = fs.readFileSync(percorso);
+        if (voce.name.endsWith('.dante'))
+          hash.update(contenuto.toString('latin1')
+            .replace(/\r\n?/g, '\n'), 'latin1');
+        else hash.update(contenuto);
+        hash.update('\n');
+      } else {
+        hash.update(`altro:${relativo}\n`);
       }
     }
   };
@@ -1127,7 +1298,10 @@ function scriviBlocco(dirProgetto, blocco) {
   return file;
 }
 
-// se dante.blocco esiste, le dipendenze risolte devono coincidere
+// se dante.blocco esiste, deve coincidere col manifesto e con le
+// dipendenze risolte (D-22: progetto, formato, dipendenze extra o
+// mancanti, tipi e campi incoerenti = errore italiano, mai esecuzione
+// con un blocco che non descrive questo progetto)
 function verificaBlocco(dirProgetto, risoluzione) {
   const fs = fsNode(), path = pathNode();
   const file = path.join(dirProgetto, 'dante.blocco');
@@ -1139,32 +1313,69 @@ function verificaBlocco(dirProgetto, risoluzione) {
       'dante.blocco non è JSON valido: rigeneralo con "dante installa"',
       null, null, 'dante.dipendenze');
   }
+  const invalido = (dettaglio) => new ErroreDante(
+    `dante.blocco non è valido: ${dettaglio}; rigeneralo con "dante installa"`,
+    null, null, 'dante.dipendenze');
   if (!blocco || typeof blocco !== 'object' || Array.isArray(blocco) ||
       !Array.isArray(blocco.dipendenze) ||
       blocco.dipendenze.some((d) => !d || typeof d !== 'object' ||
         typeof d.nome !== 'string'))
-    throw new ErroreDante(
-      'dante.blocco non è valido: serve un oggetto JSON con "dipendenze" come lista; rigeneralo con "dante installa"',
-      null, null, 'dante.dipendenze');
-  const attese = new Map(blocco.dipendenze.map((d) => [d.nome, d]));
+    throw invalido('serve un oggetto JSON con "dipendenze" come lista');
+  if (blocco.versione !== 1)
+    throw invalido(`"versione" deve essere 1, non ${JSON.stringify(blocco.versione)}`);
+  const nomeProgetto = risoluzione.manifesto && risoluzione.manifesto.nome;
+  if (blocco.progetto !== nomeProgetto)
+    throw invalido(
+      `"progetto" è ${JSON.stringify(blocco.progetto)} ma dante.toml dice "${nomeProgetto}"`);
+  const chiaviExtra = Object.keys(blocco)
+    .filter((k) => !['versione', 'progetto', 'dipendenze'].includes(k));
+  if (chiaviExtra.length)
+    throw invalido(`chiavi sconosciute: ${chiaviExtra.join(', ')}`);
+  const attese = new Map();
+  for (const d of blocco.dipendenze) {
+    if (attese.has(d.nome))
+      throw invalido(`dipendenza "${d.nome}" ripetuta`);
+    attese.set(d.nome, d);
+  }
+  const risolte = new Map(risoluzione.dipendenze.map((d) => [d.nome, d]));
+  for (const nome of attese.keys())
+    if (!risolte.has(nome))
+      throw new ErroreDante(
+        `dante.blocco blocca la dipendenza "${nome}", che non è in dante.toml: esegui "dante installa" per rigenerarlo`,
+        null, null, 'dante.dipendenze');
   for (const dep of risoluzione.dipendenze) {
     const attesa = attese.get(dep.nome);
     if (!attesa)
       throw new ErroreDante(
         `dipendenza "${dep.nome}" non è in dante.blocco: esegui "dante installa" per bloccarla`,
         null, null, 'dante.dipendenze');
-    if (dep.tipo === 'percorso' && attesa.impronta !== dep.impronta)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
-    if (dep.tipo === 'git' && attesa.git !== dep.git)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
-    if (dep.tipo === 'git' && attesa.revisione !== dep.revisione)
-      throw new ErroreDante(
-        `dipendenza "${dep.nome}" al commit ${dep.revisione.slice(0, 12)} ma dante.blocco blocca ${String(attesa.revisione).slice(0, 12)}: esegui "dante installa"`,
-        null, null, 'dante.dipendenze');
+    if (attesa.tipo !== dep.tipo)
+      throw invalido(
+        `dipendenza "${dep.nome}": "tipo" è ${JSON.stringify(attesa.tipo)} ma dante.toml la dichiara "${dep.tipo}"`);
+    if (dep.tipo === 'percorso') {
+      if (attesa.percorso !== dep.percorso)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": percorso in dante.blocco (${JSON.stringify(attesa.percorso)}) diverso da dante.toml ("${dep.percorso}"): esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+      if (typeof attesa.impronta !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(attesa.impronta))
+        throw invalido(`dipendenza "${dep.nome}": "impronta" deve essere SHA-256 esadecimale`);
+      if (attesa.impronta !== dep.impronta)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}" cambiata rispetto a dante.blocco (impronta diversa): se il cambiamento è voluto, esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+    } else {
+      if (typeof attesa.git !== 'string' || typeof attesa.revisione !== 'string')
+        throw invalido(`dipendenza "${dep.nome}": servono "git" e "revisione" come testi`);
+      if (attesa.git !== dep.git)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}": l'URL git in dante.toml (${dep.git}) è diversa da quella in dante.blocco (${attesa.git}): esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+      if (attesa.revisione !== dep.revisione)
+        throw new ErroreDante(
+          `dipendenza "${dep.nome}" al commit ${dep.revisione.slice(0, 12)} ma dante.blocco blocca ${attesa.revisione.slice(0, 12)}: esegui "dante installa"`,
+          null, null, 'dante.dipendenze');
+    }
   }
   return true;
 }
@@ -1201,7 +1412,7 @@ function pathNode() {
 // (parametri, variabili di funzione, catture) fanno ombra e non si toccano
 function rinominaTipo(tipo, mappa) {
   if (!tipo) return tipo;
-  return tipo.replace(/[A-Za-zÀ-ÖØ-öø-ÿ_][A-Za-zÀ-ÖØ-öø-ÿ0-9_]*/g,
+  return tipo.replace(/[\p{L}_][\p{L}\p{M}\p{N}_]*/gu,
     (parola) => mappa.get(parola) || parola);
 }
 function nomiLocaliFunzione(fn) {
@@ -1342,13 +1553,29 @@ function globaliModulo(istruzioni, nomi = new Set()) {
 // Cartelle candidate della libreria standard (0.8): importa "std/testo.dante"
 // si risolve in <libreria>/testo.dante. Ordine: DANTE_LIBRERIA, libreria/
 // accanto al bundle dante.js, libreria/ alla radice del repo (src/).
-function radiciLibreria(opzioni) {
+function radiciLibreria(opzioni, istr) {
   const path = pathNode();
   if (!path) return [];
+  if (opzioni.libreriaStd) return [opzioni.libreriaStd];
+  const daAmbiente = typeof process !== 'undefined' && process.env
+    ? process.env.DANTE_LIBRERIA : null;
+  // impostata anche vuota ("") conta: e' autorevole e non e' una
+  // cartella, quindi errore, non fallback silenzioso
+  if (daAmbiente !== undefined && daAmbiente !== null) {
+    // D-26: DANTE_LIBRERIA impostata e' autorevole: se non e' una
+    // cartella esistente e' un errore italiano, non un fallback
+    // silenzioso alla libreria del bundle
+    const fs = fsNode();
+    let valida = false;
+    try { valida = !!fs && fs.statSync(daAmbiente).isDirectory(); }
+    catch { valida = false; }
+    if (!valida)
+      throw new ErroreDante(
+        `DANTE_LIBRERIA non valida: "${daAmbiente}" non è una cartella esistente (correggila o rimuovila per usare la libreria standard inclusa)`,
+        istr && istr.span);
+    return [daAmbiente];
+  }
   const radici = [];
-  if (opzioni.libreriaStd) radici.push(opzioni.libreriaStd);
-  if (typeof process !== 'undefined' && process.env && process.env.DANTE_LIBRERIA)
-    radici.push(process.env.DANTE_LIBRERIA);
   if (typeof __dirname !== 'undefined') {
     radici.push(path.join(__dirname, 'libreria'));
     radici.push(path.join(__dirname, '..', 'libreria'));
@@ -1393,7 +1620,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
     const scritto = istr.percorso.replace(/\\/g, '/');
     if (scritto.startsWith('std/')) {
       const resto = scritto.slice(4);
-      for (const radice of radiciLibreria(opzioni)) {
+      for (const radice of radiciLibreria(opzioni, istr)) {
         const candidato = path.resolve(radice, resto);
         if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
         if (fs && fs.existsSync(candidato)) {
@@ -1405,7 +1632,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         if (!fs) return candidato;
       }
       throw new ErroreDante(
-        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni).join(', ') || 'nessuna cartella libreria'})`,
+        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni, istr).join(', ') || 'nessuna cartella libreria'})`,
         istr.span);
     }
     if (!fileCorrente)
@@ -1444,6 +1671,12 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         throw new ErroreDante(
           '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
           istr.span);
+      // D-28: importa accetta solo file .dante (estensione
+      // case-insensitive: .DANTE vale come .dante, come su Windows)
+      if (!/\.dante$/i.test(istr.percorso.replace(/\\/g, '/')))
+        throw new ErroreDante(
+          `importa accetta solo file .dante: "${istr.percorso}" non lo è (rinomina il modulo in .dante o correggi il percorso)`,
+          istr.span);
       const percorso = risolviImport(istr, fileCorrente);
       let canonico = percorso;
       try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
@@ -1469,7 +1702,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
       const istrModulo = analizzaSintassi(testoModulo, percorso);
       carica(istrModulo, percorso, [...catena, canonico]);
       // visibilità: private rinominate modulo.nome, pubbliche senza prefisso
-      let prefisso = path.basename(percorso).replace(/\.dante$/, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
+      let prefisso = path.basename(percorso).replace(/\.dante$/i, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
       if (prefissiUsati.has(prefisso)) {
         let n = 2;
         while (prefissiUsati.has(prefisso + n)) n++;
@@ -1506,7 +1739,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           : istr.tipo === 'enumerazione' ? istr.varianti.flatMap((v) => v.tipi)
           : [istr.tipoDichiarato];
         for (const t of tipiEsposti)
-          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^A-Za-zÀ-ÖØ-öø-ÿ0-9_])${p}([^A-Za-zÀ-ÖØ-öø-ÿ0-9_]|$)`).test(t)))
+          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${p}([^\\p{L}\\p{M}\\p{N}_]|$)`, 'u').test(t)))
             throw new ErroreDante(
               `"${istr.nome}" è pubblica ma usa un tipo privato del modulo in "${t}": rendi pubblico anche quel tipo o cambia la firma`,
               istr.span);
@@ -1599,6 +1832,17 @@ const PRIMITIVE = {
   _massimo: { argomenti: ['numero', 'numero'], restituisce: 'numero' },
   _ora: { argomenti: [], restituisce: 'numero' },
   _aspetta: { argomenti: ['numero'], restituisce: 'niente' },
+};
+// domini ristretti delle metavariabili (N1): una meta con dominio può
+// risolversi solo in uno dei tipi elencati; il vincolo si valida al
+// legame (errore posizionato sull'uso), non a risoluzione avvenuta
+const DOMINIO_CHIAVE = {
+  tipi: ['testo', 'numero', 'booleano'],
+  messaggio: 'la chiave di un dizionario deve essere testo, numero o booleano',
+};
+const DOMINIO_ORDINABILE = {
+  tipi: ['numero', 'testo'],
+  messaggio: '"ordina" ordina liste di numeri o di testi',
 };
 const eForse = (t) => typeof t === 'string' && t.startsWith('forse ');
 const dentroForse = (t) => t.slice(6);
@@ -1720,16 +1964,43 @@ class ControlloreTipi {
     this.obbligazioni = []; // usi da verificare a risoluzione avvenuta
     this.pubbliche = []; // { nome, tipo, nodo } variabili pubbliche
   }
-  errore(messaggio, nodo) { throw new ErroreDante(messaggio, nodo && nodo.span ? nodo.span : nodo); }
+  // codice diagnostica per classe (A11): dante.tipo di default,
+  // dante.nome-non-definito per nomi che non esistono
+  errore(messaggio, nodo, codice = 'dante.tipo') {
+    throw new ErroreDante(messaggio, nodo && nodo.span ? nodo.span : nodo, null, codice);
+  }
   // --- metavariabili e vincoli (A1) ---
-  nuovaMeta(nodo, descrizione) {
+  nuovaMeta(nodo, descrizione, dominio = null) {
     const id = `?${this.prossimaMeta++}`;
     this.meta.set(id, {
       id, genitore: null, legame: null, inferiore: null, superiori: [],
-      origine: nodo && nodo.span ? nodo.span : null, descrizione,
+      origine: nodo && nodo.span ? nodo.span : null, descrizione, dominio,
       determinante: null, // { span, descrizione, tipo }
     });
     return id;
+  }
+  // attacca (o restringe) il dominio di una meta esistente, validando
+  // subito legame/limite inferiore già presenti (N1)
+  vincolaDominio(id, dominio, nodo) {
+    const rec = this.radiceMeta(id);
+    if (rec.dominio) {
+      const tipi = rec.dominio.tipi.filter((t) => dominio.tipi.includes(t));
+      if (!tipi.length)
+        this.errore(`${dominio.messaggio}, ma questo valore è già vincolato a ${rec.dominio.tipi.join(' o ')}`, nodo);
+      rec.dominio = { tipi, messaggio: dominio.messaggio };
+    } else rec.dominio = dominio;
+    if (rec.legame) this.validaDominio(rec, rec.legame, nodo);
+    if (rec.inferiore) this.validaDominio(rec, rec.inferiore, nodo);
+  }
+  // il tipo che sta per legare/limitare la meta deve stare nel dominio:
+  // una meta si propaga il dominio, una forma non scalare (lista[...],
+  // forse ..., struttura, niente) è rifiutata subito con posizione
+  validaDominio(rec, tipo, nodo) {
+    if (!rec.dominio) return;
+    const n = analizzaTipo(tipo);
+    if (n.k === 'meta') { this.vincolaDominio(n.nome, rec.dominio, nodo); return; }
+    if (n.k === 'nome' && rec.dominio.tipi.includes(n.nome)) return;
+    this.errore(`${rec.dominio.messaggio}, non ${this.mostraTipo(tipo)}`, nodo);
   }
   radiceMeta(id) {
     let rec = this.meta.get(id);
@@ -1765,6 +2036,11 @@ class ControlloreTipi {
     if (eMeta(tipo)) {
       const altro = this.radiceMeta(tipo);
       if (altro === rec) return true;
+      // i domini ristretti si propagano all'unione (N1): se l'altra meta
+      // è già legata fuori dominio, l'errore è qui, posizionato
+      if (rec.dominio) this.vincolaDominio(altro.id, rec.dominio, nodo);
+      if (altro.dominio && rec.legame) this.validaDominio(altro, rec.legame, nodo);
+      if (altro.dominio && rec.inferiore) this.validaDominio(altro, rec.inferiore, nodo);
       // unione: rec diventa figlio di altro, vincoli trasferiti
       if (rec.legame && !this.uguaglia(rec.legame, altro.legame || tipo, nodo, descrizione)) return false;
       altro.genitore = null;
@@ -1782,6 +2058,7 @@ class ControlloreTipi {
       this.erroreConflitto(rec, nodo,
         `questo ${rec.descrizione} non può contenere se stesso: richiederebbe un tipo infinito. Usa una struttura ricorsiva, esempio struttura Nodo { figli: lista[Nodo] }.`);
     if (rec.legame) return this.uguaglia(rec.legame, tipo, nodo, descrizione);
+    this.validaDominio(rec, tipo, nodo);
     if (rec.inferiore && !this.assegnabile(tipo, rec.inferiore, nodo, descrizione))
       this.erroreConflitto(rec, nodo,
         `questo ${rec.descrizione} contiene già valori ${this.mostraTipo(rec.inferiore)}, non può diventare ${this.mostraTipo(tipo)}.`);
@@ -1795,6 +2072,7 @@ class ControlloreTipi {
   }
   aggiungiInferiore(id, tipo, nodo, descrizione) {
     const rec = this.radiceMeta(id);
+    this.validaDominio(rec, tipo, nodo);
     if (this.avvieneIn(rec, tipo) && !eMeta(tipo))
       this.erroreConflitto(rec, nodo,
         `questo ${rec.descrizione} non può contenere se stesso: richiederebbe un tipo infinito. Usa una struttura ricorsiva, esempio struttura Nodo { figli: lista[Nodo] }.`);
@@ -1941,10 +2219,15 @@ class ControlloreTipi {
     for (const ob of this.obbligazioni)
       if (ob.verifica && !ob.verifica(this))
         this.errore(ob.messaggio, ob.nodo);
-    // limiti superiori contro la soluzione finale
+    // limiti superiori e domini ristretti contro la soluzione finale
     for (const rec of this.meta.values()) {
       if (rec.genitore) continue;
       const soluzione = this.soluzioneMeta(rec.id);
+      if (rec.dominio && !rec.dominio.tipi.includes(soluzione))
+        this.errore(`${rec.dominio.messaggio}, non ${soluzione}`,
+          rec.determinante && rec.determinante.span
+            ? { span: rec.determinante.span }
+            : rec.origine ? { span: rec.origine } : null);
       for (const sup of rec.superiori)
         if (!compatibile(this.zonka(sup), soluzione))
           this.erroreConflitto(rec, rec.origine ? { span: rec.origine } : null,
@@ -2142,7 +2425,7 @@ class ControlloreTipi {
         const esistente = ambiente.get(istr.nome);
         if (istr.operatore !== '=') {
           if (!esistente)
-            this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr);
+            this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr, 'dante.nome-non-definito');
           const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
           if (!this.assegnabile(esistente, risultato, istr, `aggiornamento di "${istr.nome}"`))
             this.errore(`"${istr.nome}" è di tipo ${this.mostraTipo(esistente)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
@@ -2173,18 +2456,27 @@ class ControlloreTipi {
         break;
       }
       case 'se': {
+        // la condizione di un "altrimenti se" (e il corpo di
+        // "altrimenti") si valuta sapendo che le condizioni precedenti
+        // sono false: se x == niente { } altrimenti se x > 5 restringe
+        // x a presente (A9). Le dichiarazioni dei rami si fondono
+        // nell'ambiente come prima (scope = funzione/programma).
+        const precedenti = [];
         for (const ramo of istr.rami) {
-          const t = this.tipoDi(ramo.condizione, ambiente, contesto);
+          const ambCondizione = copiaAmbiente(ambiente);
+          for (const cond of precedenti) this.restringi(cond, ambCondizione, false);
+          const t = this.tipoDi(ramo.condizione, ambCondizione, contesto);
           if (!this.assegnabile('booleano', t, ramo.condizione, 'condizione di "se"'))
             this.errore(`la condizione di "se" deve essere vero o falso (booleano), non ${this.mostraTipo(t)}`, ramo.condizione);
-          const ambRamo = copiaAmbiente(ambiente);
+          const ambRamo = copiaAmbiente(ambCondizione);
           this.restringi(ramo.condizione, ambRamo, true);
           this.blocco(ramo.corpo, ambRamo, contesto);
           this.fondiRamo(ambiente, ambRamo, contesto);
+          precedenti.push(ramo.condizione);
         }
         if (istr.altrimenti) {
           const ambAlt = copiaAmbiente(ambiente);
-          this.restringi(istr.rami[istr.rami.length - 1].condizione, ambAlt, false);
+          for (const cond of precedenti) this.restringi(cond, ambAlt, false);
           this.blocco(istr.altrimenti, ambAlt, contesto);
           this.fondiRamo(ambiente, ambAlt, contesto);
         }
@@ -2305,7 +2597,7 @@ class ControlloreTipi {
         this.errore(`puoi assegnare un campo solo a una struttura, non a ${tOggetto}`, dest);
       const indice = def.campi.findIndex((c) => c.nome === dest.campo);
       if (indice < 0)
-        this.errore(`la struttura ${tOggetto} non ha un campo "${dest.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, dest);
+        this.errore(`la struttura ${tOggetto} non ha un campo "${dest.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, dest, 'dante.nome-non-definito');
       dest.indiceCampo = indice;
       dest.nomeTipoStruttura = tOggetto;
       istr.tipoDestinazione = def.campi[indice].tipo;
@@ -2423,7 +2715,7 @@ class ControlloreTipi {
           this.errore(`caso ${modello.nomeTipo}.${modello.variante}: il valore di "scegli" è ${t}, non ${modello.nomeTipo}`, modello);
         const indiceVariante = def.varianti.findIndex((v) => v.nome === modello.variante);
         if (indiceVariante < 0)
-          this.errore(`l'enumerazione ${t} non ha una variante "${modello.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, modello);
+          this.errore(`l'enumerazione ${t} non ha una variante "${modello.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, modello, 'dante.nome-non-definito');
         const variante = def.varianti[indiceVariante];
         if (modello.nomi.length !== variante.tipi.length)
           this.errore(`la variante ${t}.${variante.nome} porta ${variante.tipi.length} valori, nel caso ne hai nominati ${modello.nomi.length}: scrivi caso ${t}.${variante.nome}(${variante.tipi.map(() => 'nome').join(', ')})`, modello);
@@ -2532,7 +2824,7 @@ class ControlloreTipi {
       this.validaTipo(dentro, nodo); return;
     }
     if (this.strutture.has(t) || this.enumerazioni.has(t)) return;
-    this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o una struttura/enumerazione definita`, nodo);
+    this.errore(`tipo sconosciuto "${t}": usa numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o una struttura/enumerazione definita`, nodo, 'dante.nome-non-definito');
   }
   tipoDi(expr, ambiente, contesto) {
     const t = this.tipoDiInterno(expr, ambiente, contesto);
@@ -2554,25 +2846,36 @@ class ControlloreTipi {
           this.errore(`"${expr.nome}" è una struttura: creala con i campi nominati, esempio ${expr.nome}(campo: valore)`, expr);
         if (this.enumerazioni.has(expr.nome))
           this.errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.${this.enumerazioni.get(expr.nome).varianti[0].nome}`, expr);
-        this.errore(`la variabile "${expr.nome}" non esiste: l'hai creata prima di usarla?`, expr);
+        this.errore(`la variabile "${expr.nome}" non esiste: l'hai creata prima di usarla?`, expr, 'dante.nome-non-definito');
         break;
       }
       case 'dizionario': {
         if (!expr.coppie.length) {
-          expr.tipoChiave = this.nuovaMeta(expr, 'chiave di dizionario vuoto');
+          expr.tipoChiave = this.nuovaMeta(expr, 'chiave di dizionario vuoto', DOMINIO_CHIAVE);
           expr.tipoValore = this.nuovaMeta(expr, 'valore di dizionario vuoto');
           return `dizionario[${expr.tipoChiave}, ${expr.tipoValore}]`;
         }
         let chiave = null, valore = null;
+        const chiaviLetterali = new Set();
         for (const coppia of expr.coppie) {
+          // chiave letterale ripetuta: errore statico, non ultima-vince
+          // in silenzio (A13); chiavi calcolate duplicate restano runtime
+          if (coppia.chiave.tipo === 'letterale' && coppia.chiave.valore !== null) {
+            const impronta = `${typeof coppia.chiave.valore}:${coppia.chiave.valore}`;
+            if (chiaviLetterali.has(impronta))
+              this.errore(`chiave duplicata nel dizionario: ${JSON.stringify(coppia.chiave.valore)} è già presente, ogni chiave si scrive una volta sola`, coppia.chiave);
+            chiaviLetterali.add(impronta);
+          }
           const tc = this.tipoDi(coppia.chiave, ambiente, contesto);
           const tv = this.tipoDi(coppia.valore, ambiente, contesto);
           if (!TIPI_BASE.has(tc) && !eMeta(tc))
             this.errore(`la chiave di un dizionario deve essere testo, numero o booleano, non ${this.mostraTipo(tc)}`, coppia.chiave);
-          if (eMeta(tc))
+          if (eMeta(tc)) {
+            this.vincolaDominio(tc, DOMINIO_CHIAVE, coppia.chiave);
             this.obbligazione(coppia.chiave,
               'la chiave di un dizionario deve essere testo, numero o booleano: il tipo di questa chiave non è determinato, annota il contenitore da cui viene',
               (c) => TIPI_BASE.has(c.zonka(tc)));
+          }
           chiave = chiave === null ? tc : this.joinTipi(chiave, tc, expr, 'chiavi di dizionario');
           if (!chiave) this.errore('dizionario con chiavi di tipi misti: un dizionario ha un solo tipo di chiave', expr);
           valore = valore === null ? tv : this.joinTipi(valore, tv, expr, 'valori di dizionario');
@@ -2589,7 +2892,7 @@ class ControlloreTipi {
           const def = this.enumerazioni.get(expr.oggetto.nome);
           const indice = def.varianti.findIndex((v) => v.nome === expr.campo);
           if (indice < 0)
-            this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.campo}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr);
+            this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.campo}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr, 'dante.nome-non-definito');
           if (def.varianti[indice].tipi.length)
             this.errore(`la variante ${expr.oggetto.nome}.${expr.campo} porta ${def.varianti[indice].tipi.length} valori: scrivi ${expr.oggetto.nome}.${expr.campo}(...)`, expr);
           expr.varianteInfo = { nomeTipo: expr.oggetto.nome, variante: expr.campo, indice };
@@ -2617,7 +2920,7 @@ class ControlloreTipi {
           this.errore(`puoi leggere un campo solo da una struttura, non da ${this.mostraTipo(tOggetto)}`, expr);
         const indice = def.campi.findIndex((c) => c.nome === expr.campo);
         if (indice < 0)
-          this.errore(`la struttura ${tOggetto} non ha un campo "${expr.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, expr);
+          this.errore(`la struttura ${tOggetto} non ha un campo "${expr.campo}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, expr, 'dante.nome-non-definito');
         expr.indiceCampo = indice;
         expr.nomeTipoStruttura = tOggetto;
         return def.campi[indice].tipo;
@@ -2820,7 +3123,7 @@ class ControlloreTipi {
       const def = this.enumerazioni.get(expr.oggetto.nome);
       const indice = def.varianti.findIndex((v) => v.nome === expr.variante);
       if (indice < 0)
-        this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr);
+        this.errore(`l'enumerazione ${expr.oggetto.nome} non ha una variante "${expr.variante}" (varianti: ${def.varianti.map((v) => v.nome).join(', ')})`, expr, 'dante.nome-non-definito');
       const variante = def.varianti[indice];
       if (expr.argomenti.length !== variante.tipi.length)
         this.errore(`la variante ${expr.oggetto.nome}.${variante.nome} vuole ${variante.tipi.length} valori (${variante.tipi.join(', ') || 'nessuno'}), ne hai dati ${expr.argomenti.length}`, expr);
@@ -2843,7 +3146,7 @@ class ControlloreTipi {
           this.errore(`campo "${arg.nome}" dato due volte per ${expr.nome}`, arg);
         const campo = def.campi.find((c) => c.nome === arg.nome);
         if (!campo)
-          this.errore(`la struttura ${expr.nome} non ha un campo "${arg.nome}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, arg);
+          this.errore(`la struttura ${expr.nome} non ha un campo "${arg.nome}" (campi: ${def.campi.map((c) => c.nome).join(', ') || 'nessuno'})`, arg, 'dante.nome-non-definito');
         const t = this.tipoDi(arg.valore, ambiente, contesto);
         if (!this.assegnabile(campo.tipo, t, arg.valore, `campo "${arg.nome}" di ${expr.nome}`))
           this.errore(`campo "${arg.nome}" di ${expr.nome}: serve ${campo.tipo}, hai dato ${this.mostraTipo(t)}`, arg.valore);
@@ -2871,7 +3174,7 @@ class ControlloreTipi {
         arity(firmaP.argomenti.length);
         tipiArg.forEach((t, i) => {
           if (!this.assegnabile(firmaP.argomenti[i], t, expr.argomenti[i], `argomento di "${nome.replace(/^_/, '')}"`))
-            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${this.mostraTipo(t)}`, expr);
+            this.errore(`argomento ${i + 1} di "${nome.replace(/^_/, '')}": serve ${firmaP.argomenti[i]}, hai dato ${this.mostraTipo(t)}`, expr.argomenti[i]);
         });
         return firmaP.restituisce;
       }
@@ -2884,15 +3187,16 @@ class ControlloreTipi {
           tipoLista = `lista[${elemento}]`;
         }
         if (!eLista(tipoLista))
-          this.errore(`"${nome.slice(1)}" vuole una lista, non ${this.mostraTipo(tipiArg[0])}`, expr);
+          this.errore(`"${nome.slice(1)}" vuole una lista, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
         const elemento = dentroLista(tipoLista);
         if (nome === '_ordina') {
+          if (eMeta(elemento)) this.vincolaDominio(elemento, DOMINIO_ORDINABILE, expr);
           if (contieneMeta(elemento))
             this.obbligazione(expr,
               `"ordina" ordina liste di numeri o di testi: annota la lista, esempio x: lista[numero] = []`,
               (c) => ['numero', 'testo'].includes(c.zonka(elemento)));
           else if (!['numero', 'testo'].includes(elemento))
-            this.errore(`"ordina" ordina liste di numeri o di testi, non ${this.mostraTipo(tipoLista)}`, expr);
+            this.errore(`"ordina" ordina liste di numeri o di testi, non ${this.mostraTipo(tipoLista)}`, expr.argomenti[0]);
         }
         if (nome === '_primo' || nome === '_ultimo')
           return eForse(elemento) && !contieneMeta(elemento) ? elemento : `forse ${elemento}`;
@@ -2907,7 +3211,7 @@ class ControlloreTipi {
               'lunghezza() vuole una lista, un testo o un dizionario: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
               (c) => { const z = c.zonka(t); return eLista(z) || eDizionario(z) || z === 'testo'; });
           else if (!eLista(t) && !eDizionario(t) && t !== 'testo')
-            this.errore(`lunghezza() vuole una lista, un testo o un dizionario, non ${this.mostraTipo(t)}`, expr);
+            this.errore(`lunghezza() vuole una lista, un testo o un dizionario, non ${this.mostraTipo(t)}`, expr.argomenti[0]);
           return 'numero';
         }
         case 'successo':
@@ -2920,35 +3224,35 @@ class ControlloreTipi {
         case 'errore':
           arity(1);
           if (!this.assegnabile('testo', tipiArg[0], expr.argomenti[0], 'messaggio di errore()'))
-            this.errore(`errore() vuole un messaggio di testo, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`errore() vuole un messaggio di testo, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           return `esito[${this.nuovaMeta(expr, 'valore di successo')}]`;
         case 'chiavi': {
           arity(1);
           let t = tipiArg[0];
           if (eMeta(t)) {
-            const chiave = this.nuovaMeta(expr, 'chiave di dizionario');
+            const chiave = this.nuovaMeta(expr, 'chiave di dizionario', DOMINIO_CHIAVE);
             const valore = this.nuovaMeta(expr, 'valore di dizionario');
             this.legaMeta(t, `dizionario[${chiave}, ${valore}]`, expr, 'chiavi()');
             t = `dizionario[${chiave}, ${valore}]`;
           }
           if (!eDizionario(t))
-            this.errore(`chiavi() vuole un dizionario, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`chiavi() vuole un dizionario, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           return `lista[${partiDizionario(t)[0]}]`;
         }
         case 'contiene': case 'rimuovi': {
           arity(2);
           let t = tipiArg[0];
           if (eMeta(t)) {
-            const chiave = this.nuovaMeta(expr, 'chiave di dizionario');
+            const chiave = this.nuovaMeta(expr, 'chiave di dizionario', DOMINIO_CHIAVE);
             const valore = this.nuovaMeta(expr, 'valore di dizionario');
             this.legaMeta(t, `dizionario[${chiave}, ${valore}]`, expr, `${nome}()`);
             t = `dizionario[${chiave}, ${valore}]`;
           }
           if (!eDizionario(t))
-            this.errore(`${nome}() vuole un dizionario come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`${nome}() vuole un dizionario come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           const chiave = partiDizionario(t)[0];
           if (!this.uguaglia(chiave, tipiArg[1], expr.argomenti[1], `chiave di ${nome}()`))
-            this.errore(`${nome}(): la chiave deve essere ${this.mostraTipo(chiave)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr);
+            this.errore(`${nome}(): la chiave deve essere ${this.mostraTipo(chiave)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr.argomenti[1]);
           return 'booleano';
         }
         case 'aggiungi': {
@@ -2960,10 +3264,10 @@ class ControlloreTipi {
             tipoLista = `lista[${elemento}]`;
           }
           if (!eLista(tipoLista))
-            this.errore(`aggiungi() vuole una lista come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`aggiungi() vuole una lista come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           const elemento = dentroLista(tipoLista);
           if (!this.assegnabile(elemento, tipiArg[1], expr.argomenti[1], 'elemento aggiunto con aggiungi()'))
-            this.errore(`la lista è di tipo ${this.mostraTipo(tipoLista)}, non puoi aggiungerci un ${this.mostraTipo(tipiArg[1])}`, expr);
+            this.errore(`la lista è di tipo ${this.mostraTipo(tipoLista)}, non puoi aggiungerci un ${this.mostraTipo(tipiArg[1])}`, expr.argomenti[1]);
           return tipoLista;
         }
         case 'numero': {
@@ -2974,7 +3278,7 @@ class ControlloreTipi {
               'numero() converte un testo in numero: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
               (c) => ['testo', 'numero'].includes(c.zonka(t)));
           else if (t !== 'testo' && t !== 'numero')
-            this.errore(`numero() converte un testo in numero, non ${t}`, expr);
+            this.errore(`numero() converte un testo in numero, non ${t}`, expr.argomenti[0]);
           return 'numero';
         }
         case 'testo': {
@@ -2985,19 +3289,20 @@ class ControlloreTipi {
               'testo() converte numero, testo o booleano: il tipo di questo valore non è determinato, annota il contenitore da cui viene',
               (c) => ['numero', 'testo', 'booleano'].includes(c.zonka(t)));
           else if (!['numero', 'testo', 'booleano'].includes(t))
-            this.errore(`testo() converte numero, testo o booleano, non ${t}`, expr);
+            this.errore(`testo() converte numero, testo o booleano, non ${t}`, expr.argomenti[0]);
           return 'testo';
         }
         case 'casuale':
           arity(2);
-          if (!this.assegnabile('numero', tipiArg[0], expr.argomenti[0], 'minimo di casuale()') ||
-              !this.assegnabile('numero', tipiArg[1], expr.argomenti[1], 'massimo di casuale()'))
-            this.errore(`casuale() vuole due numeri (minimo e massimo), non ${this.mostraTipo(tipiArg[0])} e ${this.mostraTipo(tipiArg[1])}`, expr);
+          if (!this.assegnabile('numero', tipiArg[0], expr.argomenti[0], 'minimo di casuale()'))
+            this.errore(`casuale() vuole due numeri (minimo e massimo), non ${this.mostraTipo(tipiArg[0])} e ${this.mostraTipo(tipiArg[1])}`, expr.argomenti[0]);
+          if (!this.assegnabile('numero', tipiArg[1], expr.argomenti[1], 'massimo di casuale()'))
+            this.errore(`casuale() vuole due numeri (minimo e massimo), non ${this.mostraTipo(tipiArg[0])} e ${this.mostraTipo(tipiArg[1])}`, expr.argomenti[1]);
           return 'numero';
         case 'arrotonda':
           arity(1);
           if (!this.assegnabile('numero', tipiArg[0], expr.argomenti[0], 'argomento di arrotonda()'))
-            this.errore(`arrotonda() vuole un numero, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`arrotonda() vuole un numero, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           return 'numero';
         case 'oppure': {
           arity(2);
@@ -3009,11 +3314,11 @@ class ControlloreTipi {
             tipoForse = `forse ${dentro}`;
           }
           if (!eForse(tipoForse))
-            this.errore(`oppure() vuole un valore "forse ..." come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr);
+            this.errore(`oppure() vuole un valore "forse ..." come primo argomento, non ${this.mostraTipo(tipiArg[0])}`, expr.argomenti[0]);
           const dentro = dentroForse(tipoForse);
           if (tipiArg[1] === 'niente') return tipoForse;
           if (!this.assegnabile(dentro, tipiArg[1], expr.argomenti[1], 'riserva di oppure()'))
-            this.errore(`oppure(): la riserva deve essere ${this.mostraTipo(dentro)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr);
+            this.errore(`oppure(): la riserva deve essere ${this.mostraTipo(dentro)}, hai dato ${this.mostraTipo(tipiArg[1])}`, expr.argomenti[1]);
           if (!contieneMeta(dentro)) return dentro;
           // forma nota (lista[α], dizionario[α, β], forse dizionario[…]):
           // il risultato condivide le stesse metavariabili, così gli usi
@@ -3046,12 +3351,12 @@ class ControlloreTipi {
     if (!firma) {
       if (ambiente.has(nome))
         this.errore(`"${nome}" è una variabile di tipo ${ambiente.get(nome)}, non una funzione`, expr);
-      this.errore(`la funzione "${nome}" non esiste: l'hai definita?`, expr);
+      this.errore(`la funzione "${nome}" non esiste: l'hai definita?`, expr, 'dante.nome-non-definito');
     }
     arity(firma.parametri.length);
     tipiArg.forEach((t, i) => {
       if (!this.assegnabile(firma.parametri[i], t, expr.argomenti[i], `argomento di "${nome}"`))
-        this.errore(`argomento ${i + 1} di "${nome}": serve ${firma.parametri[i]}, hai dato ${this.mostraTipo(t)}`, expr);
+        this.errore(`argomento ${i + 1} di "${nome}": serve ${firma.parametri[i]}, hai dato ${this.mostraTipo(t)}`, expr.argomenti[i]);
     });
     expr.firma = firma;
     return firma.restituisce;
@@ -3092,8 +3397,12 @@ function nomeTipo(v) {
   if (v && v.__dante) return v.__dante;
   return { number: 'numero', string: 'testo', boolean: 'booleano' }[typeof v] || typeof v;
 }
-// profondità massima di stampa: i valori ciclici (struttura che contiene
-// se stessa via lista) si stampano con ... invece di girare per sempre
+// profondità massima di stampa (SPECIFICA): lista/dizionario/struttura/
+// enumerazione/esito consumano un livello per i valori contenuti, il
+// forse è trasparente (qui è il valore stesso o niente); oltre 100 il
+// valore composto diventa ..., niente/booleano sempre per intero. Così
+// i valori ciclici si stampano con ... invece di girare per sempre,
+// byte a byte come nel nativo (dante_stampa_prof)
 const PROFONDITA_STAMPA = 100;
 function inTesto(v, profondita = 0) {
   if (v === null) return 'niente';
@@ -3123,19 +3432,42 @@ function confrontaTesti(a, b) {
   }
   return ca.length - cb.length;
 }
-function uguali(sx, dx, profondita = 0) {
-  // liste, dizionari e strutture: identità (stesso oggetto), come le liste
-  if (Array.isArray(sx) || Array.isArray(dx)) return sx === dx;
-  if (sx instanceof Map || dx instanceof Map) return sx === dx;
-  if (sx && sx.__dante === 'struttura' || dx && dx.__dante === 'struttura') return sx === dx;
-  if (profondita > PROFONDITA_STAMPA) return false;
-  if (sx && sx.__dante === 'enumerazione' && dx && dx.__dante === 'enumerazione')
-    return sx.tipo === dx.tipo && sx.variante === dx.variante &&
-      sx.valori.length === dx.valori.length &&
-      sx.valori.every((v, i) => uguali(v, dx.valori[i], profondita + 1));
-  if (sx && sx.__dante === 'esito' && dx && dx.__dante === 'esito')
-    return sx.riuscito === dx.riuscito && uguali(sx.valore, dx.valore, profondita + 1);
-  return sx === dx;
+function uguali(sx, dx) {
+  // liste, dizionari e strutture: identità (stesso oggetto); enumerazioni
+  // ed esiti: contenuto, a qualunque profondità (niente limite 100: B12).
+  // Visita iterativa con coppie già viste (coinduttiva): valori profondi
+  // non usano lo stack JS, sottovalori condivisi non si riesaminano in
+  // modo esponenziale e un ciclo — possibile solo attraverso liste/
+  // dizionari/strutture, confrontati per identità — termina sempre.
+  const contenitore = (v) =>
+    !!v && (v.__dante === 'enumerazione' || v.__dante === 'esito');
+  if (!contenitore(sx) && !contenitore(dx)) return sx === dx;
+  const pila = [[sx, dx]];
+  const visitate = new Map(); // oggetto sx -> Set di oggetti dx
+  while (pila.length) {
+    const [a, b] = pila.pop();
+    if (a === b) continue;
+    const aEnum = !!a && a.__dante === 'enumerazione';
+    const bEnum = !!b && b.__dante === 'enumerazione';
+    const aEsito = !!a && a.__dante === 'esito';
+    const bEsito = !!b && b.__dante === 'esito';
+    if (!aEnum && !aEsito && !bEnum && !bEsito) {
+      if (a !== b) return false;
+      continue;
+    }
+    if (aEnum !== bEnum || aEsito !== bEsito) return false;
+    if (aEnum && (a.tipo !== b.tipo || a.variante !== b.variante ||
+        a.valori.length !== b.valori.length)) return false;
+    if (aEsito && a.riuscito !== b.riuscito) return false;
+    let visti = visitate.get(a);
+    if (!visti) { visti = new Set(); visitate.set(a, visti); }
+    if (visti.has(b)) continue;
+    visti.add(b);
+    if (aEnum)
+      for (let i = 0; i < a.valori.length; i++) pila.push([a.valori[i], b.valori[i]]);
+    else pila.push([a.valore, b.valore]);
+  }
+  return true;
 }
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
@@ -3213,6 +3545,16 @@ class Ambiente {
 // (src/backend-c.js); gli errori di file sono valori esito, mai eccezioni.
 // Nel browser (playground) il file system non c'è: le funzioni su file
 // restituiscono esito di errore, le altre funzionano.
+// Confine di input (C-09): il testo Dante è UTF-8 valido senza NUL.
+// Byte che arrivano da file/stdin (e, in futuro, argomenti) si decodificano
+// come TextDecoder non fatale: ogni sequenza UTF-8 invalida o troncata
+// diventa U+FFFD secondo le regole WHATWG, e anche il byte NUL diventa
+// U+FFFD invece di troncare. Il runtime C fa lo stesso
+// (dante_testo_sanitizzato). ignoreBOM: un BOM resta U+FEFF, come prima.
+function decodificaTestoInput(byte) {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(byte)
+    .replaceAll('\0', '\uFFFD');
+}
 function fsNode() {
   try { return require('fs'); } catch { return null; }
 }
@@ -3239,7 +3581,7 @@ function primitiveLibreria() {
   return {
     _leggi_file: (percorso) => {
       if (!fs) return errore(`non riesco a leggere il file "${percorso}"`);
-      try { return successo(fs.readFileSync(percorso, 'utf8')); }
+      try { return successo(decodificaTestoInput(fs.readFileSync(percorso))); }
       catch { return errore(`non riesco a leggere il file "${percorso}"`); }
     },
     _scrivi_file: (percorso, contenuto) => {
@@ -3256,7 +3598,11 @@ function primitiveLibreria() {
     _elenca_cartella: (percorso) => {
       if (!fs) return errore(`non riesco a elencare la cartella "${percorso}"`);
       try {
-        return successo(fs.readdirSync(percorso).sort(confrontaTesti));
+        // nomi non UTF-8: Node li decodifica già con U+FFFD, come il
+        // sanitizzatore C su d_name; il NUL nei nomi è impossibile
+        return successo(fs.readdirSync(percorso)
+          .map((nome) => nome.replaceAll('\0', '\uFFFD'))
+          .sort(confrontaTesti));
       } catch { return errore(`non riesco a elencare la cartella "${percorso}"`); }
     },
     _crea_cartella: (percorso) => {
@@ -3317,6 +3663,10 @@ function primitiveLibreria() {
   };
 }
 
+// Limite di passi dell'interprete (C-14): default invariato, configurabile
+// con opzioni.limitePassi (la CLI lo legge da DANTE_LIMITE_PASSI; 0 =
+// nessun limite). Il playground non passa l'opzione: default. Il nativo
+// non ha nessun limite di passi.
 const LIMITE_PASSI = 2000000;
 const LIMITE_PROFONDITA = 1000;
 
@@ -3325,6 +3675,9 @@ class Interprete {
     this.scrivi = opzioni.scrivi || ((testo) => console.log(testo));
     this.chiedi = opzioni.chiedi || (() => '');
     this.passi = 0;
+    this.limitePassi = opzioni.limitePassi === undefined
+      ? LIMITE_PASSI
+      : opzioni.limitePassi === 0 ? Infinity : opzioni.limitePassi;
     this.profondita = 0;
     this.globale = new Ambiente(null, true);
     this.traccia = opzioni.traccia || null; // 0.7: --traccia (debugger minimo)
@@ -3374,8 +3727,13 @@ class Interprete {
     this.incorporate = inc;
   }
   passo(nodo) {
-    if (++this.passi > LIMITE_PASSI)
-      throw new ErroreDante('il programma gira da troppo tempo: forse un ciclo non finisce mai?', nodo && nodo.span);
+    if (++this.passi > this.limitePassi)
+      throw new ErroreDante(
+        `limite di passi dell'interprete superato (${this.limitePassi} passi): ` +
+        'è un limite dell\'interprete, non necessariamente un ciclo infinito; ' +
+        'alzalo con DANTE_LIMITE_PASSI=<n> (0 = nessun limite) oppure ' +
+        'compila in nativo con "dante costruisci"',
+        nodo && nodo.span);
   }
   eseguiIstruzioni(istruzioni) {
     if (istruzioni.definizioni) this.definizioni = istruzioni.definizioni;
@@ -3640,6 +3998,7 @@ function eseguiDante(sorgente, opzioni = {}) {
     scrivi: opzioni.scrivi || ((t) => righe.push(t)),
     chiedi: opzioni.chiedi || (() => ''),
     traccia: opzioni.traccia || null,
+    limitePassi: opzioni.limitePassi,
   });
   interprete.eseguiIstruzioni(istruzioni);
   return righe;
@@ -3647,6 +4006,7 @@ function eseguiDante(sorgente, opzioni = {}) {
 
 module.exports = {
   Interprete, eseguiDante, inTesto, nomeTipo, valorePredefinito, raccogliSlot,
+  decodificaTestoInput,
   LIMITE_PASSI, LIMITE_PROFONDITA,
 };
 
@@ -4147,7 +4507,7 @@ class GeneratoreFunzione {
           const scrutinee = this.leggi(slot, istr.tipoValore, span);
           assegnaCattura(nome, {
             temp: this.emetti('variante_valore', {
-              indiceValore: i,
+              indiceValore: i, indiceVariante: modello.indiceVariante,
               operandi: [scrutinee.temp], tipiOperandi: [scrutinee.tipo],
               tipo: modello.tipiValori[i], span,
             }),
@@ -4462,10 +4822,204 @@ function definizioniIR(programma) {
     enumerazioni: new Map((def.enumerazioni || []).map((e) => [e.nome, e])),
   };
 }
-function verificaIR(programma) {
-  const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null); };
-  if (!programma || !Array.isArray(programma.funzioni) || !programma.funzioni.length)
+// Validazione strutturale (A12): IR costruita/mutata a mano con campi
+// mancanti o di tipo sbagliato deve dare ErroreDante italiano, mai un
+// TypeError JS. Qui solo la forma e gli invarianti dichiarativi
+// (principale unica senza parametri, definizioni senza duplicati,
+// niente cicli diretti di tipi); tipi e flusso restano sotto. La forma
+// copre anche tutto cio' che il backend C interpola senza escape
+// (temporanei, etichette di blocco, riga/colonna degli span) o come
+// letterale C (domanda di chiedi, costanti testo, nomi): senza, una IR
+// a mano via API generava C invalido o iniettabile. I nomi di
+// funzione/slot/tipo sono gia' codificati dal backend (nomeC) o
+// confrontati con le definizioni, ma NUL/surrogati solitari li
+// renderebbero letterali C invalidi: rifiutati qui.
+// testo rappresentabile come letterale C: niente NUL (troncherebbe)
+// e niente surrogati solitari (JSON.stringify li emette come \ud800,
+// escape universale invalido in C). Usato anche dal backend per nomeFile.
+function testoSicuroIR(v) {
+  if (typeof v !== 'string' || v.includes('\0')) return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    // C0 senza escape C valido (JSON.stringify emette \u0001, che gcc
+    // rifiuta): ammessi solo \b \t \n \f \r
+    if (c < 0x20 && ![8, 9, 10, 12, 13].includes(c)) return false;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = v.charCodeAt(i + 1);
+      if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+  }
+  return true;
+}
+function validaStrutturaIR(programma, errore) {
+  const oggetto = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const stringa = (v) => typeof v === 'string' && v.length > 0;
+  const nomeSicuro = (v) => stringa(v) && testoSicuroIR(v);
+  // formati reali generati dal frontend: temporanei %tN, blocchi
+  // "ingresso" oppure "<base[.segmento]>.N" (se.vero.3, e.fine.12);
+  // per IR a mano anche un identificatore semplice (etichetta C sicura)
+  const temporaneo = (v) => typeof v === 'string' && /^%t\d+$/.test(v);
+  const nomeBlocco = (v) => typeof v === 'string' &&
+    /^([A-Za-z_][A-Za-z0-9_]*|[a-z]+(\.[a-z]+)*\.\d+)$/.test(v);
+  const interoNonNegativo = (v) => Number.isInteger(v) && v >= 0 && v <= 2147483647;
+  // span (dove presente): riga/colonna e affini interi >= 0, nomeFile
+  // testo sicuro o null; finiscono interpolati nel C (posizione, #line)
+  const validaSpan = (span, dove) => {
+    if (span === undefined || span === null) return;
+    if (!oggetto(span)) errore(`struttura malformata: span di ${dove} non è un oggetto`);
+    for (const campo of ['riga', 'colonna', 'fineRiga', 'fineColonna', 'inizio', 'fine'])
+      if (span[campo] !== undefined && !interoNonNegativo(span[campo]))
+        errore(`struttura malformata: span di ${dove} con "${campo}" non intero >= 0`);
+    if (span.nomeFile !== undefined && span.nomeFile !== null &&
+        !testoSicuroIR(span.nomeFile))
+      errore(`struttura malformata: span di ${dove} con "nomeFile" non testuale sicuro`);
+  };
+  if (!oggetto(programma)) errore('struttura malformata: atteso un oggetto programma');
+  if (!Array.isArray(programma.funzioni) || !programma.funzioni.length)
     errore('nessuna funzione');
+  if (!Array.isArray(programma.globali))
+    errore('struttura malformata: "globali" deve essere una lista (anche vuota)');
+  for (const g of programma.globali || [])
+    if (!oggetto(g) || !nomeSicuro(g.nome) || !stringa(g.tipo))
+      errore('struttura malformata: variabile globale senza nome/tipo testuali');
+  const def = programma.definizioni === undefined
+    ? { strutture: [], enumerazioni: [] } : programma.definizioni;
+  if (!oggetto(def) ||
+      (def.strutture !== undefined && !Array.isArray(def.strutture)) ||
+      (def.enumerazioni !== undefined && !Array.isArray(def.enumerazioni)))
+    errore('struttura malformata: "definizioni" con liste strutture/enumerazioni');
+  const nomiTipi = new Set();
+  const archi = new Map(); // tipo -> tipi contenuti direttamente (default infinito)
+  for (const s of def.strutture || []) {
+    if (!oggetto(s) || !nomeSicuro(s.nome) || !Array.isArray(s.campi))
+      errore('struttura malformata: definizione di struttura senza nome/campi');
+    if (nomiTipi.has(s.nome)) errore(`definizione del tipo "${s.nome}" duplicata`);
+    nomiTipi.add(s.nome);
+    const campi = new Set();
+    for (const c of s.campi) {
+      if (!oggetto(c) || !nomeSicuro(c.nome) || !stringa(c.tipo))
+        errore(`struttura malformata: campo di "${s.nome}" senza nome/tipo testuali`);
+      if (campi.has(c.nome)) errore(`campo "${c.nome}" duplicato nella struttura "${s.nome}"`);
+      campi.add(c.nome);
+    }
+    archi.set(s.nome, s.campi.map((c) => c.tipo));
+  }
+  for (const e of def.enumerazioni || []) {
+    if (!oggetto(e) || !nomeSicuro(e.nome) || !Array.isArray(e.varianti))
+      errore('struttura malformata: definizione di enumerazione senza nome/varianti');
+    if (nomiTipi.has(e.nome)) errore(`definizione del tipo "${e.nome}" duplicata`);
+    nomiTipi.add(e.nome);
+    if (!e.varianti.length) errore(`enumerazione "${e.nome}" senza varianti`);
+    const varianti = new Set();
+    for (const v of e.varianti) {
+      if (!oggetto(v) || !nomeSicuro(v.nome) || !Array.isArray(v.tipi) ||
+          !v.tipi.every(stringa))
+        errore(`struttura malformata: variante di "${e.nome}" senza nome/tipi testuali`);
+      if (varianti.has(v.nome)) errore(`variante "${v.nome}" duplicata nella enumerazione "${e.nome}"`);
+      varianti.add(v.nome);
+    }
+    archi.set(e.nome, e.varianti[0].tipi);
+  }
+  // ciclo diretto struttura/enumerazione: valore predefinito infinito
+  const stato = new Map();
+  const visita = (nome, percorso) => {
+    if (stato.get(nome) === 2) return;
+    if (stato.get(nome) === 1)
+      errore(`tipo ricorsivo diretto (${[...percorso, nome].join(' contiene ')}): passa da forse/lista/dizionario`);
+    stato.set(nome, 1);
+    for (const vicino of archi.get(nome) || [])
+      if (archi.has(vicino)) visita(vicino, [...percorso, nome]);
+    stato.set(nome, 2);
+  };
+  for (const nome of archi.keys()) visita(nome, []);
+  let principali = 0;
+  for (const fn of programma.funzioni) {
+    if (!oggetto(fn) || !nomeSicuro(fn.nome) || !Array.isArray(fn.parametri) ||
+        !stringa(fn.tipoRestituito) || !Array.isArray(fn.locali) ||
+        !Array.isArray(fn.blocchi) || !fn.blocchi.length)
+      errore('struttura malformata: funzione senza nome/parametri/tipoRestituito/locali/blocchi');
+    validaSpan(fn.span, `funzione "${fn.nome}"`);
+    const parametri = new Set();
+    for (const p of fn.parametri) {
+      if (!oggetto(p) || !nomeSicuro(p.nome) || !stringa(p.tipo))
+        errore(`struttura malformata: parametro di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+      if (parametri.has(p.nome)) errore(`parametro "${p.nome}" duplicato in "${fn.nome}"`, fn.span);
+      parametri.add(p.nome);
+    }
+    for (const l of fn.locali) {
+      if (!oggetto(l) || !nomeSicuro(l.nome) || !stringa(l.tipo))
+        errore(`struttura malformata: slot locale di "${fn.nome}" senza nome/tipo testuali`, fn.span);
+      if (l.parametro !== undefined && typeof l.parametro !== 'boolean')
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" con "parametro" non booleano`, fn.span);
+      if (l.parametro && !parametri.has(l.nome))
+        errore(`struttura malformata: slot locale "${l.nome}" di "${fn.nome}" segnato parametro ma non e' un parametro`, fn.span);
+    }
+    if (fn.principale) {
+      principali++;
+      if (fn.nome !== 'principale')
+        errore(`funzione principale con nome "${fn.nome}": deve chiamarsi "principale"`, fn.span);
+      if (fn.parametri.length)
+        errore('la funzione principale non deve avere parametri', fn.span);
+      if (fn.tipoRestituito !== 'niente')
+        errore(`la funzione principale deve restituire niente, non ${fn.tipoRestituito}`, fn.span);
+    } else if (fn.nome === 'principale') {
+      errore('funzione "principale" senza il contrassegno principale', fn.span);
+    }
+    const etichetteC = new Set();
+    for (const b of fn.blocchi) {
+      if (oggetto(b) && typeof b.nome === 'string') {
+        const etichetta = b.nome.replace(/\./g, '_');
+        if (etichetteC.has(etichetta))
+          errore(`struttura malformata: blocchi di "${fn.nome}" con la stessa etichetta C "${etichetta}"`, fn.span);
+        etichetteC.add(etichetta);
+      }
+      if (!oggetto(b) || !nomeBlocco(b.nome) || !Array.isArray(b.istruzioni))
+        errore(`struttura malformata: blocco di "${fn.nome}" senza nome valido (ingresso, base.N o identificatore) o senza istruzioni`, fn.span);
+      for (const istr of b.istruzioni) {
+        if (!oggetto(istr) || !stringa(istr.op) ||
+            !Array.isArray(istr.operandi) || !istr.operandi.every(temporaneo) ||
+            !Array.isArray(istr.tipiOperandi) || !istr.tipiOperandi.every(stringa) ||
+            (istr.risultato != null && !temporaneo(istr.risultato)) ||
+            (istr.tipo != null && !stringa(istr.tipo)))
+          errore(`struttura malformata: istruzione del blocco ${b.nome} in "${fn.nome}" senza op/operandi/tipiOperandi validi (temporanei %tN)`, fn.span);
+        validaSpan(istr.span, `istruzione ${istr.op} del blocco ${b.nome} in "${fn.nome}"`);
+        // campi interpolati nel C come letterali/indici: forma esatta
+        if (istr.op === 'chiedi' && istr.domanda !== undefined &&
+            !testoSicuroIR(istr.domanda))
+          errore(`struttura malformata: "domanda" di chiedi deve essere un testo senza NUL/surrogati solitari (o assente)`, istr.span);
+        if (istr.op === 'costante' && typeof istr.valore === 'string' &&
+            !testoSicuroIR(istr.valore))
+          errore('struttura malformata: costante testo con NUL o surrogati solitari', istr.span);
+        for (const campo of ['indiceCampo', 'indiceVariante', 'indiceValore'])
+          if (istr[campo] !== undefined && !interoNonNegativo(istr[campo]))
+            errore(`struttura malformata: "${campo}" di ${istr.op} non è un intero >= 0`, istr.span);
+      }
+      const t = b.terminatore;
+      if (t != null && (!oggetto(t) || !stringa(t.tipo) ||
+          (t.tipo === 'salto' && !nomeBlocco(t.destinazione)) ||
+          (t.tipo === 'salto_se' && (!temporaneo(t.condizione) ||
+            !nomeBlocco(t.vero) || !nomeBlocco(t.falso))) ||
+          (t.tipo === 'restituisci' && t.valore != null && !temporaneo(t.valore))))
+        errore(`struttura malformata: terminatore del blocco ${b.nome} in "${fn.nome}"`, fn.span);
+      if (t != null) validaSpan(t.span, `terminatore del blocco ${b.nome} in "${fn.nome}"`);
+    }
+  }
+  if (principali > 1) errore('più di una funzione principale');
+}
+function verificaIR(programma) {
+  try {
+    return verificaIRInterna(programma);
+  } catch (e) {
+    if (e instanceof ErroreDante) throw e;
+    // rete di sicurezza A12: mai errori JS grezzi all'utente, nemmeno
+    // da getter ostili o valori lanciati non-Error in una IR a mano
+    throw new ErroreDante('IR non valida: struttura malformata (campi mancanti, di tipo sbagliato o annidamento eccessivo)', null, null, 'dante.ir-non-valida');
+  }
+}
+function verificaIRInterna(programma) {
+  const errore = (msg, span) => { throw new ErroreDante(`IR non valida: ${msg}`, span || null, null, 'dante.ir-non-valida'); };
+  validaStrutturaIR(programma, errore);
   const firme = new Map();
   for (const fn of programma.funzioni) {
     if (firme.has(fn.nome)) errore(`funzione "${fn.nome}" duplicata`, fn.span);
@@ -4531,10 +5085,15 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
     const t = blocco.terminatore;
     if (t.tipo === 'salto') {
       if (!nomiBlocchi.has(t.destinazione)) errore(`salto a blocco inesistente "${t.destinazione}"`, t.span);
+      if (blocco.nome === 'ingresso' && t.destinazione === 'ingresso')
+        errore('salto dal blocco ingresso a se stesso', t.span);
     } else if (t.tipo === 'salto_se') {
       if (usa(t.condizione, t.span) !== 'booleano') errore('salto_se con condizione non booleana', t.span);
-      for (const d of [t.vero, t.falso])
+      for (const d of [t.vero, t.falso]) {
         if (!nomiBlocchi.has(d)) errore(`salto_se a blocco inesistente "${d}"`, t.span);
+        if (blocco.nome === 'ingresso' && d === 'ingresso')
+          errore('salto dal blocco ingresso a se stesso', t.span);
+      }
     } else if (t.tipo === 'restituisci') {
       if (fn.principale) errore('restituisci nella funzione principale', t.span);
       if (fn.tipoRestituito === 'niente') {
@@ -4542,6 +5101,8 @@ function verificaFunzione(fn, firme, globali, definizioni, errore) {
       } else {
         if (!t.valore) errore(`"${fn.nome}" deve restituire ${fn.tipoRestituito} ma il terminatore è vuoto`, t.span);
         const tv = usa(t.valore, t.span);
+        if (t.tipoValore !== undefined && t.tipoValore !== tv)
+          errore(`"${fn.nome}": tipoValore dichiarato ${t.tipoValore} ma il valore è ${tv}`, t.span);
         if (tv !== fn.tipoRestituito)
           errore(`"${fn.nome}" restituisce ${tv} invece di ${fn.tipoRestituito}`, t.span);
       }
@@ -4695,6 +5256,12 @@ function verificaIstruzione(istr, ctx) {
       risultato(istr.nomeTipo);
       const def = definizioni.strutture.get(istr.nomeTipo);
       if (!def) errore(`struttura sconosciuta "${istr.nomeTipo}"`, istr.span);
+      // i nomi dei campi devono coincidere con la definizione, in ordine
+      const nomiAttesi = def.campi.map((c) => c.nome);
+      if (!Array.isArray(istr.campi) ||
+          istr.campi.length !== nomiAttesi.length ||
+          istr.campi.some((nome, i) => nome !== nomiAttesi[i]))
+        errore(`operazione struttura ${istr.nomeTipo}: campi [${Array.isArray(istr.campi) ? istr.campi.join(', ') : '?'}] incoerenti con la definizione (campi: ${nomiAttesi.join(', ') || 'nessuno'})`, istr.span);
       arity(def.campi.length);
       def.campi.forEach((campo, i) => {
         if (campo.tipo !== tipi[i])
@@ -4819,8 +5386,13 @@ function verificaIstruzione(istr, ctx) {
     case 'variante_valore': {
       arity(1); risultato();
       const def = definizioni.enumerazioni.get(tipi[0]);
-      if (!def || !def.varianti.some((v) => v.tipi[istr.indiceValore] === istr.tipo))
-        errore(`variante_valore incoerente su ${tipi[0]}`, istr.span);
+      // indiceVariante obbligatorio (A12): senza, un indice di un'altra
+      // variante con lo stesso tipo passava in silenzio. La guardia
+      // (variante_uguale che domina) resta garantita dal frontend:
+      // vedi docs/ARCHITETTURA_COMPILATORE.md, sezione IR.
+      const variante = def && def.varianti[istr.indiceVariante];
+      if (!variante || variante.tipi[istr.indiceValore] !== istr.tipo)
+        errore(`variante_valore incoerente su ${tipi[0]}: variante ${variante ? variante.nome : '?'} valore ${istr.indiceValore} non è ${istr.tipo}`, istr.span);
       break;
     }
     case 'chiavi':
@@ -4924,7 +5496,7 @@ function stampaIR(programma) {
   return righe.join('\n').trimEnd() + '\n';
 }
 
-module.exports = { generaIR, abbassaProgramma, verificaIR, stampaIR };
+module.exports = { generaIR, abbassaProgramma, verificaIR, stampaIR, testoSicuroIR };
 
 });
 __danteDefinisci("src/backend-c.js", function (module, exports, require) {
@@ -4935,7 +5507,8 @@ __danteDefinisci("src/backend-c.js", function (module, exports, require) {
 // ritiene (dante_ritieni), chi sovrascrive o esce di scope rilascia
 // (dante_rilascia). Allocazione/riallocazione/rilascio sono centralizzati
 // in dante_alloc/dante_rialloca/dante_libera. ABI: docs/ABI.md.
-const { generaIR, verificaIR } = require('./ir.js');
+const { generaIR, verificaIR, testoSicuroIR } = require('./ir.js');
+const { ErroreDante } = require('./errori.js');
 
 const RUNTIME_C = String.raw`
 #define _POSIX_C_SOURCE 200809L
@@ -5224,6 +5797,64 @@ DANTE_RUNTIME DanteValore dante_testo_copia(const char* s) {
     strcpy(buffer, s);
     return dante_testo_prendi(buffer);
 }
+/* Confine di input (C-09): il testo Dante è UTF-8 valido senza NUL.
+   Byte da file/stdin (e, in futuro, argomenti) si decodificano come
+   TextDecoder non fatale dell'interprete (regole WHATWG): ogni sequenza
+   UTF-8 invalida o troncata diventa U+FFFD — un solo U+FFFD per la
+   parte valida massima di una sequenza troncata — e anche il byte NUL
+   diventa U+FFFD invece di troncare il testo. Le stringhe interne già
+   valide (letterali, risultati di operazioni) non passano di qui.
+   Con out NULL conta solo la lunghezza risultante. */
+DANTE_RUNTIME size_t dante_sanitizza_utf8(const unsigned char* s, size_t n,
+                                          char* out) {
+    size_t i = 0, lunghezza = 0;
+    while (i < n) {
+        unsigned char b = s[i];
+        if (b > 0 && b < 0x80) {
+            if (out) out[lunghezza] = (char)b;
+            lunghezza++; i++;
+            continue;
+        }
+        int extra; /* byte di continuazione attesi */
+        unsigned char minimo, massimo; /* intervallo del primo */
+        if (b >= 0xc2 && b <= 0xdf) { extra = 1; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xe0) { extra = 2; minimo = 0xa0; massimo = 0xbf; }
+        else if (b >= 0xe1 && b <= 0xec) { extra = 2; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xed) { extra = 2; minimo = 0x80; massimo = 0x9f; }
+        else if (b == 0xee || b == 0xef) { extra = 2; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xf0) { extra = 3; minimo = 0x90; massimo = 0xbf; }
+        else if (b >= 0xf1 && b <= 0xf3) { extra = 3; minimo = 0x80; massimo = 0xbf; }
+        else if (b == 0xf4) { extra = 3; minimo = 0x80; massimo = 0x8f; }
+        else extra = 0; /* NUL, continuazione sola, 0xc0/0xc1, 0xf5..0xff */
+        int valida = extra > 0;
+        int consumati = 1;
+        for (int k = 1; valida && k <= extra; k++) {
+            if (i + (size_t)k >= n) { consumati = (int)(n - i); valida = 0; break; }
+            unsigned char c = s[i + k];
+            unsigned char lo = k == 1 ? minimo : 0x80;
+            unsigned char hi = k == 1 ? massimo : 0xbf;
+            if (c < lo || c > hi) { consumati = k; valida = 0; break; }
+            consumati = k + 1;
+        }
+        if (valida) {
+            if (out) memcpy(out + lunghezza, s + i, (size_t)extra + 1);
+            lunghezza += (size_t)extra + 1;
+            i += (size_t)extra + 1;
+        } else {
+            if (out) memcpy(out + lunghezza, "\xef\xbf\xbd", 3);
+            lunghezza += 3;
+            i += (size_t)consumati;
+        }
+    }
+    return lunghezza;
+}
+DANTE_RUNTIME char* dante_testo_sanitizzato(const unsigned char* s, size_t n) {
+    size_t lunghezza = dante_sanitizza_utf8(s, n, NULL);
+    char* r = (char*)dante_alloc(lunghezza + 1);
+    dante_sanitizza_utf8(s, n, r);
+    r[lunghezza] = '\0';
+    return r;
+}
 DANTE_RUNTIME DanteValore dante_forse(DanteValore dentro) {
     DanteOggetto* o = dante_nuovo_oggetto(DANTE_FORSE);
     o->v.contenitore.dentro = dante_ritieni(dentro);
@@ -5372,7 +6003,19 @@ DANTE_RUNTIME void dante_carattere_stampa(char c) {
     char s[2] = { c, '\0' };
     dante_scrivi_stampa(s);
 }
+/* Profondità di stampa (SPECIFICA): lista/dizionario/struttura/
+   enumerazione/esito consumano un livello per i valori contenuti, il
+   wrapper forse è trasparente (come nell'interprete, dove forse è il
+   valore stesso o niente); oltre 100 il valore composto diventa "...",
+   mentre niente/booleano si stampano sempre per intero. */
 DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
+    if (x.tipo == DANTE_NIENTE ||
+        (x.tipo == DANTE_FORSE && !x.v.oggetto)) {
+        dante_scrivi_stampa("niente"); return;
+    }
+    if (x.tipo == DANTE_BOOLEANO) {
+        dante_scrivi_stampa(x.v.booleano ? "vero" : "falso"); return;
+    }
     if (profondita > 100) { dante_scrivi_stampa("..."); return; }
     switch (x.tipo) {
         case DANTE_NUMERO: {
@@ -5431,16 +6074,17 @@ DANTE_RUNTIME void dante_stampa_prof(DanteValore x, int profondita) {
             }
             break;
         }
-        case DANTE_FORSE:
-            if (x.v.oggetto) dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
-            else dante_scrivi_stampa("niente");
+        case DANTE_FORSE: /* trasparente: niente livello consumato */
+            dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita);
             break;
         case DANTE_ESITO:
             if (x.v.oggetto->v.contenitore.riuscito)
                 dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
             else {
+                /* il messaggio è un testo: per intero, come l'interprete */
                 dante_scrivi_stampa("errore: ");
-                dante_stampa_prof(x.v.oggetto->v.contenitore.dentro, profondita + 1);
+                dante_scrivi_stampa(
+                    x.v.oggetto->v.contenitore.dentro.v.oggetto->v.testo);
             }
             break;
         default: dante_scrivi_stampa("niente"); break;
@@ -5499,20 +6143,21 @@ DANTE_RUNTIME int dante_confronta_testi(const char* a, const char* b) {
     if (*b) return -1;
     return 0;
 }
-DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita) {
-    if (profondita > 100) return 0;
-    if (a.tipo == DANTE_FORSE || b.tipo == DANTE_FORSE) {
-        if (a.tipo == DANTE_FORSE && b.tipo == DANTE_FORSE)
-            return (!a.v.oggetto && !b.v.oggetto) ||
-                (a.v.oggetto && b.v.oggetto &&
-                 dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
-                                   b.v.oggetto->v.contenitore.dentro, profondita + 1));
-        DanteValore f = a.tipo == DANTE_FORSE ? a : b;
-        DanteValore altro = a.tipo == DANTE_FORSE ? b : a;
-        if (altro.tipo == DANTE_NIENTE) return !f.v.oggetto;
-        return f.v.oggetto &&
-            dante_uguali_prof(f.v.oggetto->v.contenitore.dentro, altro, profondita + 1);
+/* Uguaglianza (SPECIFICA, B12): liste/dizionari/strutture per identità,
+   enumerazioni/esiti per contenuto a qualunque profondità (niente limite
+   100), forse trasparente. Visita iterativa con coppie già viste
+   (coinduttiva, tabella hash sulle coppie di oggetti): valori profondi
+   non usano lo stack C, sottovalori condivisi non si riesaminano in modo
+   esponenziale e un ciclo — possibile solo attraverso liste/dizionari/
+   strutture, confrontati per identità — termina sempre. */
+DANTE_RUNTIME DanteValore dante_senza_forse(DanteValore x) {
+    while (x.tipo == DANTE_FORSE) {
+        if (!x.v.oggetto) return dante_niente();
+        x = x.v.oggetto->v.contenitore.dentro;
     }
+    return x;
+}
+DANTE_RUNTIME int dante_uguali_foglia(DanteValore a, DanteValore b) {
     if (a.tipo != b.tipo) return 0;
     switch (a.tipo) {
         case DANTE_NUMERO: return a.v.numero == b.v.numero;
@@ -5520,29 +6165,125 @@ DANTE_RUNTIME int dante_uguali_prof(DanteValore a, DanteValore b, int profondita
         case DANTE_BOOLEANO: return a.v.booleano == b.v.booleano;
         case DANTE_LISTA: case DANTE_DIZIONARIO: case DANTE_STRUTTURA:
             return a.v.oggetto == b.v.oggetto; /* identità, come le liste */
-        case DANTE_ENUMERAZIONE: {
-            DanteOggetto* oa = a.v.oggetto;
-            DanteOggetto* ob = b.v.oggetto;
-            if (strcmp(oa->v.enumerazione.nome_tipo, ob->v.enumerazione.nome_tipo) != 0 ||
-                oa->v.enumerazione.indice != ob->v.enumerazione.indice ||
-                oa->v.enumerazione.numero_valori != ob->v.enumerazione.numero_valori)
-                return 0;
-            for (size_t i = 0; i < oa->v.enumerazione.numero_valori; i++)
-                if (!dante_uguali_prof(oa->v.enumerazione.valori[i],
-                                       ob->v.enumerazione.valori[i], profondita + 1))
-                    return 0;
-            return 1;
-        }
-        case DANTE_ESITO:
-            return a.v.oggetto->v.contenitore.riuscito ==
-                       b.v.oggetto->v.contenitore.riuscito &&
-                dante_uguali_prof(a.v.oggetto->v.contenitore.dentro,
-                                  b.v.oggetto->v.contenitore.dentro, profondita + 1);
-        default: return 1;
+        default: return 1; /* niente */
     }
 }
+typedef struct { DanteValore a; DanteValore b; } DanteCoppiaValori;
+typedef struct { DanteOggetto* a; DanteOggetto* b; } DanteCoppiaOggetti;
+DANTE_RUNTIME size_t dante_hash_coppia(DanteOggetto* a, DanteOggetto* b) {
+    uintptr_t x = (uintptr_t)a >> 4;
+    uintptr_t y = (uintptr_t)b >> 4;
+    x ^= y + 0x9e3779b97f4a7c15ULL + (x << 6) + (x >> 2);
+    return (size_t)x;
+}
+/* 1 se la coppia era già visitata, altrimenti la registra e torna 0 */
+DANTE_RUNTIME int dante_coppia_visitata(DanteCoppiaOggetti** tabella,
+                                        size_t* capacita, size_t* quanti,
+                                        DanteOggetto* a, DanteOggetto* b) {
+    if (!*tabella) {
+        *capacita = 64;
+        *quanti = 0;
+        *tabella = (DanteCoppiaOggetti*)dante_alloc_array(
+            *capacita, sizeof(DanteCoppiaOggetti));
+        memset(*tabella, 0, *capacita * sizeof(DanteCoppiaOggetti));
+    }
+    if ((*quanti + 1) * 10 >= *capacita * 7) {
+        size_t nuova = *capacita * 2;
+        DanteCoppiaOggetti* cresciuta = (DanteCoppiaOggetti*)dante_alloc_array(
+            nuova, sizeof(DanteCoppiaOggetti));
+        memset(cresciuta, 0, nuova * sizeof(DanteCoppiaOggetti));
+        for (size_t i = 0; i < *capacita; i++) {
+            if (!(*tabella)[i].a) continue;
+            size_t j = dante_hash_coppia((*tabella)[i].a, (*tabella)[i].b) &
+                       (nuova - 1);
+            while (cresciuta[j].a) j = (j + 1) & (nuova - 1);
+            cresciuta[j] = (*tabella)[i];
+        }
+        dante_libera(*tabella);
+        *tabella = cresciuta;
+        *capacita = nuova;
+    }
+    size_t i = dante_hash_coppia(a, b) & (*capacita - 1);
+    while ((*tabella)[i].a) {
+        if ((*tabella)[i].a == a && (*tabella)[i].b == b) return 1;
+        i = (i + 1) & (*capacita - 1);
+    }
+    (*tabella)[i].a = a;
+    (*tabella)[i].b = b;
+    (*quanti)++;
+    return 0;
+}
 DANTE_RUNTIME int dante_uguali(DanteValore a, DanteValore b) {
-    return dante_uguali_prof(a, b, 0);
+    a = dante_senza_forse(a);
+    b = dante_senza_forse(b);
+    int a_contenitore = a.tipo == DANTE_ENUMERAZIONE || a.tipo == DANTE_ESITO;
+    int b_contenitore = b.tipo == DANTE_ENUMERAZIONE || b.tipo == DANTE_ESITO;
+    if (!a_contenitore && !b_contenitore) return dante_uguali_foglia(a, b);
+    DanteCoppiaValori locali[64];
+    DanteCoppiaValori* pila = locali;
+    size_t quanti = 0, capacita = sizeof(locali) / sizeof(locali[0]);
+    DanteCoppiaOggetti* visitate = NULL;
+    size_t capacita_visitate = 0, quanti_visitate = 0;
+    int risultato = 1;
+    pila[quanti].a = a; pila[quanti].b = b; quanti++;
+    while (quanti && risultato) {
+        DanteCoppiaValori coppia = pila[--quanti];
+        DanteValore x = dante_senza_forse(coppia.a);
+        DanteValore y = dante_senza_forse(coppia.b);
+        if (x.tipo == y.tipo && dante_e_heap(x) && x.v.oggetto == y.v.oggetto)
+            continue;
+        int x_enum = x.tipo == DANTE_ENUMERAZIONE;
+        int y_enum = y.tipo == DANTE_ENUMERAZIONE;
+        int x_esito = x.tipo == DANTE_ESITO;
+        int y_esito = y.tipo == DANTE_ESITO;
+        if (!x_enum && !x_esito && !y_enum && !y_esito) {
+            risultato = dante_uguali_foglia(x, y);
+            continue;
+        }
+        if (x_enum != y_enum || x_esito != y_esito) { risultato = 0; break; }
+        if (x_enum) {
+            DanteOggetto* ox = x.v.oggetto;
+            DanteOggetto* oy = y.v.oggetto;
+            if (strcmp(ox->v.enumerazione.nome_tipo,
+                       oy->v.enumerazione.nome_tipo) != 0 ||
+                ox->v.enumerazione.indice != oy->v.enumerazione.indice ||
+                ox->v.enumerazione.numero_valori !=
+                    oy->v.enumerazione.numero_valori) {
+                risultato = 0; break;
+            }
+        } else if (x.v.oggetto->v.contenitore.riuscito !=
+                   y.v.oggetto->v.contenitore.riuscito) {
+            risultato = 0; break;
+        }
+        if (dante_coppia_visitata(&visitate, &capacita_visitate,
+                                  &quanti_visitate, x.v.oggetto, y.v.oggetto))
+            continue;
+        size_t figli = x_enum ? x.v.oggetto->v.enumerazione.numero_valori : 1;
+        if (quanti + figli > capacita) {
+            size_t nuova = capacita;
+            while (quanti + figli > nuova) nuova *= 2;
+            DanteCoppiaValori* cresciuta = (DanteCoppiaValori*)dante_alloc_array(
+                nuova, sizeof(DanteCoppiaValori));
+            memcpy(cresciuta, pila, quanti * sizeof(DanteCoppiaValori));
+            if (pila != locali) dante_libera(pila);
+            pila = cresciuta;
+            capacita = nuova;
+        }
+        if (x_enum) {
+            for (size_t i = 0; i < figli; i++) {
+                pila[quanti].a = x.v.oggetto->v.enumerazione.valori[i];
+                pila[quanti].b = y.v.oggetto->v.enumerazione.valori[i];
+                quanti++;
+            }
+        } else {
+            pila[quanti].a = x.v.oggetto->v.contenitore.dentro;
+            pila[quanti].b = y.v.oggetto->v.contenitore.dentro;
+            quanti++;
+        }
+    }
+    if (pila != locali) dante_libera(pila);
+    dante_libera(visitate);
+    return risultato;
 }
 DANTE_RUNTIME void dante_controlla_indice(double i, double lunghezza, const char* file,
                                           int riga, int colonna) {
@@ -5825,9 +6566,15 @@ DANTE_RUNTIME DanteValore dante_casuale(DanteValore min, DanteValore max, const 
         : floor(((double)rand() / ((double)RAND_MAX + 1.0)) * intervallo);
     return dante_numero(a + r);
 }
+/* Come Math.round dell'interprete: metà verso +infinito, NaN/infiniti
+   invariati e segno dello zero conservato (arrotonda(-0.5) è -0,
+   osservabile con potenza(x, -1) = -Infinity). */
 DANTE_RUNTIME DanteValore dante_arrotonda(DanteValore x) {
-    double f = floor(x.v.numero);
-    return dante_numero(x.v.numero - f >= 0.5 ? f + 1 : f);
+    double v = x.v.numero;
+    if (!isfinite(v) || v == 0) return dante_numero(v);
+    double f = floor(v);
+    double r = v - f >= 0.5 ? f + 1 : f;
+    return dante_numero(r == 0 && v < 0 ? -0.0 : r);
 }
 DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
     if (domanda[0]) { printf("%s ", domanda); fflush(stdout); }
@@ -5842,8 +6589,9 @@ DANTE_RUNTIME DanteValore dante_chiedi(const char* domanda) {
         r[lunghezza++] = (char)c;
     }
     if (lunghezza && r[lunghezza - 1] == '\r') lunghezza--;
-    r[lunghezza] = '\0';
-    return dante_testo_prendi(r);
+    char* pulito = dante_testo_sanitizzato((const unsigned char*)r, lunghezza);
+    dante_libera(r);
+    return dante_testo_prendi(pulito);
 }
 /* --- libreria standard (0.8): primitive _nome, avvolte dai moduli in libreria/.
    Stessa semantica dell'interprete; gli errori di file sono esito. --- */
@@ -5885,8 +6633,10 @@ DANTE_RUNTIME DanteValore dante_leggi_file(DanteValore percorso) {
         dante_libera(buffer);
         return dante_esito_errore_file("non riesco a leggere il file \"", p);
     }
-    buffer[lunghezza] = '\0';
-    DanteValore testo = dante_testo_prendi(buffer);
+    char* pulito = dante_testo_sanitizzato(
+        (const unsigned char*)buffer, lunghezza);
+    dante_libera(buffer);
+    DanteValore testo = dante_testo_prendi(pulito);
     DanteValore r = dante_esito_successo(testo);
     dante_rilascia(testo);
     return r;
@@ -5934,8 +6684,8 @@ DANTE_RUNTIME DanteValore dante_elenca_cartella(DanteValore percorso) {
             capacita = capacita ? capacita * 2 : 16;
             nomi = (char**)dante_rialloca_array(nomi, capacita, sizeof(char*));
         }
-        nomi[quanti] = (char*)dante_alloc(strlen(voce->d_name) + 1);
-        strcpy(nomi[quanti], voce->d_name);
+        nomi[quanti] = dante_testo_sanitizzato(
+            (const unsigned char*)voce->d_name, strlen(voce->d_name));
         quanti++;
     }
     closedir(d);
@@ -6112,13 +6862,21 @@ DANTE_RUNTIME DanteValore dante_coseno(DanteValore x) { return dante_numero(cos(
 DANTE_RUNTIME DanteValore dante_potenza(DanteValore a, DanteValore b) {
     return dante_numero(pow(a.v.numero, b.v.numero));
 }
+/* Come Math.min/Math.max dell'interprete: NaN si propaga e tra -0 e
+   +0 il minimo è -0, il massimo è +0, in qualunque ordine. */
 DANTE_RUNTIME DanteValore dante_minimo(DanteValore a, DanteValore b) {
-    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
-    return dante_numero(a.v.numero < b.v.numero ? a.v.numero : b.v.numero);
+    double x = a.v.numero, y = b.v.numero;
+    if (isnan(x) || isnan(y)) return dante_numero(NAN);
+    if (x == 0 && y == 0)
+        return dante_numero(signbit(x) || signbit(y) ? -0.0 : 0.0);
+    return dante_numero(x < y ? x : y);
 }
 DANTE_RUNTIME DanteValore dante_massimo(DanteValore a, DanteValore b) {
-    if (isnan(a.v.numero) || isnan(b.v.numero)) return dante_numero(NAN);
-    return dante_numero(a.v.numero > b.v.numero ? a.v.numero : b.v.numero);
+    double x = a.v.numero, y = b.v.numero;
+    if (isnan(x) || isnan(y)) return dante_numero(NAN);
+    if (x == 0 && y == 0)
+        return dante_numero(signbit(x) && signbit(y) ? -0.0 : 0.0);
+    return dante_numero(x > y ? x : y);
 }
 DANTE_RUNTIME DanteValore dante_ora(void) { return dante_numero((double)time(NULL)); }
 DANTE_RUNTIME DanteValore dante_aspetta(DanteValore secondi, const char* file,
@@ -6309,7 +7067,7 @@ function istruzioneC(istr, pad, ctx) {
     case 'casuale': return decl(`dante_casuale(${ops[0]}, ${ops[1]}, ${file}, ${riga}, ${colonna})`);
     case 'arrotonda': return decl(`dante_arrotonda(${ops[0]})`);
     case 'oppure': return decl(`dante_oppure(${ops[0]}, ${ops[1]})`);
-    case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda)})`);
+    case 'chiedi': return decl(`dante_chiedi(${JSON.stringify(istr.domanda || '')})`);
     case 'lista': {
       const righe = [decl('dante_lista_vuota()')];
       for (const op of ops) righe.push(`${pad}dante_lista_aggiungi_interno(${risultato}.v.oggetto, ${op});`);
@@ -6470,16 +7228,24 @@ function funzioneC(fn, globali, opzioni = {}) {
 
 function generaCDaIR(programma, opzioni = {}) {
   verificaIR(programma);
+  // nomeFile finisce come letterale C (posizione/#line): stessa forma
+  // sicura degli span verificati, niente NUL/surrogati/non-testi
+  const nomeFile = opzioni && opzioni.nomeFile;
+  if (nomeFile !== undefined && nomeFile !== null && !testoSicuroIR(nomeFile))
+    throw new ErroreDante(
+      'nomeFile non valido per il backend C: serve un testo senza NUL o surrogati solitari',
+      null, null, 'dante.ir-non-valida');
   const prototipi = programma.funzioni
     .filter((fn) => !fn.principale)
     .map((fn) => `DANTE_RUNTIME DanteValore ${nomeC('df_', fn.nome)}(${fn.parametri.map((p) => `DanteValore ${nomeC('dp_', p.nome)}`).join(', ') || 'void'});`)
     .join('\n');
   const globali = programma.globali
-    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)}; /* ${g.tipo} */`)
+    .map((g) => `static DanteValore ${nomeC('dg_', g.nome)};`)
     .join('\n');
   const funzioni = programma.funzioni.map((fn) => funzioneC(fn, programma.globali, opzioni)).join('\n\n');
   return `/* Generato dal compilatore Dante (backend C, ABI in docs/ABI.md,
    memoria a conteggio dei riferimenti in docs/MEMORIA.md).
+   Runtime: Copyright (c) 2026 Tushi, licenza MIT (vedi LICENSE).
    Non modificare a mano: rigenera dal sorgente .dante. */
 ${RUNTIME_C}
 ${globali ? globali + '\n' : ''}${prototipi ? prototipi + '\n\n' : ''}${funzioni}
@@ -6536,6 +7302,7 @@ function testoCitato(valore) {
     if (c === '"') out += '\\"';
     else if (c === '\\') out += '\\\\';
     else if (c === '\n') out += '\\n';
+    else if (c === '\r') out += '\\r';
     else if (c === '\t') out += '\\t';
     else out += c;
   }
@@ -6639,8 +7406,22 @@ class Formattatore {
     while (this.commenti.length &&
            (limite === null || this.commenti[0].riga < limite)) {
       const c = this.commenti.shift();
-      this.emetti(livello, c.testo, c.riga, c.riga);
+      // D-23: commento in coda (codice prima sulla stessa riga) resta
+      // attaccato all'ultima riga stampata di quella riga originale
+      if (c.inCoda && this.righe.length &&
+          c.riga === this.ultimaRigaOriginale &&
+          this.righe[this.righe.length - 1] !== '') {
+        this.righe[this.righe.length - 1] += ' ' + c.testo;
+      } else this.emetti(livello, c.testo, c.riga, c.riga);
     }
+  }
+  // sostituisce l'ultima riga (graffa di chiusura) conservando un
+  // eventuale commento in coda già attaccato (D-23)
+  riscriviUltima(livello, testo) {
+    const vecchia = this.righe[this.righe.length - 1] || '';
+    const m = /\s+(#.*)$/.exec(vecchia);
+    this.righe[this.righe.length - 1] =
+      '    '.repeat(livello) + testo + (m ? ' ' + m[1] : '');
   }
   blocco(istruzioni, livello) {
     for (const istr of istruzioni) {
@@ -6697,14 +7478,12 @@ class Formattatore {
             ? `se ${espressione(ramo.condizione)}`
             : `} altrimenti se ${espressione(ramo.condizione)}`;
           if (i === 0) this.emetti(livello, `${intestazione} {`, istr.riga, istr.riga);
-          else this.righe[this.righe.length - 1] =
-            '    '.repeat(livello) + `${intestazione} {`;
+          else this.riscriviUltima(livello, `${intestazione} {`);
           this.blocco(ramo.corpo, livello + 1);
           this.emetti(livello, '}', null, ramo.corpo.fineRiga);
         });
         if (istr.altrimenti) {
-          this.righe[this.righe.length - 1] =
-            '    '.repeat(livello) + '} altrimenti {';
+          this.riscriviUltima(livello, '} altrimenti {');
           this.blocco(istr.altrimenti, livello + 1);
           this.emetti(livello, '}', null, istr.altrimenti.fineRiga);
         }
@@ -6791,13 +7570,31 @@ __danteDefinisci("src/analizza.js", function (module, exports, require) {
 // vengono seguiti: si analizza il file scritto dall'utente, non i moduli).
 // Regole: variabile-non-usata, funzione-non-usata, codice-irraggiungibile,
 // ombra (parametro/cattura che nasconde un nome esterno), nome-non-conforme
-// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo).
-// I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso").
+// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo),
+// import-non-usato (solo std/: i nomi pubblici sono noti, D-24).
+// I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso"),
+// come la variabile di un `per` e le catture di `scegli` non lette: sono
+// spesso obbligatorie per la forma del costrutto, non dimenticanze.
 const { analizzaSintassi } = require('./parser.js');
 const { creaDiagnostica } = require('./diagnostica.js');
 
-const NOME_MINUSCOLO = /^[a-zà-öø-ÿ][a-zà-öø-ÿ0-9_]*$/;
-const NOME_TIPO = /^[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9]*$/;
+const NOME_MINUSCOLO = /^\p{Ll}[\p{L}\p{M}\p{N}_]*$/u;
+const NOME_TIPO = /^\p{Lu}[\p{L}\p{M}\p{N}]*$/u;
+// nomi pubblici dei moduli std (coerenza con libreria/*.dante verificata
+// dai test in test/strumenti.js: se la stdlib cresce, aggiorna qui e in lsp.js)
+const NOMI_STD = {
+  'std/file.dante': ['leggi_file', 'scrivi_file', 'aggiungi_a_file', 'esiste',
+    'elenca_cartella', 'crea_cartella', 'rimuovi_file'],
+  'std/testo.dante': ['maiuscolo', 'minuscolo', 'taglia_spazi', 'dividi',
+    'unisci', 'contiene_testo', 'inizia_con', 'finisce_con', 'sostituisci'],
+  'std/matematica.dante': ['pi_greco', 'radice', 'potenza', 'assoluto',
+    'minimo', 'massimo', 'pavimento', 'soffitto', 'seno', 'coseno'],
+  'std/collezioni.dante': ['inverti_numeri', 'inverti_testi', 'ordina_numeri',
+    'ordina_testi', 'primo_numero', 'primo_testo', 'ultimo_numero',
+    'ultimo_testo', 'somma_numeri', 'media_numeri', 'contiene_numero',
+    'contiene_elemento'],
+  'std/tempo.dante': ['ora', 'aspetta'],
+};
 
 function analizzaDante(sorgente, nomeFile) {
   const istruzioni = analizzaSintassi(sorgente, nomeFile);
@@ -6864,13 +7661,13 @@ function analizzaAST(istruzioni, nomeFile) {
     for (const istr of corpo) {
       if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione)
         dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
-      if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, {});
+      if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, { ciclo: true });
       if (istr.tipo === 'scegli')
         for (const caso of istr.casi) {
           if (caso.modello.nome && caso.modello.nome !== '_')
-            dichiara(scope, caso.modello.nome, caso.modello, {});
+            dichiara(scope, caso.modello.nome, caso.modello, { cattura: true });
           (caso.modello.nomi || []).forEach((n) => {
-            if (n !== '_') dichiara(scope, n, caso.modello, {});
+            if (n !== '_') dichiara(scope, n, caso.modello, { cattura: true });
           });
         }
       if (istr.rami) istr.rami.forEach((r) => raccogliDichiarazioni(r.corpo, scope));
@@ -6927,9 +7724,24 @@ function analizzaAST(istruzioni, nomeFile) {
   }
 
   // un blocco "termina" se l'ultima istruzione raggiungibile restituisce/esce
+  // fermati che esce dal ciclo corrente (non da un ciclo annidato)
+  function contieneFermati(corpo) {
+    for (const istr of corpo) {
+      if (istr.tipo === 'fermati') return true;
+      if (istr.rami && istr.rami.some((r) => contieneFermati(r.corpo))) return true;
+      if (istr.altrimenti && Array.isArray(istr.altrimenti) &&
+          contieneFermati(istr.altrimenti)) return true;
+      if (istr.casi && istr.casi.some((c) => contieneFermati(c.corpo))) return true;
+    }
+    return false;
+  }
   function bloccoTermina(corpo) {
     for (const istr of corpo) {
       if (['restituisci', 'fermati', 'salta'].includes(istr.tipo)) return true;
+      // D-24: mentre vero senza fermati non esce mai normalmente
+      if (istr.tipo === 'mentre' && istr.condizione.tipo === 'letterale' &&
+          istr.condizione.valore === true && !contieneFermati(istr.corpo))
+        return true;
       if (istr.tipo === 'se' && istr.altrimenti &&
           istr.rami.every((r) => bloccoTermina(r.corpo)) &&
           bloccoTermina(istr.altrimenti)) return true;
@@ -6990,7 +7802,7 @@ function analizzaAST(istruzioni, nomeFile) {
           avviso('ombra',
             `la variabile del ciclo "${istr.variabile}" nasconde il parametro con lo stesso nome: usa un altro nome`,
             istr);
-        dichiara(scope, istr.variabile, istr, {});
+        dichiara(scope, istr.variabile, istr, { ciclo: true });
         controllaNomeScope(scope, istr.variabile, istr, 'la variabile del ciclo');
         visitaBlocco(istr.corpo, scope, chiamante);
         break;
@@ -7006,7 +7818,7 @@ function analizzaAST(istruzioni, nomeFile) {
               avviso('ombra',
                 `il nome catturato "${nome}" nasconde il parametro con lo stesso nome: usa un altro nome`,
                 caso.modello);
-            dichiara(scope, nome, caso.modello, {});
+            dichiara(scope, nome, caso.modello, { cattura: true });
             controllaNomeScope(scope, nome, caso.modello, 'il nome catturato');
           }
           visitaBlocco(caso.corpo, scope, chiamante);
@@ -7050,13 +7862,15 @@ function analizzaAST(istruzioni, nomeFile) {
   }
 
   for (const [nome, decl] of globali)
-    if (!decl.pubblica && !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
+    if (!decl.pubblica && !decl.ciclo && !decl.cattura &&
+        !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
       avviso('variabile-non-usata',
         `la variabile "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`,
         decl.nodo);
   for (const { nome: nomeFn, scope } of scopeFunzioni)
     for (const [nome, decl] of scope.dichiarazioni)
-      if (!nome.startsWith('_') && !scope.letture.has(nome))
+      if (!decl.ciclo && !decl.cattura &&
+          !nome.startsWith('_') && !scope.letture.has(nome))
         avviso('variabile-non-usata',
           decl.parametro
             ? `il parametro "${nome}" della funzione "${nomeFn}" non viene mai letto`
@@ -7072,6 +7886,21 @@ function analizzaAST(istruzioni, nomeFile) {
         nodo);
   }
 
+  // D-24: import std di cui nessun nome pubblico viene usato
+  for (const istr of istruzioni) {
+    if (istr.tipo !== 'importa') continue;
+    const percorso = istr.percorso.replace(/\\/g, '/');
+    const nomi = NOMI_STD[percorso];
+    if (!nomi) continue;
+    const usato = nomi.some((n) => chiamate.has(n) ||
+      scopeGlobale.letture.has(n) ||
+      scopeFunzioni.some(({ scope }) => scope.letture.has(n)));
+    if (!usato)
+      avviso('import-non-usato',
+        `importi "${percorso}" ma non usi nessuno dei suoi nomi (${nomi.join(', ')}): rimuovi l'import`,
+        istr);
+  }
+
   avvisi.sort((a, b) => (a.riga - b.riga) || (a.colonna - b.colonna) ||
     a.codice.localeCompare(b.codice));
   // niente doppioni (stessa regola, stesso posto: es. nome controllato 2 volte)
@@ -7079,7 +7908,7 @@ function analizzaAST(istruzioni, nomeFile) {
     JSON.stringify(a) !== JSON.stringify(avvisi[i - 1]));
 }
 
-module.exports = { analizzaDante, analizzaAST };
+module.exports = { analizzaDante, analizzaAST, NOMI_STD };
 
 });
 __danteDefinisci("src/lsp.js", function (module, exports, require) {
@@ -7126,18 +7955,48 @@ const DESCRIZIONI = {
   contiene: 'contiene(dizionario, chiave) -> booleano',
   rimuovi: 'rimuovi(dizionario, chiave) -> booleano',
   verifica: 'verifica(condizione, "messaggio") — ferma il programma se è falsa (per dante testa)',
+  // D-25: TUTTI i nomi pubblici std (coerenza con libreria/*.dante
+  // verificata dai test: se la stdlib cresce, aggiorna qui e in analizza.js)
   leggi_file: 'leggi_file(percorso) -> esito[testo] — da std/file.dante',
   scrivi_file: 'scrivi_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
+  aggiungi_a_file: 'aggiungi_a_file(percorso, contenuto) -> esito[booleano] — da std/file.dante',
   esiste: 'esiste(percorso) -> booleano — da std/file.dante',
   elenca_cartella: 'elenca_cartella(percorso) -> esito[lista[testo]] — da std/file.dante',
+  crea_cartella: 'crea_cartella(percorso) -> esito[booleano] — un livello, da std/file.dante',
+  rimuovi_file: 'rimuovi_file(percorso) -> esito[booleano] — da std/file.dante',
   maiuscolo: 'maiuscolo(testo) -> testo — da std/testo.dante',
   minuscolo: 'minuscolo(testo) -> testo — da std/testo.dante',
+  taglia_spazi: 'taglia_spazi(testo) -> testo — da std/testo.dante',
   dividi: 'dividi(testo, separatore) -> lista[testo] — da std/testo.dante',
   unisci: 'unisci(lista[testo], separatore) -> testo — da std/testo.dante',
+  contiene_testo: 'contiene_testo(testo, pezzo) -> booleano — da std/testo.dante',
+  inizia_con: 'inizia_con(testo, prefisso) -> booleano — da std/testo.dante',
+  finisce_con: 'finisce_con(testo, suffisso) -> booleano — da std/testo.dante',
+  sostituisci: 'sostituisci(testo, vecchio, nuovo) -> testo — da std/testo.dante',
+  pi_greco: 'pi_greco -> numero — costante, da std/matematica.dante',
   radice: 'radice(x) -> numero — da std/matematica.dante',
   potenza: 'potenza(base, esponente) -> numero — da std/matematica.dante',
+  assoluto: 'assoluto(x) -> numero — da std/matematica.dante',
+  minimo: 'minimo(a, b) -> numero — da std/matematica.dante',
+  massimo: 'massimo(a, b) -> numero — da std/matematica.dante',
+  pavimento: 'pavimento(x) -> numero — intero sotto, da std/matematica.dante',
+  soffitto: 'soffitto(x) -> numero — intero sopra, da std/matematica.dante',
+  seno: 'seno(angolo) -> numero — radianti, da std/matematica.dante',
+  coseno: 'coseno(angolo) -> numero — radianti, da std/matematica.dante',
+  inverti_numeri: 'inverti_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  inverti_testi: 'inverti_testi(lista[testo]) -> lista[testo] — da std/collezioni.dante',
   ordina_numeri: 'ordina_numeri(lista[numero]) -> lista[numero] — da std/collezioni.dante',
+  ordina_testi: 'ordina_testi(lista[testo]) -> lista[testo] — da std/collezioni.dante',
+  primo_numero: 'primo_numero(lista[numero]) -> forse numero — da std/collezioni.dante',
+  primo_testo: 'primo_testo(lista[testo]) -> forse testo — da std/collezioni.dante',
+  ultimo_numero: 'ultimo_numero(lista[numero]) -> forse numero — da std/collezioni.dante',
+  ultimo_testo: 'ultimo_testo(lista[testo]) -> forse testo — da std/collezioni.dante',
+  somma_numeri: 'somma_numeri(lista[numero]) -> numero — da std/collezioni.dante',
+  media_numeri: 'media_numeri(lista[numero]) -> esito[numero] — da std/collezioni.dante',
+  contiene_numero: 'contiene_numero(lista[numero], cercato) -> booleano — da std/collezioni.dante',
+  contiene_elemento: 'contiene_elemento(lista[testo], cercato) -> booleano — da std/collezioni.dante',
   ora: 'ora() -> numero — secondi Unix, da std/tempo.dante',
+  aspetta: 'aspetta(secondi) — pausa, da std/tempo.dante',
 };
 const PAROLE_COMPLETAMENTO = [
   'se', 'altrimenti', 'mentre', 'ripeti', 'volte', 'per', 'in', 'funzione',
@@ -7162,13 +8021,17 @@ function percorsoDaUri(uri) {
 
 function simboliDocumento(istruzioni) {
   const simboli = [];
-  const intervallo = (nodo, lunghezzaNome) => ({
-    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 },
+  const intervallo = (nodo, lunghezzaNome, scarto = 0) => ({
+    start: { line: (nodo.riga || 1) - 1, character: (nodo.colonna || 1) - 1 + scarto },
     end: {
       line: (nodo.riga || 1) - 1,
-      character: (nodo.colonna || 1) - 1 + (lunghezzaNome || 1),
+      character: (nodo.colonna || 1) - 1 + scarto + (lunghezzaNome || 1),
     },
   });
+  // D-25: selectionRange sul NOME dichiarato, non sulla parola chiave
+  // (nodo.colonna punta alla parola chiave: funzione/struttura/...)
+  const intervalloNome = (istr) =>
+    intervallo(istr, istr.nome.length, istr.tipo.length + 1);
   for (const istr of istruzioni) {
     if (istr.tipo === 'funzione') {
       const parametri = istr.parametri.map((p) =>
@@ -7177,15 +8040,16 @@ function simboliDocumento(istruzioni) {
         name: istr.nome, kind: 12, // Function
         detail: `funzione ${istr.nome}(${parametri})` +
           (istr.tipoRestituito ? ` -> ${istr.tipoRestituito}` : ''),
-        range: intervallo(istr, 8), selectionRange: intervallo(istr, 8),
+        range: intervallo(istr, 8 + 1 + istr.nome.length),
+        selectionRange: intervalloNome(istr),
       });
     } else if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
       const membri = istr.tipo === 'struttura' ? istr.campi : istr.varianti;
       simboli.push({
         name: istr.nome, kind: istr.tipo === 'struttura' ? 23 : 10, // Struct/Enum
         detail: istr.tipo,
-        range: intervallo(istr, istr.tipo.length),
-        selectionRange: intervallo(istr, istr.tipo.length),
+        range: intervallo(istr, istr.tipo.length + 1 + istr.nome.length),
+        selectionRange: intervalloNome(istr),
         children: membri.map((m) => ({
           name: m.nome, kind: istr.tipo === 'struttura' ? 8 : 22, // Field/EnumMember
           detail: istr.tipo === 'struttura' ? m.tipo : m.tipi.join(', '),
@@ -7253,10 +8117,12 @@ function creaServerLSP(opzioni = {}) {
     const riga = testo.split('\n')[posizione.line] || '';
     let inizio = posizione.character;
     let fine = posizione.character;
-    const carattereNome = /[A-Za-zÀ-ÖØ-öø-ÿ0-9_]/;
+    const carattereNome = /[\p{L}\p{M}\p{N}_]/u;
     while (inizio > 0 && carattereNome.test(riga[inizio - 1])) inizio--;
     while (fine < riga.length && carattereNome.test(riga[fine])) fine++;
-    return riga.slice(inizio, fine);
+    // NFC come lexer/simboli/completion: hover su un nome NFD trova
+    // il simbolo dichiarato (normalizzato NFC dal lexer)
+    return riga.slice(inizio, fine).normalize('NFC');
   }
 
   function ricevi(messaggio) {
@@ -7316,7 +8182,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.1.0' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.1.1' },
         });
         break;
       case 'initialized': break;
@@ -7433,7 +8299,7 @@ function avviaLSP(opzioni = {}) {
   process.stdin.on('end', () => process.exit(0));
 }
 
-module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri };
+module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri, DESCRIZIONI };
 
 });
 __danteDefinisci("src/cli.js", function (module, exports, require) {
@@ -7448,7 +8314,7 @@ __danteDefinisci("src/cli.js", function (module, exports, require) {
 // 2 uso sbagliato o file sorgente non trovato.
 const { ErroreDante } = require('./errori.js');
 const { controllaTipi } = require('./tipi.js');
-const { eseguiDante } = require('./interprete.js');
+const { eseguiDante, decodificaTestoInput } = require('./interprete.js');
 const { generaIR, stampaIR } = require('./ir.js');
 const { generaC } = require('./backend-c.js');
 const { formattaDante } = require('./formatta.js');
@@ -7459,8 +8325,8 @@ const {
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
 
-const VERSIONE = 'Dante 1.1.0';
-const VERSIONE_NUMERICA = '1.1.0'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.1.1';
+const VERSIONE_NUMERICA = '1.1.1'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -7475,7 +8341,7 @@ Uso:
                                                eseguibile Dante è invece consentito)
   dante testa [file.dante|cartella]            esegue i test (test/*.dante del progetto)
   dante formatta [programma.dante] [--scrivi|--verifica]
-                                               formatta (stdout, sul file, o controlla)
+                                               formatta (stdout, sul file con fine-riga LF, o controlla)
   dante analizza [programma.dante] [--json]    linter: avvisi in italiano
   dante ir programma.dante                     stampa la IR tipizzata verificata
   dante nuovo <nome>                           crea un progetto (dante.toml)
@@ -7489,6 +8355,9 @@ trovato salendo dalla cartella corrente (ingresso e dipendenze bloccate).
 Compatibilità 0.6: "dante programma.dante", --compila, --ir, --controlla,
 --versione funzionano ancora.
 Il compilatore C si sceglie con la variabile DANTE_CC (o CC), default "cc".
+DANTE_LIMITE_PASSI=<n> alza il limite di passi dell'interprete (esegui/testa;
+default 2000000, 0 = nessun limite; spazi ai bordi tollerati, valori
+oltre 2^53 clampati); il nativo non ha limite di passi.
 Codici di uscita: 0 ok, 1 errore del programma/linter/test/compilazione C,
 2 uso sbagliato o file non trovato.`;
 
@@ -7512,25 +8381,60 @@ function leggiSorgente(fs, file) {
   }
 }
 
+// DANTE_LIMITE_PASSI (C-14): intero >= 0, 0 = nessun limite; assente =
+// default dell'interprete (2 milioni). Spazi ai bordi tollerati (trim);
+// valori oltre 2^53 clampati a Number.MAX_SAFE_INTEGER (nessun limite
+// pratico, conteggio esatto). Valore invalido = uso sbagliato.
+function limitePassiDaAmbiente() {
+  const valore = process.env.DANTE_LIMITE_PASSI;
+  if (valore === undefined) return undefined;
+  if (!/^\d+$/.test(valore.trim()))
+    erroreUso(`DANTE_LIMITE_PASSI deve essere un intero >= 0 (0 = nessun limite), non "${valore}"`);
+  const n = Number(valore.trim());
+  return Number.isFinite(n) ? Math.min(n, Number.MAX_SAFE_INTEGER)
+    : Number.MAX_SAFE_INTEGER;
+}
+
+// Scrittura sincrona su stdout per l'output del programma (B13): con la
+// pipe chiusa (es. `| head`) il nativo muore di SIGPIPE (exit 141 nella
+// shell, stderr vuoto); l'interprete fa lo stesso invece di uscire 0
+// perdendo l'output in silenzio. Altri errori di scrittura (es. disco
+// pieno, /dev/full) sono ignorati, come la stdio C del nativo.
+function scriviStdout(fs, testo) {
+  const buffer = Buffer.from(testo, 'utf8');
+  let scritti = 0;
+  while (scritti < buffer.length) {
+    try {
+      scritti += fs.writeSync(1, buffer, scritti, buffer.length - scritti);
+    } catch (e) {
+      if (e.code === 'EPIPE') process.exit(141); // 128 + SIGPIPE
+      return;
+    }
+  }
+}
+
 function chiediDaTerminale(fs) {
   return (domanda) => {
-    if (domanda) process.stdout.write(domanda + ' ');
+    if (domanda) scriviStdout(fs, domanda + ' ');
     const byte = [];
     const buf = Buffer.alloc(1);
     while (fs.readSync(0, buf, 0, 1, null) > 0) {
       if (buf[0] === 10) break;
       byte.push(buf[0]);
     }
-    let riga = Buffer.from(byte).toString('utf8');
+    // stessa decodifica del nativo: UTF-8 invalido e NUL -> U+FFFD (C-09)
+    let riga = decodificaTestoInput(Buffer.from(byte));
     if (riga.endsWith('\r')) riga = riga.slice(0, -1);
     return riga;
   };
 }
 
-// se il file è in un progetto con dipendenze, verifica il blocco (offline)
+// se il file è in un progetto, verifica il blocco (offline): anche
+// senza dipendenze, un dante.blocco presente deve descrivere questo
+// progetto (niente blocco ostile/stantio ignorato in silenzio)
 function verificaProgettoDelFile(path, file) {
   const trovato = trovaManifesto(path.dirname(path.resolve(file)));
-  if (trovato && trovato.manifesto.dipendenze.length) {
+  if (trovato) {
     const risoluzione = risolviDipendenze(trovato.dir);
     verificaBlocco(trovato.dir, risoluzione);
   }
@@ -7595,7 +8499,7 @@ function verificaUscitaCostruisci(fs, file, eseguibile, fileC) {
 
 function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   const { spawnSync } = require('child_process');
-  let eseguibile = eseguibileArg || file.replace(/\.dante$/, '');
+  let eseguibile = eseguibileArg || file.replace(/\.dante$/i, '');
   if (process.platform === 'win32' && !/\.exe$/i.test(eseguibile)) eseguibile += '.exe';
   const fileC = eseguibile + '.c';
   verificaUscitaCostruisci(fs, file, eseguibile, fileC);
@@ -7667,7 +8571,7 @@ function leggiArgomenti(argv) {
 function validaUso(etichetta, extra, flagPresenti, flagConsentite, maxExtra) {
   if (extra.length > maxExtra)
     erroreUso(`argomenti in eccesso per "${etichetta}": ${extra.slice(maxExtra).join(' ')}` +
-      (etichetta === 'esegui' || etichetta.endsWith('.dante')
+      (etichetta === 'esegui' || /\.dante$/i.test(etichetta)
         ? ' (i programmi Dante non ricevono argomenti da riga di comando)'
         : ''));
   for (const f of flagPresenti)
@@ -7749,7 +8653,7 @@ function avviaCLIInterna(argv) {
     file = secondo; eseguibileArg = terzo;
     validaUso(primo, extra, flagPresenti, flagPerComando[comando],
       comando === 'costruisci' ? 2 : 1);
-  } else if (primo.endsWith('.dante')) {
+  } else if (/\.dante$/i.test(primo)) {
     comando = 'esegui'; file = primo;
     validaUso('esegui', extra, flagPresenti, flagPerComando.esegui, 0);
   } else {
@@ -7808,7 +8712,11 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'formatta') {
       const formattato = formattaDante(sorgente, file);
       if (flag.verifica) {
-        if (formattato !== sorgente) {
+        // D-14: fine-riga CRLF/CR (e BOM) non rendono un file "non
+        // formattato"; --scrivi scrive sempre LF (forma canonica)
+        const normalizzato = sorgente.replace(/^\ufeff/, '')
+          .replace(/\r\n?/g, '\n');
+        if (formattato !== normalizzato) {
           console.error(`${file} non è formattato: esegui "dante formatta --scrivi ${file}"`);
           process.exit(1);
         }
@@ -7832,8 +8740,9 @@ function avviaCLIInterna(argv) {
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,
-        scrivi: (t) => console.log(t),
+        scrivi: (t) => scriviStdout(fs, t + '\n'),
         chiedi: chiediDaTerminale(fs),
+        limitePassi: limitePassiDaAmbiente(),
         traccia: flag.traccia ? (evento) => {
           const dove = evento.file ? `${evento.file}:${evento.riga}` : `riga ${evento.riga}`;
           const cosa = evento.tipo === 'chiamata'
@@ -7901,7 +8810,7 @@ function comandoInstalla(fs, path, cartella) {
 
 function comandoTesta(fs, path, argomento) {
   let fileTest = [];
-  if (argomento && argomento.endsWith('.dante')) {
+  if (argomento && /\.dante$/i.test(argomento)) {
     fileTest = [path.resolve(argomento)];
   } else {
     const dir = argomento ? path.resolve(argomento) : process.cwd();
@@ -7920,7 +8829,7 @@ function comandoTesta(fs, path, argomento) {
     const cartellaTest = path.join(radice, 'test');
     if (fs.existsSync(cartellaTest))
       fileTest = fs.readdirSync(cartellaTest)
-        .filter((f) => f.endsWith('.dante')).sort()
+        .filter((f) => /\.dante$/i.test(f)).sort()
         .map((f) => path.join(cartellaTest, f));
     if (!fileTest.length) {
       console.error(
@@ -7939,6 +8848,7 @@ function comandoTesta(fs, path, argomento) {
         nomeFile: file,
         scrivi: (t) => output.push(t),
         chiedi: () => '',
+        limitePassi: limitePassiDaAmbiente(),
       });
       passati++;
       console.log(`PASS ${path.basename(file)}`);

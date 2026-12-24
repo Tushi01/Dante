@@ -3,13 +3,31 @@
 // vengono seguiti: si analizza il file scritto dall'utente, non i moduli).
 // Regole: variabile-non-usata, funzione-non-usata, codice-irraggiungibile,
 // ombra (parametro/cattura che nasconde un nome esterno), nome-non-conforme
-// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo).
-// I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso").
+// (variabili/funzioni in minuscolo_con_trattini, tipi in Maiuscolo),
+// import-non-usato (solo std/: i nomi pubblici sono noti, D-24).
+// I nomi che iniziano con _ sono esenti (convenzione "so che non lo uso"),
+// come la variabile di un `per` e le catture di `scegli` non lette: sono
+// spesso obbligatorie per la forma del costrutto, non dimenticanze.
 const { analizzaSintassi } = require('./parser.js');
 const { creaDiagnostica } = require('./diagnostica.js');
 
-const NOME_MINUSCOLO = /^[a-zà-öø-ÿ][a-zà-öø-ÿ0-9_]*$/;
-const NOME_TIPO = /^[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9]*$/;
+const NOME_MINUSCOLO = /^\p{Ll}[\p{L}\p{M}\p{N}_]*$/u;
+const NOME_TIPO = /^\p{Lu}[\p{L}\p{M}\p{N}]*$/u;
+// nomi pubblici dei moduli std (coerenza con libreria/*.dante verificata
+// dai test in test/strumenti.js: se la stdlib cresce, aggiorna qui e in lsp.js)
+const NOMI_STD = {
+  'std/file.dante': ['leggi_file', 'scrivi_file', 'aggiungi_a_file', 'esiste',
+    'elenca_cartella', 'crea_cartella', 'rimuovi_file'],
+  'std/testo.dante': ['maiuscolo', 'minuscolo', 'taglia_spazi', 'dividi',
+    'unisci', 'contiene_testo', 'inizia_con', 'finisce_con', 'sostituisci'],
+  'std/matematica.dante': ['pi_greco', 'radice', 'potenza', 'assoluto',
+    'minimo', 'massimo', 'pavimento', 'soffitto', 'seno', 'coseno'],
+  'std/collezioni.dante': ['inverti_numeri', 'inverti_testi', 'ordina_numeri',
+    'ordina_testi', 'primo_numero', 'primo_testo', 'ultimo_numero',
+    'ultimo_testo', 'somma_numeri', 'media_numeri', 'contiene_numero',
+    'contiene_elemento'],
+  'std/tempo.dante': ['ora', 'aspetta'],
+};
 
 function analizzaDante(sorgente, nomeFile) {
   const istruzioni = analizzaSintassi(sorgente, nomeFile);
@@ -76,13 +94,13 @@ function analizzaAST(istruzioni, nomeFile) {
     for (const istr of corpo) {
       if (istr.tipo === 'assegna' && istr.nome && !istr.destinazione)
         dichiara(scope, istr.nome, istr, { pubblica: !!istr.pubblica });
-      if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, {});
+      if (istr.tipo === 'per') dichiara(scope, istr.variabile, istr, { ciclo: true });
       if (istr.tipo === 'scegli')
         for (const caso of istr.casi) {
           if (caso.modello.nome && caso.modello.nome !== '_')
-            dichiara(scope, caso.modello.nome, caso.modello, {});
+            dichiara(scope, caso.modello.nome, caso.modello, { cattura: true });
           (caso.modello.nomi || []).forEach((n) => {
-            if (n !== '_') dichiara(scope, n, caso.modello, {});
+            if (n !== '_') dichiara(scope, n, caso.modello, { cattura: true });
           });
         }
       if (istr.rami) istr.rami.forEach((r) => raccogliDichiarazioni(r.corpo, scope));
@@ -139,9 +157,24 @@ function analizzaAST(istruzioni, nomeFile) {
   }
 
   // un blocco "termina" se l'ultima istruzione raggiungibile restituisce/esce
+  // fermati che esce dal ciclo corrente (non da un ciclo annidato)
+  function contieneFermati(corpo) {
+    for (const istr of corpo) {
+      if (istr.tipo === 'fermati') return true;
+      if (istr.rami && istr.rami.some((r) => contieneFermati(r.corpo))) return true;
+      if (istr.altrimenti && Array.isArray(istr.altrimenti) &&
+          contieneFermati(istr.altrimenti)) return true;
+      if (istr.casi && istr.casi.some((c) => contieneFermati(c.corpo))) return true;
+    }
+    return false;
+  }
   function bloccoTermina(corpo) {
     for (const istr of corpo) {
       if (['restituisci', 'fermati', 'salta'].includes(istr.tipo)) return true;
+      // D-24: mentre vero senza fermati non esce mai normalmente
+      if (istr.tipo === 'mentre' && istr.condizione.tipo === 'letterale' &&
+          istr.condizione.valore === true && !contieneFermati(istr.corpo))
+        return true;
       if (istr.tipo === 'se' && istr.altrimenti &&
           istr.rami.every((r) => bloccoTermina(r.corpo)) &&
           bloccoTermina(istr.altrimenti)) return true;
@@ -202,7 +235,7 @@ function analizzaAST(istruzioni, nomeFile) {
           avviso('ombra',
             `la variabile del ciclo "${istr.variabile}" nasconde il parametro con lo stesso nome: usa un altro nome`,
             istr);
-        dichiara(scope, istr.variabile, istr, {});
+        dichiara(scope, istr.variabile, istr, { ciclo: true });
         controllaNomeScope(scope, istr.variabile, istr, 'la variabile del ciclo');
         visitaBlocco(istr.corpo, scope, chiamante);
         break;
@@ -218,7 +251,7 @@ function analizzaAST(istruzioni, nomeFile) {
               avviso('ombra',
                 `il nome catturato "${nome}" nasconde il parametro con lo stesso nome: usa un altro nome`,
                 caso.modello);
-            dichiara(scope, nome, caso.modello, {});
+            dichiara(scope, nome, caso.modello, { cattura: true });
             controllaNomeScope(scope, nome, caso.modello, 'il nome catturato');
           }
           visitaBlocco(caso.corpo, scope, chiamante);
@@ -262,13 +295,15 @@ function analizzaAST(istruzioni, nomeFile) {
   }
 
   for (const [nome, decl] of globali)
-    if (!decl.pubblica && !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
+    if (!decl.pubblica && !decl.ciclo && !decl.cattura &&
+        !nome.startsWith('_') && !scopeGlobale.letture.has(nome))
       avviso('variabile-non-usata',
         `la variabile "${nome}" è creata ma non viene mai letta: rimuovila o rinominala in _${nome}`,
         decl.nodo);
   for (const { nome: nomeFn, scope } of scopeFunzioni)
     for (const [nome, decl] of scope.dichiarazioni)
-      if (!nome.startsWith('_') && !scope.letture.has(nome))
+      if (!decl.ciclo && !decl.cattura &&
+          !nome.startsWith('_') && !scope.letture.has(nome))
         avviso('variabile-non-usata',
           decl.parametro
             ? `il parametro "${nome}" della funzione "${nomeFn}" non viene mai letto`
@@ -284,6 +319,21 @@ function analizzaAST(istruzioni, nomeFile) {
         nodo);
   }
 
+  // D-24: import std di cui nessun nome pubblico viene usato
+  for (const istr of istruzioni) {
+    if (istr.tipo !== 'importa') continue;
+    const percorso = istr.percorso.replace(/\\/g, '/');
+    const nomi = NOMI_STD[percorso];
+    if (!nomi) continue;
+    const usato = nomi.some((n) => chiamate.has(n) ||
+      scopeGlobale.letture.has(n) ||
+      scopeFunzioni.some(({ scope }) => scope.letture.has(n)));
+    if (!usato)
+      avviso('import-non-usato',
+        `importi "${percorso}" ma non usi nessuno dei suoi nomi (${nomi.join(', ')}): rimuovi l'import`,
+        istr);
+  }
+
   avvisi.sort((a, b) => (a.riga - b.riga) || (a.colonna - b.colonna) ||
     a.codice.localeCompare(b.codice));
   // niente doppioni (stessa regola, stesso posto: es. nome controllato 2 volte)
@@ -291,4 +341,4 @@ function analizzaAST(istruzioni, nomeFile) {
     JSON.stringify(a) !== JSON.stringify(avvisi[i - 1]));
 }
 
-module.exports = { analizzaDante, analizzaAST };
+module.exports = { analizzaDante, analizzaAST, NOMI_STD };

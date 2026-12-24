@@ -19,11 +19,31 @@ class Parser {
   guarda() { return this.token[this.pos]; }
   avanza() { return this.token[this.pos++]; }
   accetta(tipo) { if (this.guarda().tipo === tipo) { this.pos++; return true; } return false; }
+  // descrizione umana di un token (A11): mai nomi interni come
+  // FINE_RIGA/FINE/NOME nei messaggi
+  descrivi(t) {
+    if (t.tipo === 'FINE_RIGA') return 'la fine della riga';
+    if (t.tipo === 'FINE') return 'la fine del file';
+    return `"${t.valore !== undefined ? t.valore : t.tipo}"`;
+  }
+  descriviAtteso(tipo) {
+    const nomi = { NOME: 'un nome', TESTO: 'un testo tra virgolette', NUMERO: 'un numero' };
+    if (nomi[tipo]) return nomi[tipo];
+    return `"${/^[A-Z_]+$/.test(tipo) ? tipo.toLowerCase() : tipo}"`;
+  }
   aspetta(tipo, messaggio) {
     const t = this.guarda();
     if (t.tipo !== tipo)
-      throw new ErroreDante(messaggio || `mi aspettavo "${tipo}" ma ho trovato "${t.valore || t.tipo}"`, t.span);
+      throw new ErroreDante(messaggio || `mi aspettavo ${this.descriviAtteso(tipo)} ma ho trovato ${this.descrivi(t)}`, t.span);
     return this.avanza();
+  }
+  // generics utente rimandati (A14): il messaggio lo dice, con rinvio
+  // alla decisione in SPECIFICA, invece di un errore generico
+  rifiutaGenerici(nome) {
+    if (this.guarda().tipo === '[')
+      throw new ErroreDante(
+        `i tipi generici definiti dall'utente (come ${nome}[T]) sono rimandati a una versione futura di Dante: usa i tipi parametrici incorporati lista[T], dizionario[K, V], esito[T], forse T, oppure dichiara una struttura/enumerazione concreta`,
+        this.guarda().span);
   }
   nodo(campi, tok) {
     return { ...campi, riga: tok.riga, colonna: tok.colonna, span: tok.span };
@@ -111,6 +131,7 @@ class Parser {
       case 'FUNZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "funzione" serve il nome').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('(', 'manca la parentesi aperta dopo il nome della funzione');
         const parametri = [];
         const leggiParametro = () => {
@@ -121,7 +142,10 @@ class Parser {
         };
         if (this.guarda().tipo !== ')') {
           leggiParametro();
-          while (this.accetta(',')) leggiParametro();
+          while (this.accetta(',')) {
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiParametro();
+          }
         }
         this.aspetta(')', 'manca la parentesi chiusa');
         let tipoRestituito = null;
@@ -154,6 +178,7 @@ class Parser {
       case 'STRUTTURA': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "struttura" serve il nome, esempio: struttura Persona { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per i campi della struttura');
         const campi = [];
         this.saltaSeparatori();
@@ -172,6 +197,7 @@ class Parser {
       case 'ENUMERAZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "enumerazione" serve il nome, esempio: enumerazione Colore { ... }').valore;
+        this.rifiutaGenerici(nome);
         this.aspetta('{', 'manca la graffa aperta { per le varianti');
         const varianti = [];
         this.saltaSeparatori();
@@ -238,7 +264,7 @@ class Parser {
   // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
   espressioneOAssegna(t) {
     const expr = this.espressione();
-    if (['=', '+=', '-=', '*=', '/='].includes(this.guarda().tipo)) {
+    if (['=', '+=', '-=', '*=', '/=', '%='].includes(this.guarda().tipo)) {
       const operatore = this.avanza().tipo;
       let radice = expr;
       while (radice.tipo === 'campo' || radice.tipo === 'indice')
@@ -316,6 +342,7 @@ class Parser {
       this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo dizionario');
       return `dizionario[${chiave}, ${valore}]`;
     }
+    this.rifiutaGenerici(nome);
     // nome qualificato di un modulo importato: modulo.Persona
     if (this.accetta('.')) {
       const secondo = this.aspetta('NOME', 'dopo il punto serve il nome del tipo').valore;
@@ -327,7 +354,7 @@ class Parser {
     const tipo = this.guarda().tipo;
     if (tipo === 'FINE_RIGA' || tipo === ';') { this.pos++; return; }
     if (tipo === 'FINE' || tipo === '}' || tipo === 'ALTRIMENTI') return;
-    throw new ErroreDante(`non capisco "${this.guarda().valore || tipo}" a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
+    throw new ErroreDante(`non capisco ${this.descrivi(this.guarda())} a fine riga: vai a capo, usa ; oppure chiudi il blocco con }`, this.guarda().span);
   }
   // Precedenze (dalla più debole): o < e < confronti < + - < * / % < unari < indice/chiamata
   oLogico() {
@@ -400,7 +427,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ')') {
           leggiArgomento();
-          while (this.accetta(',')) leggiArgomento();
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ')') break; // virgola finale (A14)
+            leggiArgomento();
+          }
         }
         this.saltaSeparatori();
         this.aspetta(')', 'manca la parentesi chiusa');
@@ -436,7 +467,11 @@ class Parser {
         this.saltaSeparatori();
         if (this.guarda().tipo !== ']') {
           elementi.push(this.espressione());
-          while (this.accetta(',')) { this.saltaSeparatori(); elementi.push(this.espressione()); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === ']') break; // virgola finale (A14)
+            elementi.push(this.espressione());
+          }
         }
         this.saltaSeparatori();
         this.aspetta(']', 'manca la parentesi quadra chiusa (])');
@@ -453,14 +488,18 @@ class Parser {
             coppie.push({ chiave, valore: this.espressione() });
           };
           leggiCoppia();
-          while (this.accetta(',')) { this.saltaSeparatori(); leggiCoppia(); }
+          while (this.accetta(',')) {
+            this.saltaSeparatori();
+            if (this.guarda().tipo === '}') break; // virgola finale (A14)
+            leggiCoppia();
+          }
         }
         this.saltaSeparatori();
         this.aspetta('}', 'manca la graffa chiusa } del dizionario');
         return this.nodo({ tipo: 'dizionario', coppie }, t);
       }
       default:
-        throw new ErroreDante(`non mi aspettavo "${t.valore || t.tipo}" qui`, t.span);
+        throw new ErroreDante(`non mi aspettavo ${this.descrivi(t)} qui`, t.span);
     }
   }
 }
@@ -490,7 +529,13 @@ function controllaProfonditaAST(istruzioni) {
 }
 
 function analizzaSintassi(sorgente, nomeFile, opzioni = {}) {
-  return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  try {
+    return new Parser(tokenizza(sorgente, nomeFile, opzioni)).programma();
+  } catch (e) {
+    // codice diagnostica stabile per classe (A11)
+    if (e instanceof ErroreDante && e.codice === 'dante.errore') e.codice = 'dante.sintassi';
+    throw e;
+  }
 }
 
 module.exports = { Parser, analizzaSintassi };

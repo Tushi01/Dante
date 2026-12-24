@@ -15,7 +15,7 @@ se voto >= 18 {
 }
 ```
 
-**Versione 1.1.0** (specifica v1.1): API pubbliche congelate dentro la
+**Versione 1.1.1** (specifica v1.1): API pubbliche congelate dentro la
 major 1 ([docs/API.md](docs/API.md)), policy in
 [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
 TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
@@ -39,7 +39,7 @@ NOT TESTED, interprete e strumenti funzionano).
 ```sh
 # Linux/macOS, dal repository o dal tarball di release:
 sh installa.sh                # in ~/.local (o --prefisso CARTELLA)
-dante versione                # Dante 1.1.0
+dante versione                # Dante 1.1.1
 
 # Windows (PowerShell), dal repository o dallo zip di release:
 # .\installa.ps1              # in %LOCALAPPDATA%\Dante
@@ -51,7 +51,7 @@ npm link                      # espone il comando dante (package.json)
 
 Artefatti di release riproducibili (tar.gz/zip + `SHA256SUMS`):
 `node rilascio.js`, dettagli e firma GPG in
-[docs/RILASCIO.md](docs/RILASCIO.md) (release 1.0 non firmate: la
+[docs/RILASCIO.md](docs/RILASCIO.md) (release finora non firmate: la
 chiave è di Tushi, processo documentato).
 
 ## Da terminale
@@ -109,13 +109,17 @@ design futuro, LSP minimo, niente debugger interattivo, niente registro
 pacchetti. Piattaforme native verificate: **Linux** e **macOS**
 (clang); CI ubuntu/macos/windows in `.github/workflows/ci.yml`
 (aggiunto su GitHub manualmente da Tushi, il push non ha il permesso
-Workflows) attiva e verde su tutti e 6 i job il 2026-12-24
-([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite completa verde sulle tre piattaforme,
-installazione verificata su Linux, macOS e Windows, release
-deterministica verificata in CI. Su Windows interprete e strumenti
-sono testati, la compilazione nativa resta **NOT TESTED**
-(`elenca_cartella`/`crea_cartella` nativi sono stub). Con questa
-verifica **1.1.0 è la versione corrente**; la CI della 1.1.0 è verificata nel CHANGELOG.
+Workflows) attiva e verde su tutti e 6 i job: per la 1.1.0
+[run 51596927063](https://github.com/Tushi01/Dante/actions/runs/51596927063)
+e, dopo il merge su main,
+[run 51600745035](https://github.com/Tushi01/Dante/actions/runs/51600745035),
+il 2026-12-24. Suite completa verde sulle tre piattaforme,
+installazione dal checkout verificata su Linux, macOS e Windows,
+release deterministica verificata in CI. Su Windows interprete e
+strumenti sono testati, la compilazione nativa resta **NOT TESTED**
+(`elenca_cartella`/`crea_cartella` nativi sono stub).
+**1.1.1 è la versione corrente** (dettagli e NOT TESTED in
+[docs/LIMITI.md](docs/LIMITI.md)).
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.
 

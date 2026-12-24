@@ -23,7 +23,7 @@ function pathNode() {
 // (parametri, variabili di funzione, catture) fanno ombra e non si toccano
 function rinominaTipo(tipo, mappa) {
   if (!tipo) return tipo;
-  return tipo.replace(/[A-Za-zÀ-ÖØ-öø-ÿ_][A-Za-zÀ-ÖØ-öø-ÿ0-9_]*/g,
+  return tipo.replace(/[\p{L}_][\p{L}\p{M}\p{N}_]*/gu,
     (parola) => mappa.get(parola) || parola);
 }
 function nomiLocaliFunzione(fn) {
@@ -164,13 +164,29 @@ function globaliModulo(istruzioni, nomi = new Set()) {
 // Cartelle candidate della libreria standard (0.8): importa "std/testo.dante"
 // si risolve in <libreria>/testo.dante. Ordine: DANTE_LIBRERIA, libreria/
 // accanto al bundle dante.js, libreria/ alla radice del repo (src/).
-function radiciLibreria(opzioni) {
+function radiciLibreria(opzioni, istr) {
   const path = pathNode();
   if (!path) return [];
+  if (opzioni.libreriaStd) return [opzioni.libreriaStd];
+  const daAmbiente = typeof process !== 'undefined' && process.env
+    ? process.env.DANTE_LIBRERIA : null;
+  // impostata anche vuota ("") conta: e' autorevole e non e' una
+  // cartella, quindi errore, non fallback silenzioso
+  if (daAmbiente !== undefined && daAmbiente !== null) {
+    // D-26: DANTE_LIBRERIA impostata e' autorevole: se non e' una
+    // cartella esistente e' un errore italiano, non un fallback
+    // silenzioso alla libreria del bundle
+    const fs = fsNode();
+    let valida = false;
+    try { valida = !!fs && fs.statSync(daAmbiente).isDirectory(); }
+    catch { valida = false; }
+    if (!valida)
+      throw new ErroreDante(
+        `DANTE_LIBRERIA non valida: "${daAmbiente}" non è una cartella esistente (correggila o rimuovila per usare la libreria standard inclusa)`,
+        istr && istr.span);
+    return [daAmbiente];
+  }
   const radici = [];
-  if (opzioni.libreriaStd) radici.push(opzioni.libreriaStd);
-  if (typeof process !== 'undefined' && process.env && process.env.DANTE_LIBRERIA)
-    radici.push(process.env.DANTE_LIBRERIA);
   if (typeof __dirname !== 'undefined') {
     radici.push(path.join(__dirname, 'libreria'));
     radici.push(path.join(__dirname, '..', 'libreria'));
@@ -215,7 +231,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
     const scritto = istr.percorso.replace(/\\/g, '/');
     if (scritto.startsWith('std/')) {
       const resto = scritto.slice(4);
-      for (const radice of radiciLibreria(opzioni)) {
+      for (const radice of radiciLibreria(opzioni, istr)) {
         const candidato = path.resolve(radice, resto);
         if (!candidato.startsWith(path.resolve(radice) + path.sep)) break;
         if (fs && fs.existsSync(candidato)) {
@@ -227,7 +243,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         if (!fs) return candidato;
       }
       throw new ErroreDante(
-        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni).join(', ') || 'nessuna cartella libreria'})`,
+        `modulo della libreria standard non trovato: "${scritto}" (moduli: std/file.dante, std/testo.dante, std/matematica.dante, std/collezioni.dante, std/tempo.dante; cercato in ${radiciLibreria(opzioni, istr).join(', ') || 'nessuna cartella libreria'})`,
         istr.span);
     }
     if (!fileCorrente)
@@ -266,6 +282,12 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         throw new ErroreDante(
           '"importa" funziona solo eseguendo un file .dante da terminale: nel playground i moduli non sono disponibili',
           istr.span);
+      // D-28: importa accetta solo file .dante (estensione
+      // case-insensitive: .DANTE vale come .dante, come su Windows)
+      if (!/\.dante$/i.test(istr.percorso.replace(/\\/g, '/')))
+        throw new ErroreDante(
+          `importa accetta solo file .dante: "${istr.percorso}" non lo è (rinomina il modulo in .dante o correggi il percorso)`,
+          istr.span);
       const percorso = risolviImport(istr, fileCorrente);
       let canonico = percorso;
       try { if (fs) canonico = fs.realpathSync(percorso); } catch { /* sotto: errore chiaro */ }
@@ -291,7 +313,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
       const istrModulo = analizzaSintassi(testoModulo, percorso);
       carica(istrModulo, percorso, [...catena, canonico]);
       // visibilità: private rinominate modulo.nome, pubbliche senza prefisso
-      let prefisso = path.basename(percorso).replace(/\.dante$/, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
+      let prefisso = path.basename(percorso).replace(/\.dante$/i, '').replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9_]/g, '_');
       if (prefissiUsati.has(prefisso)) {
         let n = 2;
         while (prefissiUsati.has(prefisso + n)) n++;
@@ -328,7 +350,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           : istr.tipo === 'enumerazione' ? istr.varianti.flatMap((v) => v.tipi)
           : [istr.tipoDichiarato];
         for (const t of tipiEsposti)
-          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^A-Za-zÀ-ÖØ-öø-ÿ0-9_])${p}([^A-Za-zÀ-ÖØ-öø-ÿ0-9_]|$)`).test(t)))
+          if (t && [...tipiPrivati].some((p) => new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${p}([^\\p{L}\\p{M}\\p{N}_]|$)`, 'u').test(t)))
             throw new ErroreDante(
               `"${istr.nome}" è pubblica ma usa un tipo privato del modulo in "${t}": rendi pubblico anche quel tipo o cambia la firma`,
               istr.span);
