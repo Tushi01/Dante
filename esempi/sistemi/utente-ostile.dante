@@ -1,0 +1,90 @@
+# Programma utente ostile M8: sonde syscall rifiutate senza crash
+# kernel, poi accesso diretto a memoria kernel = page fault,
+# processo terminato, kernel sopravvive.
+funzione sonda(nome1: u8, nome2: u8, nome3: u8, nome4: u8, nome5: u8, nome6: u8) {
+    scrivi_byte_utente(u64(0), 'S')
+    scrivi_byte_utente(u64(1), 'O')
+    scrivi_byte_utente(u64(2), 'N')
+    scrivi_byte_utente(u64(3), 'D')
+    scrivi_byte_utente(u64(4), 'A')
+    scrivi_byte_utente(u64(5), '-')
+    nomi: u64 = u64(0)
+    se nome1 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome1)
+        nomi = nomi + u64(1)
+    }
+    se nome2 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome2)
+        nomi = nomi + u64(1)
+    }
+    se nome3 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome3)
+        nomi = nomi + u64(1)
+    }
+    se nome4 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome4)
+        nomi = nomi + u64(1)
+    }
+    se nome5 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome5)
+        nomi = nomi + u64(1)
+    }
+    se nome6 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome6)
+        nomi = nomi + u64(1)
+    }
+    scrivi_byte_utente(u64(6) + nomi, '-')
+    scrivi_byte_utente(u64(7) + nomi, 'O')
+    scrivi_byte_utente(u64(8) + nomi, 'K')
+    scrivi_byte_utente(u64(9) + nomi, '\n')
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()), u64(10) + nomi, u64(0))
+}
+
+funzione avvio() {
+    # puntatore kernel a scrivi: -2
+    r: u64 = syscall_utente(u64(1), u64(1048576), u64(16), u64(0))
+    se r + u64(2) == u64(0) {
+        sonda('P', 'T', 'R', u8(0), u8(0), u8(0))
+    }
+    # lung enorme: -3
+    r = syscall_utente(u64(1), u64(memoria_utente()), u64(4294967295), u64(0))
+    se r + u64(3) == u64(0) {
+        sonda('L', 'E', 'N', u8(0), u8(0), u8(0))
+    }
+    # numero syscall invalido: -1
+    r = syscall_utente(u64(999), u64(0), u64(0), u64(0))
+    se r + u64(1) == u64(0) {
+        sonda('N', 'U', 'M', u8(0), u8(0), u8(0))
+    }
+    # leggi_file verso puntatore kernel: -2
+    r = syscall_utente(u64(5), u64(1635020654), u64(1048576), u64(16))
+    se r + u64(2) == u64(0) {
+        sonda('F', 'I', 'L', 'E', u8(0), u8(0))
+    }
+    # puntatore a cavallo della guard page: -2
+    r = syscall_utente(u64(1), u64(1073754108), u64(16), u64(0))
+    se r + u64(2) == u64(0) {
+        sonda('G', 'U', 'A', 'R', 'D', u8(0))
+    }
+    # puntatore con overflow: -2
+    r = syscall_utente(u64(1), u64(0) - u64(4096), u64(8192), u64(0))
+    se r + u64(2) == u64(0) {
+        sonda('O', 'V', 'E', 'R', 'F', 'L')
+    }
+    # alloca oltre il tetto: -5
+    r = syscall_utente(u64(4), u64(17), u64(0), u64(0))
+    se r + u64(5) == u64(0) {
+        sonda('A', 'L', 'L', 'O', 'C', u8(0))
+    }
+    # leggi_file verso pagina codice RX: -2 (non scrivibile)
+    r = syscall_utente(u64(5), u64(1635020654), u64(1073741824), u64(16))
+    se r + u64(2) == u64(0) {
+        sonda('R', 'X', u8(0), u8(0), u8(0), u8(0))
+    }
+    # accesso diretto a memoria kernel: page fault ring3
+    pericoloso {
+        x: u8 = leggi_volatile(puntatore[u8](usize(1048576)))
+        scrivi_byte_utente(u64(0), x)
+    }
+    r = syscall_utente(u64(3), u64(99), u64(0), u64(0))
+}

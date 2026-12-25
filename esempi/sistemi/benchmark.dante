@@ -1,0 +1,164 @@
+# Dante Systems M12: benchmark kernel riproducibile (misure host in
+# test/benchmark-sistemi.js, timestamp per riga seriale). Fasi:
+# 1) context switch cooperativo: 2 task x 50000 cedi.
+# 2) allocatore frame: 20000 cicli alloca+libera singolo frame.
+# 3) lettura FAT32: GRANDE.BIN 524288 byte riletto 4 volte con
+#    checksum esatto (creato e scritto solo se assente: la prima
+#    esecuzione su immagine nuova lo prepara, le successive
+#    misurano la sola lettura).
+# Ogni fase stampa un marker con contatori esatti; niente tempi
+# dichiarati dal kernel (il PIT a 1000 Hz e troppo grossolano).
+importa "dante-os/seriale.dante"
+importa "dante-os/scheduler.dante"
+importa "dante-os/pit.dante"
+importa "dante-os/memoria.dante"
+importa "dante-os/vfs.dante"
+
+errori: u64 = u64(0)
+
+funzione controlla(condizione: booleano) {
+    se condizione == falso {
+        errori = errori + u64(1)
+    }
+}
+
+funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        seriale_scrivi_byte(a)
+    }
+    se b != u8(0) {
+        seriale_scrivi_byte(b)
+    }
+    se c != u8(0) {
+        seriale_scrivi_byte(c)
+    }
+    se d != u8(0) {
+        seriale_scrivi_byte(d)
+    }
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        scheduler_tick_irq()
+    }
+}
+
+funzione task_fine() {
+    scheduler_task_fine()
+}
+
+funzione task_cedi() {
+    i: u64 = u64(0)
+    mentre i < u64(50000) {
+        scheduler_cedi()
+        i = i + u64(1)
+    }
+}
+
+funzione avvio() {
+    vfs_inizializza()
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(65536), usize(8192), usize(8192), u64(2)) == falso {
+            errori = errori + u64(1)
+        }
+        se memoria_inizializza() == falso {
+            errori = errori + u64(1)
+        }
+        se pit_inizializza(u64(1193)) != u64(0) {
+            errori = errori + u64(1)
+        }
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    stampa4('B', 'E', 'N', 'C')
+    stampa4('H', '-', 'I', 'N')
+    stampa4('I', 'Z', 'I', 'O')
+    seriale_scrivi_byte('\n')
+    switch_prima: u64 = scheduler_switch()
+    pericoloso {
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_cedi)) == falso {
+            errori = errori + u64(1)
+        }
+        se scheduler_crea_task(u64(2), indirizzo_funzione(task_cedi)) == falso {
+            errori = errori + u64(1)
+        }
+    }
+    scheduler_attendi()
+    stampa4('B', 'E', 'N', 'C')
+    stampa4('H', '-', 'C', 'E')
+    stampa4('D', 'I', ' ', u8(0))
+    seriale_scrivi_u64(scheduler_switch() - switch_prima)
+    seriale_scrivi_byte('\n')
+    liberi_prima: u64 = frame_liberi()
+    i: u64 = u64(0)
+    mentre i < u64(20000) {
+        f: usize = alloca_frame()
+        controlla(f != usize(0))
+        libera_frame(f)
+        i = i + u64(1)
+    }
+    controlla(frame_liberi() == liberi_prima)
+    stampa4('B', 'E', 'N', 'C')
+    stampa4('H', '-', 'F', 'R')
+    stampa4('A', 'M', 'E', ' ')
+    seriale_scrivi_u64(u64(20000))
+    seriale_scrivi_byte('\n')
+    controlla(vfs_monta(u64(1)) == u64(0))
+    grande: u64 = fat32_nome8(u64(1312903751), u64(538985796))
+    se vfs_apri(u64(1), u64(0), grande, u64(5130562)) != u64(0) {
+        controlla(vfs_crea(u64(1), u64(0), grande, u64(5130562)) == u64(0))
+        controlla(vfs_apri(u64(1), u64(0), grande, u64(5130562)) == u64(0))
+        i = u64(0)
+        mentre i < u64(524288) {
+            se vfs_scrivi_byte(i, (i * u64(7) + u64(3)) % u64(251)) != u64(0) {
+                errori = errori + u64(1)
+                i = u64(524288)
+            } altrimenti {
+                i = i + u64(1)
+            }
+        }
+        controlla(vfs_sincronizza() == u64(0))
+        stampa4('B', 'E', 'N', 'C')
+        stampa4('H', '-', 'P', 'R')
+        stampa4('E', 'P', 'A', 'R')
+        stampa4('A', '\n', u8(0), u8(0))
+    }
+    controlla(vfs_dimensione_aperta() == u64(524288))
+    checksum: u64 = u64(0)
+    giro: u64 = u64(0)
+    mentre giro < u64(4) {
+        i = u64(0)
+        mentre i < u64(524288) {
+            checksum = checksum + vfs_leggi_byte(i)
+            i = i + u64(1)
+        }
+        giro = giro + u64(1)
+    }
+    controlla(vfs_chiudi() == u64(0))
+    # somma pattern (i*7+3)%251 su 524288 byte, x4 giri: valore
+    # atteso calcolato da host in test/benchmark-sistemi.js e
+    # confrontato li; qui si stampa il checksum vero.
+    stampa4('B', 'E', 'N', 'C')
+    stampa4('H', '-', 'F', 'A')
+    stampa4('T', '3', '2', '-')
+    stampa4('L', 'E', 'G', 'G')
+    stampa4('I', ' ', u8(0), u8(0))
+    seriale_scrivi_u64(checksum)
+    seriale_scrivi_byte('\n')
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se errori == u64(0) {
+        stampa4('B', 'E', 'N', 'C')
+        stampa4('H', '-', 'O', 'K')
+        seriale_scrivi_byte('\n')
+    } altrimenti {
+        stampa4('B', 'E', 'N', 'C')
+        stampa4('H', '-', 'F', 'A')
+        stampa4('I', 'L', ' ', u8(0))
+        seriale_scrivi_u64(errori)
+        seriale_scrivi_byte('\n')
+    }
+}

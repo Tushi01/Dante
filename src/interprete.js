@@ -5,7 +5,7 @@
 // toccano le globali. Valori: numero/testo/booleano/forse per copia,
 // lista per riferimento condiviso (aggiungi si vede da ogni alias).
 const { ErroreDante } = require('./errori.js');
-const { controllaTipi } = require('./tipi.js');
+const { controllaTipi, layoutTipo } = require('./tipi.js');
 
 class Restituisci { constructor(valore) { this.valore = valore; } }
 class Salta {}
@@ -120,6 +120,10 @@ function uguali(sx, dx) {
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
   if (tipo === 'numero') return 0;
+  // F5: tipi fissi/puntatore default 0 come nel C freestanding
+  // (prima: niente nell'interprete, 0 nel kernel: divergenza)
+  if (['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'].includes(tipo) ||
+      tipo.startsWith('puntatore[')) return 0;
   if (tipo === 'testo') return '';
   if (tipo === 'booleano') return false;
   if (tipo.startsWith('lista[')) return [];
@@ -143,7 +147,7 @@ function valorePredefinito(tipo, definizioni) {
 // slot dichiarati in un corpo (assegnazioni e variabili per), con tipo noto
 function raccogliSlot(istruzioni, slot = new Map()) {
   for (const istr of istruzioni) {
-    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !slot.has(istr.nome))
+    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !istr.globaleSystems && !slot.has(istr.nome))
       slot.set(istr.nome, istr.tipoVariabile || 'numero');
     if (istr.tipo === 'per') {
       if (!slot.has(istr.variabile)) slot.set(istr.variabile, istr.tipoElemento);
@@ -165,7 +169,7 @@ function raccogliSlot(istruzioni, slot = new Map()) {
         raccogliSlot(caso.corpo, slot);
       }
     }
-    if (['mentre', 'ripeti'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
+    if (['mentre', 'ripeti', 'pericoloso'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
   }
   return slot;
 }
@@ -447,6 +451,19 @@ function validaOpzioniInterprete(opzioni) {
       (typeof opzioni.limitePassi === 'number' ? ` (${opzioni.limitePassi})` : ''));
 }
 
+// Wrap a dimensione fissa via BigInt: esatto anche a 64 bit.
+function avvolgiBasso(tipo, v) {
+  const bit = BigInt({ u8: 8, u16: 16, u32: 32, u64: 64, i8: 8, i16: 16,
+    i32: 32, i64: 64, usize: 64, isize: 64 }[tipo]);
+  let r = typeof v === 'bigint' ? v
+    : BigInt(Math.trunc(v === true ? 1 : v === false ? 0 : v));
+  const modulo = 1n << bit;
+  r = ((r % modulo) + modulo) % modulo;
+  if (tipo.startsWith('i') && r >= (1n << (bit - 1n))) r -= modulo;
+  return r <= BigInt(Number.MAX_SAFE_INTEGER) &&
+    r >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(r) : r;
+}
+
 class Interprete {
   constructor(opzioni = {}) {
     validaOpzioniInterprete(opzioni);
@@ -552,11 +569,13 @@ class Interprete {
         if (istr.destinazione) { this.assegnaDestinazione(istr, ambiente); break; }
         let valore = this.valuta(istr.valore, ambiente);
         if (istr.operatore !== '=')
-          valore = this.operatoreBinario(istr.operatore[0], ambiente.leggi(istr.nome, istr), valore, istr);
-        ambiente.assegna(istr.nome, valore);
+          valore = this.operatoreBinario(istr.operatore.slice(0, -1), ambiente.leggi(istr.nome, istr), valore, istr);
+        if (istr.globaleSystems) this.globale.assegna(istr.nome, valore);
+        else ambiente.assegna(istr.nome, valore);
         break;
       }
       case 'scegli': this.eseguiScegli(istr, ambiente); break;
+      case 'pericoloso': this.eseguiBlocco(istr.corpo, ambiente); break;
       case 'se': {
         for (const ramo of istr.rami)
           if (this.valuta(ramo.condizione, ambiente) === true) { this.eseguiBlocco(ramo.corpo, ambiente); return; }
@@ -663,7 +682,7 @@ class Interprete {
     const attuale = istr.operatore !== '=' ? leggi() : null;
     let valore = this.valuta(istr.valore, ambiente);
     if (istr.operatore !== '=')
-      valore = this.operatoreBinario(istr.operatore[0], attuale, valore, istr);
+      valore = this.operatoreBinario(istr.operatore.slice(0, -1), attuale, valore, istr);
     scrivi(valore);
   }
   valuta(expr, ambiente) {
@@ -698,9 +717,20 @@ class Interprete {
         return elementi[indice];
       }
       case 'unaria': {
+        if (expr.op === '*')
+          throw new ErroreDante('dereferenziare un puntatore richiede il profilo freestanding: compila con --target x86_64-none', expr.span);
         const v = this.valuta(expr.expr, ambiente);
+        // F7: ~ e - su tipi fissi con wrap definito, come freestanding
+        const BASSI = ['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'];
+        if ((expr.op === '~' || expr.op === '-') && BASSI.includes(expr.tipoInferito)) {
+          const b = typeof v === 'bigint' ? v : BigInt(Math.trunc(v));
+          return avvolgiBasso(expr.tipoInferito, expr.op === '~' ? ~b : -b);
+        }
+        if (expr.op === '~') return ~v;
         return expr.op === 'non' ? v !== true : -v;
       }
+      case 'conversione_puntatore':
+        throw new ErroreDante('i puntatori raw richiedono il profilo freestanding: compila con --target x86_64-none', expr.span);
       case 'binaria': {
         if (expr.op === 'e')
           return this.valuta(expr.sx, ambiente) === true && this.valuta(expr.dx, ambiente) === true;
@@ -728,6 +758,30 @@ class Interprete {
         variante: expr.varianteInfo.variante,
         valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
       };
+    }
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic',
+  'smaschera_irq', 'maschera_irq', 'info_multiboot',
+  'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
+  'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(expr.nome))
+      throw new ErroreDante(`"${expr.nome}" è un intrinseco hardware: richiede il profilo freestanding (--target x86_64-none), non l'interprete`, expr.span);
+    if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+      const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
+      if (!layout)
+        throw new ErroreDante(`${expr.nome}(${expr.tipoArgomento}) non ha layout systems definito`, expr.span);
+      return expr.nome === 'dimensione_di' ? layout.dimensione : layout.allineamento;
+    }
+    if (expr.conversioneBassa) {
+      const v = this.valuta(expr.argomenti[0], ambiente);
+      return avvolgiBasso(expr.conversioneBassa, v);
     }
     const argomenti = [];
     for (const a of expr.argomenti) argomenti.push(this.valuta(a, ambiente));
@@ -761,6 +815,22 @@ class Interprete {
   }
   operatoreBinario(op, sx, dx, nodo) {
     const span = nodo && nodo.span;
+    // systems: aritmetica a dimensione fissa con wrap definito
+    const tipoBasso = nodo && nodo.tipoInferito;
+    const BASSI = { u8: 8, u16: 16, u32: 32, u64: 64, i8: 8, i16: 16, i32: 32, i64: 64, usize: 64, isize: 64 };
+    if (BASSI[tipoBasso] && ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>'].includes(op)) {
+      const a = BigInt(Math.trunc(sx === true ? 1 : sx === false ? 0 : Number(sx))),
+        b = typeof dx === 'bigint' ? dx : BigInt(Math.trunc(Number(dx)));
+      const aa = typeof sx === 'bigint' ? sx : a;
+      if ((op === '/' || op === '%') && b === 0n)
+        throw new ErroreDante('divisione per zero: non si può dividere per 0', span);
+      const bit = BigInt(BASSI[tipoBasso]);
+      const conteggio = b & (bit - 1n); // mascherato, come freestanding
+      let r = { '+': aa + b, '-': aa - b, '*': aa * b,
+        '/': aa / b, '%': aa % b, '&': aa & b, '|': aa | b, '^': aa ^ b,
+        '<<': aa << conteggio, '>>': aa >> conteggio }[op];
+      return avvolgiBasso(tipoBasso, r);
+    }
     if (op === '==') return uguali(sx, dx);
     if (op === '!=') return !uguali(sx, dx);
     if (op === '+') {

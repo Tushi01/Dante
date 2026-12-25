@@ -116,6 +116,8 @@ const PAROLE_CHIAVE = new Set([
   'e', 'o', 'non', 'salta', 'fermati',
   // 0.6: moduli, strutture, enumerazioni, pattern matching, errori esito
   'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
+  // systems (sperimentale): blocco unsafe esplicito
+  'pericoloso',
 ]);
 
 function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
@@ -210,6 +212,38 @@ function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
       token.push({ tipo: 'TESTO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
+    if (c === "'") {
+      // letterale carattere systems: 'A' vale il suo codice u8 (ASCII)
+      avanzaCarattere();
+      let valore;
+      if (sorgente[i] === '\\') {
+        const veri = { n: 10, r: 13, t: 9, '\\': 92, "'": 39, '0': 0 };
+        if (!(sorgente[i + 1] in veri))
+          throw new ErroreDante('escape non riconosciuto in un carattere: usa \\n, \\r, \\t, \\\\, \\\' oppure \\0', spanDa(r0, c0, i0));
+        valore = veri[sorgente[i + 1]];
+        avanzaCarattere(); avanzaCarattere();
+      } else {
+        valore = sorgente.codePointAt(i);
+        if (valore === undefined || valore > 127 || sorgente[i] === '\n')
+          throw new ErroreDante("carattere non valido: scrivi un carattere ASCII tra apici, esempio 'A'", spanDa(r0, c0, i0));
+        avanzaCarattere();
+      }
+      if (sorgente[i] !== "'")
+        throw new ErroreDante("carattere non chiuso: manca l'apice finale, esempio 'A'", spanDa(r0, c0, i0));
+      avanzaCarattere();
+      token.push({ tipo: 'CARATTERE', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
+    if (c === '0' && (sorgente[i + 1] === 'x' || sorgente[i + 1] === 'X')) {
+      avanzaCarattere(); avanzaCarattere();
+      const inizio = i;
+      while (i < sorgente.length && /[0-9a-fA-F]/.test(sorgente[i])) avanzaCarattere();
+      if (i === inizio)
+        throw new ErroreDante('numero esadecimale non valido: dopo 0x servono cifre, esempio 0x3F8', spanDa(r0, c0, i0));
+      const valore = parseInt(sorgente.slice(inizio, i), 16);
+      token.push({ tipo: 'NUMERO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
     if (/[0-9]/.test(c)) {
       // letterale numero: cifre, con parte decimale opzionale (12 oppure 12.5)
       while (i < sorgente.length && /[0-9]/.test(sorgente[i])) avanzaCarattere();
@@ -246,13 +280,19 @@ function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
       });
       continue;
     }
+    const tre = sorgente.slice(i, i + 3);
+    if (tre === '<<=' || tre === '>>=') {
+      avanzaCarattere(); avanzaCarattere(); avanzaCarattere();
+      token.push({ tipo: tre, valore: tre, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
     const due = sorgente.slice(i, i + 2);
-    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/=', '%='].includes(due)) {
+    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/=', '%=', '<<', '>>', '&=', '|=', '^='].includes(due)) {
       avanzaCarattere(); avanzaCarattere();
       token.push({ tipo: due, valore: due, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if ('+-*/%=<>(),:[]{};.'.includes(c)) {
+    if ('+-*/%=<>(),:[]{};.&|^~'.includes(c)) {
       avanzaCarattere();
       token.push({ tipo: c, valore: c, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
@@ -378,6 +418,10 @@ class Parser {
   istruzioneInterna() {
     const t = this.guarda();
     switch (t.tipo) {
+      case 'PERICOLOSO': {
+        this.avanza();
+        return this.nodo({ tipo: 'pericoloso', corpo: this.blocco() }, t);
+      }
       case 'SCRIVI': {
         this.avanza();
         const argomenti = [this.espressione()];
@@ -420,7 +464,7 @@ class Parser {
       case 'FUNZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "funzione" serve il nome').valore;
-        this.rifiutaGenerici(nome);
+    this.rifiutaGenerici(nome);
         this.aspetta('(', 'manca la parentesi aperta dopo il nome della funzione');
         const parametri = [];
         const leggiParametro = () => {
@@ -589,13 +633,14 @@ class Parser {
   // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
   espressioneOAssegna(t) {
     const expr = this.espressione();
-    if (['=', '+=', '-=', '*=', '/=', '%='].includes(this.guarda().tipo)) {
+    if (['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='].includes(this.guarda().tipo)) {
       const operatore = this.avanza().tipo;
       let radice = expr;
       while (radice.tipo === 'campo' || radice.tipo === 'indice')
         radice = radice.tipo === 'campo' ? radice.oggetto : radice.lista;
-      if (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome')
-        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...) o a un elemento (lista[0] = ...)', t.span);
+      const deref = expr.tipo === 'unaria' && expr.op === '*';
+      if (!deref && (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome'))
+        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...), a un elemento (lista[0] = ...) o, in un blocco pericoloso, a *puntatore', t.span);
       const valore = this.espressione();
       this.fineRiga();
       return this.nodo({
@@ -657,8 +702,15 @@ class Parser {
       return `forse ${this.tipo()}`;
     }
     if (this.accetta('NIENTE')) return 'niente';
-    const nome = this.aspetta('NOME',
+    const nomeGrezzo = this.aspetta('NOME',
       'serve un tipo: numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o il nome di una struttura/enumerazione').valore;
+    const nome = nomeGrezzo === 'bool' ? 'booleano' : nomeGrezzo;
+    if (nome === 'puntatore') {
+      this.aspetta('[', 'scrivi puntatore[u8], puntatore[u32]...');
+      const interno = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo puntatore');
+      return `puntatore[${interno}]`;
+    }
     if (nome === 'lista' || nome === 'esito') {
       this.aspetta('[', nome === 'lista' ? 'scrivi lista[numero], lista[testo]...' : 'scrivi esito[numero], esito[testo]...');
       const interno = this.tipo();
@@ -702,8 +754,22 @@ class Parser {
     return sx;
   }
   confronto() {
-    let sx = this.addizione();
+    let sx = this.bitwise();
     while (['==', '!=', '>', '<', '>=', '<='].includes(this.guarda().tipo)) {
+      const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.addizione() }, op);
+    }
+    return sx;
+  }
+  bitwise() {
+    let sx = this.shift();
+    while (['&', '|', '^'].includes(this.guarda().tipo)) {
+      const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.shift() }, op);
+    }
+    return sx;
+  }
+  shift() {
+    let sx = this.addizione();
+    while (['<<', '>>'].includes(this.guarda().tipo)) {
       const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.addizione() }, op);
     }
     return sx;
@@ -725,6 +791,8 @@ class Parser {
   unariaInterna() {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
+    if (t.tipo === '*') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '*', expr: this.unaria() }, t); }
+    if (t.tipo === '~') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '~', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
     if (t.tipo === 'PROVA') {
       this.avanza();
@@ -781,10 +849,35 @@ class Parser {
     const t = this.avanza();
     switch (t.tipo) {
       case 'NUMERO': case 'TESTO': return this.nodo({ tipo: 'letterale', valore: t.valore }, t);
+      case 'CARATTERE': return this.nodo({ tipo: 'letterale', valore: t.valore, carattere: true }, t);
       case 'VERO': return this.nodo({ tipo: 'letterale', valore: true }, t);
       case 'FALSO': return this.nodo({ tipo: 'letterale', valore: false }, t);
       case 'NIENTE': return this.nodo({ tipo: 'letterale', valore: null }, t);
-      case 'NOME': return this.nodo({ tipo: 'nome', nome: t.valore }, t);
+      case 'NOME': {
+        // dimensione_di(T)/allineamento_di(T): l'argomento è un tipo,
+        // anche puntatore[T] (F4: non è una conversione a puntatore)
+        if ((t.valore === 'dimensione_di' || t.valore === 'allineamento_di') &&
+            this.guarda().tipo === '(') {
+          this.avanza();
+          const tipoArg = this.tipo();
+          this.aspetta(')', 'manca la parentesi chiusa');
+          return this.nodo({ tipo: 'chiamata', nome: t.valore, oggetto: null,
+            variante: null,
+            argomenti: [this.nodo({ tipo: 'nome', nome: tipoArg }, t)],
+            argomentiNominati: [] }, t);
+        }
+        // puntatore[T](indirizzo): conversione esplicita systems
+        if (t.valore === 'puntatore' && this.guarda().tipo === '[') {
+          this.avanza();
+          const interno = this.tipo();
+          this.aspetta(']', 'manca la parentesi quadra chiusa in puntatore[...]');
+          this.aspetta('(', 'dopo puntatore[T] serve (indirizzo)');
+          const arg = this.espressione();
+          this.aspetta(')', 'manca la parentesi chiusa');
+          return this.nodo({ tipo: 'conversione_puntatore', tipoPuntatore: `puntatore[${interno}]`, expr: arg }, t);
+        }
+        return this.nodo({ tipo: 'nome', nome: t.valore }, t);
+      }
       case 'CHIEDI': {
         const domanda = this.guarda().tipo === 'TESTO' ? this.avanza().valore : '';
         return this.nodo({ tipo: 'chiedi', domanda }, t);
@@ -1467,6 +1560,19 @@ function globaliModulo(istruzioni, mappa = new Map()) {
 }
 // nomi locali di una funzione con il loro ruolo (per ombre e conflitti
 // con nomi importati piatti / alias)
+// Globale systems: stato kernel riassegnabile (tipo fisso/puntatore/
+// booleano, annotato o inferito da conversione/letterale).
+function eGlobaleSystems(voce) {
+  if (!voce || voce.tipo !== 'variabile' || voce.costante || !voce.nodo) return false;
+  const t = voce.nodo.tipoDichiarato;
+  if (t) return /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|booleano)$/.test(t) ||
+    t.startsWith('puntatore[');
+  const v = voce.nodo.valore;
+  return !!(v && ((v.tipo === 'chiamata' &&
+    /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize)$/.test(v.nome)) ||
+    (v.tipo === 'letterale' && typeof v.valore === 'boolean')));
+}
+
 function localiFunzione(fn) {
   const dettaglio = { nomi: new Set(), parametri: [], assegnazioni: [], cicli: [], catture: [] };
   const segna = (elenco, nome, nodo) => {
@@ -1972,6 +2078,9 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
         // precede nel testo e resta lecita (semantica storica)
         if (voce.proprio && voce.tipo === 'variabile' && voce.nodo && voce.nodo.span &&
             fn.span && voce.nodo.span.inizio > fn.span.inizio) continue;
+        // Eccezione systems (come in tipi.js): globale di tipo
+        // fisso/puntatore/booleano è stato kernel, riassegnabile.
+        if (eGlobaleSystems(voce)) continue;
         const span = locale.nodo && locale.nodo.span;
         if (voce.costante)
           throw new ErroreDante(
@@ -2160,6 +2269,17 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
       return expr;
     }
     function riscriviArgomenti(expr, locali) {
+      // indirizzo_funzione(nome): argomento nome nudo di funzione, non
+      // un'espressione variabile; riscrivi sul nome interno del modulo
+      if (expr.nome === 'indirizzo_funzione' && expr.argomenti.length === 1 &&
+          expr.argomenti[0].tipo === 'nome') {
+        const voce = scope.nomiPiatti.get(expr.argomenti[0].nome);
+        if (voce && voce.tipo === 'funzione') {
+          registraUsoPiatto(voce, expr.argomenti[0]);
+          expr.argomenti[0].nome = internoVoce(voce);
+        }
+        return;
+      }
       expr.argomenti = expr.argomenti.map((a) => riscriviEspressione(a, locali));
       (expr.argomentiNominati || []).forEach((a) => {
         a.valore = riscriviEspressione(a.valore, locali);
@@ -2285,7 +2405,7 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           expr.sx = riscriviEspressione(expr.sx, locali);
           expr.dx = riscriviEspressione(expr.dx, locali);
           return expr;
-        case 'unaria': case 'prova':
+        case 'unaria': case 'prova': case 'conversione_puntatore':
           expr.expr = riscriviEspressione(expr.expr, locali);
           return expr;
         case 'lista':
@@ -2343,8 +2463,14 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
             istr.nome = record.interni.get(istr.nome);
           }
           const dettaglio = scope.localiPerFunzione.find((l) => l.fn === istr);
-          riscriviBlocco(istr.corpo,
-            dettaglio ? dettaglio.dettaglio.nomi : localiFunzione(istr).nomi, false);
+          const det = dettaglio ? dettaglio.dettaglio : localiFunzione(istr);
+          const localiEffettivi = new Set(det.nomi);
+          const ombre = new Set([...det.parametri, ...det.cicli, ...det.catture]
+            .map((l) => l.nome));
+          for (const nome of localiEffettivi)
+            if (!ombre.has(nome) && eGlobaleSystems(scope.nomiPiatti.get(nome)))
+              localiEffettivi.delete(nome);
+          riscriviBlocco(istr.corpo, localiEffettivi, false);
           return;
         }
         case 'struttura': {
@@ -2366,7 +2492,12 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           istr.tipoDichiarato = riscriviTipo(istr.tipoDichiarato, istr, pubblicaDi);
           istr.valore = riscriviEspressione(istr.valore, locali);
           if (istr.destinazione) riscriviDestinazione(istr, locali);
-          else if (!locali && istr.nome && record.interni.has(istr.nome)) {
+          else if (locali && istr.nome && !locali.has(istr.nome) &&
+              eGlobaleSystems(scope.nomiPiatti.get(istr.nome))) {
+            const interno = internoVoce(scope.nomiPiatti.get(istr.nome));
+            if (interno !== istr.nome) istr.nomeVisualizzato = istr.nome;
+            istr.nome = interno;
+          } else if (!locali && istr.nome && record.interni.has(istr.nome)) {
             if (record.interni.get(istr.nome) !== istr.nome)
               istr.nomeVisualizzato = istr.nome;
             istr.nome = record.interni.get(istr.nome);
@@ -2413,6 +2544,9 @@ function caricaProgramma(sorgente, nomeFile, opzioni = {}) {
           return;
         case 'ripeti':
           istr.volte = riscriviEspressione(istr.volte, locali);
+          riscriviBlocco(istr.corpo, locali, false);
+          return;
+        case 'pericoloso':
           riscriviBlocco(istr.corpo, locali, false);
           return;
         case 'scrivi':
@@ -2467,6 +2601,43 @@ const { ErroreDante } = require('./errori.js');
 const { caricaProgramma } = require('./moduli.js');
 
 const TIPI_BASE = new Set(['numero', 'testo', 'booleano']);
+// Systems (sperimentale): interi a dimensione fissa. usize/isize hanno
+// la larghezza del puntatore del target (x86_64-none: 64 bit).
+const TIPI_BASSI = {
+  u8: { bit: 8, segno: false }, u16: { bit: 16, segno: false },
+  u32: { bit: 32, segno: false }, u64: { bit: 64, segno: false },
+  i8: { bit: 8, segno: true }, i16: { bit: 16, segno: true },
+  i32: { bit: 32, segno: true }, i64: { bit: 64, segno: true },
+  usize: { bit: 64, segno: false }, isize: { bit: 64, segno: true },
+};
+const eBasso = (t) => Object.prototype.hasOwnProperty.call(TIPI_BASSI, t);
+const ePuntatore = (t) => typeof t === 'string' && t.startsWith('puntatore[');
+const dentroPuntatore = (t) => t.slice(10, -1);
+// Layout C SysV x86-64 dei tipi systems: dimensione/allineamento per
+// tipi fissi, booleano, puntatore[T] e strutture di campi con layout
+// (ricorsione solo via puntatore). null = nessun layout stabile.
+function layoutTipo(tipo, definizioni, visti = new Set()) {
+  if (eBasso(tipo)) { const b = TIPI_BASSI[tipo].bit / 8; return { dimensione: b, allineamento: b }; }
+  if (tipo === 'booleano') return { dimensione: 1, allineamento: 1 };
+  if (ePuntatore(tipo)) return { dimensione: 8, allineamento: 8 };
+  const def = definizioni && definizioni.strutture.get(tipo);
+  if (def && !visti.has(tipo)) {
+    visti.add(tipo);
+    let offset = 0, allineamento = 1;
+    for (const campo of def.campi) {
+      const l = layoutTipo(campo.tipo, definizioni, visti);
+      if (!l) return null;
+      offset = Math.ceil(offset / l.allineamento) * l.allineamento + l.dimensione;
+      allineamento = Math.max(allineamento, l.allineamento);
+    }
+    return { dimensione: Math.ceil(offset / allineamento) * allineamento, allineamento };
+  }
+  return null;
+}
+function intervalloBasso(t) {
+  const { bit, segno } = TIPI_BASSI[t];
+  return segno ? [-(2 ** (bit - 1)), 2 ** (bit - 1) - 1] : [0, 2 ** bit - 1];
+}
 const NOMI_RISERVATI = new Set([
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
   'booleano', 'lista',
@@ -2474,6 +2645,22 @@ const NOMI_RISERVATI = new Set([
   'successo', 'errore', 'chiavi', 'contiene', 'rimuovi', 'dizionario', 'esito',
   // 0.7/0.8 (verifica + primitive interne con prefisso _)
   'verifica',
+  // systems: nomi dei tipi fissi e degli intrinseci (rottura minore dichiarata)
+  ...Object.keys(TIPI_BASSI), 'bool', 'puntatore', 'dimensione_di',
+  'allineamento_di', 'leggi_porta_u8', 'scrivi_porta_u8',
+  'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32', 'leggi_volatile',
+  'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
+  'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
+  'fine_heap', 'cambia_contesto', 'indirizzo_funzione',
+  'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
@@ -2576,6 +2763,7 @@ function analizzaTipo(t) {
   t = String(t).trim();
   if (t.startsWith('forse ')) return { k: 'forse', dentro: analizzaTipo(t.slice(6)) };
   if (eLista(t)) return { k: 'lista', dentro: analizzaTipo(dentroLista(t)) };
+  if (ePuntatore(t)) return { k: 'puntatore', dentro: analizzaTipo(dentroPuntatore(t)) };
   if (eEsito(t)) return { k: 'esito', dentro: analizzaTipo(dentroEsito(t)) };
   if (eDizionario(t)) {
     const [chiave, valore] = partiDizionario(t);
@@ -2591,6 +2779,7 @@ function stampaTipo(n) {
     return `forse ${stampaTipo(dentro)}`;
   }
   if (n.k === 'lista') return `lista[${stampaTipo(n.dentro)}]`;
+  if (n.k === 'puntatore') return `puntatore[${stampaTipo(n.dentro)}]`;
   if (n.k === 'esito') return `esito[${stampaTipo(n.dentro)}]`;
   if (n.k === 'dizionario') return `dizionario[${stampaTipo(n.chiave)}, ${stampaTipo(n.valore)}]`;
   return n.nome;
@@ -2841,6 +3030,8 @@ class ControlloreTipi {
       return this.assegnabile(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
     if (a.k === 'lista' && o.k === 'lista')
       return this.uguaglia(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
+    if (a.k === 'puntatore' && o.k === 'puntatore')
+      return this.uguaglia(stampaTipo(a.dentro), stampaTipo(o.dentro), nodo, descrizione);
     if (a.k === 'dizionario' && o.k === 'dizionario')
       return this.uguaglia(stampaTipo(a.chiave), stampaTipo(o.chiave), nodo, descrizione) &&
         this.uguaglia(stampaTipo(a.valore), stampaTipo(o.valore), nodo, descrizione);
@@ -2862,6 +3053,10 @@ class ControlloreTipi {
     if (na.k === 'lista' && nb.k === 'lista') {
       const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
       return dentro ? `lista[${dentro}]` : null;
+    }
+    if (na.k === 'puntatore' && nb.k === 'puntatore') {
+      const dentro = this.joinTipi(stampaTipo(na.dentro), stampaTipo(nb.dentro), nodo, descrizione);
+      return dentro ? `puntatore[${dentro}]` : null;
     }
     if (na.k === 'dizionario' && nb.k === 'dizionario') {
       const chiave = this.joinTipi(stampaTipo(na.chiave), stampaTipo(nb.chiave), nodo, descrizione);
@@ -2951,7 +3146,7 @@ class ControlloreTipi {
         if (chiave === 'span' || chiave === 'definizioni') continue;
         if (typeof valore === 'string' &&
             (chiave.startsWith('tipo') || chiave === 'restituisce') &&
-            /^(numero|testo|booleano|niente|forse |lista\[|dizionario\[|esito\[|\?\d+$)/.test(valore))
+            /^(numero|testo|booleano|niente|forse |lista\[|dizionario\[|esito\[|puntatore\[|u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|\?\d+$)/.test(valore))
           v[chiave] = this.zonka(valore);
         else if (Array.isArray(valore) && (chiave === 'tipiValori' || chiave === 'tipi'))
           v[chiave] = valore.map((t) => (typeof t === 'string' && contieneMeta(t) ? this.zonka(t) : t));
@@ -3025,7 +3220,7 @@ class ControlloreTipi {
       istr.firma = { parametri: istr.parametri.map((p) => p.tipoRisolto), restituisce };
       this.funzioni.set(istr.nome, { ...istr.firma, nodo: istr });
     }
-    const contesto = { inFunzione: false, cicli: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set() };
+    const contesto = { inFunzione: false, cicli: 0, pericoloso: 0, tipoRestituito: null, nomeFunzione: null, globali: new Set(), locali: new Set(), costanti: new Set(), costantiGlobali: new Set(), globaliSystems: new Set(), localiDichiarate: new Set(), parametri: new Set() };
     this.blocco(istruzioni, new Map(), contesto, true);
     this.risolviEVerifica(istruzioni);
     istruzioni.definizioni = { strutture: this.strutture, enumerazioni: this.enumerazioni };
@@ -3063,7 +3258,7 @@ class ControlloreTipi {
         if (istr.rami.some((r) => this.haRestituzioneConValore(r.corpo))) return true;
         if (istr.altrimenti && this.haRestituzioneConValore(istr.altrimenti)) return true;
       }
-      if (['mentre', 'ripeti', 'per'].includes(istr.tipo) && this.haRestituzioneConValore(istr.corpo)) return true;
+      if (['mentre', 'ripeti', 'per', 'pericoloso'].includes(istr.tipo) && this.haRestituzioneConValore(istr.corpo)) return true;
       if (istr.tipo === 'scegli' && istr.casi.some((c) => this.haRestituzioneConValore(c.corpo))) return true;
     }
     return false;
@@ -3071,6 +3266,7 @@ class ControlloreTipi {
   garantisceRestituzione(istruzioni) {
     for (const istr of istruzioni) {
       if (istr.tipo === 'restituisci' && istr.valore) return true;
+      if (istr.tipo === 'pericoloso' && this.garantisceRestituzione(istr.corpo)) return true;
       if (istr.tipo === 'se' && istr.altrimenti &&
           istr.rami.every((r) => this.garantisceRestituzione(r.corpo)) &&
           this.garantisceRestituzione(istr.altrimenti)) return true;
@@ -3099,13 +3295,29 @@ class ControlloreTipi {
       `"${mostrato}" è una costante: ${azione}. Il legame è fisso, ma il contenuto resta modificabile (esempio aggiungi su una lista costante)`,
       nodo);
   }
-  controllaNomeVariabile(nome, nodo, contesto) {
+  // F2 revisione M14: per/cattura omonimi di una globale systems
+  // creerebbero uno slot locale che dirotta le letture mentre le
+  // scritture marcate vanno alla globale: due storage, errore statico.
+  erroreSeGlobaleSystems(nome, ambiente, contesto, nodo, azione) {
+    if (!contesto.inFunzione || !contesto.globali.has(nome) ||
+        contesto.parametri.has(nome) || contesto.localiDichiarate.has(nome))
+      return;
+    const tipo = ambiente.get(nome);
+    if (contesto.globaliSystems.has(nome) || eBasso(tipo || '') ||
+        ePuntatore(tipo || '') || tipo === 'booleano')
+      this.errore(`"${nome}" è una globale systems (stato kernel): ${azione} creerebbe uno slot locale che nasconde la globale, usa un altro nome`, nodo);
+  }
+  controllaNomeVariabile(nome, nodo, contesto, tipoEsistente) {
     this.controllaNomeDichiarabile(nome, nodo, 'la variabile');
     if (this.funzioni.has(nome))
       this.errore(`"${nome}" è già il nome di una funzione: una variabile non può chiamarsi così`, nodo);
     if (this.strutture.has(nome) || this.enumerazioni.has(nome))
       this.errore(`"${nome}" è già il nome di un tipo: una variabile non può chiamarsi così`, nodo);
-    if (contesto.inFunzione && contesto.globali.has(nome) && !contesto.locali.has(nome))
+    // Eccezione systems dichiarata: globali di tipo fisso/puntatore sono
+    // stato kernel (tick, contatori handler) e si riassegnano in funzione.
+    if (contesto.inFunzione && contesto.globali.has(nome) && !contesto.locali.has(nome) &&
+        !eBasso(tipoEsistente || '') && !ePuntatore(tipoEsistente || '') &&
+        tipoEsistente !== 'booleano')
       this.errore(`"${nome}" è una variabile globale: dentro una funzione le globali si leggono ma non si riassegnano, usa un altro nome per la variabile locale`, nodo);
   }
   blocco(istruzioni, ambiente, contesto, primoLivello = false) {
@@ -3125,6 +3337,10 @@ class ControlloreTipi {
         this.errore('"importa" si usa solo a primo livello del programma', istr);
         break;
       case 'scegli': this.controllaScegli(istr, ambiente, contesto); break;
+      case 'pericoloso':
+        this.blocco(istr.corpo, ambiente,
+          { ...contesto, pericoloso: (contesto.pericoloso || 0) + 1 });
+        break;
       case 'assegna': {
         if (istr.destinazione) {
           // campo di struttura o elemento di lista/dizionario: si modifica
@@ -3133,7 +3349,7 @@ class ControlloreTipi {
           const tipoDest = this.tipoDestinazione(istr, ambiente, contesto);
           const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
           if (istr.operatore !== '=') {
-            const risultato = this.tipoBinaria(istr.operatore[0], tipoDest, ottenuto, istr);
+            const risultato = this.tipoBinaria(istr.operatore.slice(0, -1), tipoDest, ottenuto, istr);
             if (!this.assegnabile(tipoDest, risultato, istr, 'aggiornamento di elemento/campo'))
               this.errore(`questa destinazione è di tipo ${this.mostraTipo(tipoDest)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
           } else if (!this.assegnabile(tipoDest, ottenuto, istr, 'assegnazione a elemento/campo')) {
@@ -3141,15 +3357,45 @@ class ControlloreTipi {
           }
           break;
         }
-        const ottenuto = this.tipoDi(istr.valore, ambiente, contesto);
+        const ottenuto = this.tipoDi(istr.valore, ambiente,
+          primoLivello && !contesto.inFunzione
+            ? { ...contesto, inizializzatoreGlobale: true } : contesto);
         if (istr.tipoDichiarato) this.validaTipo(istr.tipoDichiarato, istr);
         const esistente = ambiente.get(istr.nome);
+        // Globale systems (tipo fisso/puntatore/booleano) riassegnata in
+        // funzione: scrive la globale in TUTTI i motori (interprete, IR
+        // hosted, freestanding), mai un'ombra locale. Il primo uso la
+        // registra; i successivi restano globali anche se il nome è
+        // ormai in contesto.locali.
+        if (contesto.inFunzione && contesto.globali.has(istr.nome) &&
+            !contesto.parametri.has(istr.nome) &&
+            !contesto.localiDichiarate.has(istr.nome) &&
+            (eBasso(esistente || '') || ePuntatore(esistente || '') ||
+             esistente === 'booleano')) {
+          if (istr.tipoDichiarato && contesto.globaliSystems.has(istr.nome))
+            this.errore(`"${istr.nome}" è già usata come globale systems in questa funzione: non puoi ridichiararla locale annotata, usa un altro nome`, istr);
+          if (istr.tipoDichiarato) {
+            // F5 Systems 2.0: ombra annotata DOPO una lettura del nome
+            // farebbe leggere allo slot locale (default) anche le
+            // letture precedenti, non la globale: errore statico.
+            if (contesto.letti && contesto.letti.has(istr.nome) &&
+                !contesto.localiDichiarate.has(istr.nome))
+              this.errore(`"${istr.nome}" è già stata letta in questa funzione: dichiarare ora una locale annotata omonima cambierebbe il significato delle letture precedenti (slot locale invece della globale), dichiara l'ombra prima di usarla o usa un altro nome`, istr);
+            // dichiarazione locale esplicita annotata: ombra lecita,
+            // la globale non viene toccata (F3 revisione M14)
+            contesto.localiDichiarate.add(istr.nome);
+          } else if (contesto.globaliSystems.has(istr.nome) ||
+                     !contesto.locali.has(istr.nome)) {
+            istr.globaleSystems = true;
+            contesto.globaliSystems.add(istr.nome);
+          }
+        }
         if (istr.operatore !== '=') {
           this.erroreSeCostante(istr.nome, istr, contesto,
             `non si può aggiornare con ${istr.operatore}`);
           if (!esistente)
             this.errore(`la variabile "${istr.nome}" non esiste ancora: creala con ${istr.nome} = ... prima di usare ${istr.operatore}`, istr, 'dante.nome-non-definito');
-          const risultato = this.tipoBinaria(istr.operatore[0], esistente, ottenuto, istr);
+          const risultato = this.tipoBinaria(istr.operatore.slice(0, -1), esistente, ottenuto, istr);
           if (!this.assegnabile(esistente, risultato, istr, `aggiornamento di "${istr.nome}"`))
             this.errore(`"${istr.nome}" è di tipo ${this.mostraTipo(esistente)}, non puoi aggiornarla con un ${this.mostraTipo(risultato)}`, istr);
           istr.tipoVariabile = (ambiente.dichiarati && ambiente.dichiarati.get(istr.nome)) || esistente;
@@ -3160,7 +3406,7 @@ class ControlloreTipi {
           this.errore(`"${istr.nomeVisualizzato || istr.nome}" esiste già: una costante si dichiara una volta sola nello stesso scope e non si può ridichiarare`, istr);
         if (!istr.costante)
           this.erroreSeCostante(istr.nome, istr, contesto, 'non si può riassegnare');
-        this.controllaNomeVariabile(istr.nome, istr, contesto);
+        this.controllaNomeVariabile(istr.nome, istr, contesto, esistente);
         if (contesto.inFunzione) contesto.locali.add(istr.nome);
         const dichiaratoSlot = ambiente.dichiarati && ambiente.dichiarati.get(istr.nome);
         const tipoSlot = dichiaratoSlot || esistente;
@@ -3261,6 +3507,8 @@ class ControlloreTipi {
         }
         else this.errore(`per...in vuole una lista, un testo o un dizionario (ne visita le chiavi), non ${this.mostraTipo(t)}`, istr.lista);
         const esistente = ambiente.get(istr.variabile);
+        this.erroreSeGlobaleSystems(istr.variabile, ambiente, contesto, istr,
+          'usarla come variabile del ciclo "per"');
         this.erroreSeCostante(istr.variabile, istr, contesto,
           'non si può usare come variabile del ciclo "per"');
         this.controllaNomeVariabile(istr.variabile, istr, contesto);
@@ -3288,12 +3536,15 @@ class ControlloreTipi {
         const locale = copiaAmbiente(ambiente); // vede le globali dichiarate prima
         istr.parametri.forEach((p) => locale.set(p.nome, p.tipoRisolto));
         const ctx = {
-          inFunzione: true, cicli: 0,
+          inFunzione: true, cicli: 0, pericoloso: 0,
           tipoRestituito: istr.firma.restituisce, nomeFunzione: istr.nome,
           globali: new Set(contesto.globali),
           locali: new Set(istr.parametri.map((p) => p.nome)),
           costanti: new Set(),
           costantiGlobali: new Set(contesto.costanti || []),
+          globaliSystems: new Set(), localiDichiarate: new Set(),
+          letti: new Set(),
+          parametri: new Set(istr.parametri.map((p) => p.nome)),
         };
         this.blocco(istr.corpo, locale, ctx);
         if (istr.firma.restituisce !== 'niente' && !this.garantisceRestituzione(istr.corpo))
@@ -3325,6 +3576,18 @@ class ControlloreTipi {
   // istr.tipoDestinazione e i tipi di oggetto/indice per IR e interprete
   tipoDestinazione(istr, ambiente, contesto) {
     const dest = istr.destinazione;
+    if (dest.tipo === 'unaria' && dest.op === '*') {
+      if (!contesto.pericoloso)
+        this.errore('scrivere attraverso un puntatore è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', dest);
+      const t = this.tipoDi(dest.expr, ambiente, contesto);
+      if (!ePuntatore(t))
+        this.errore(`puoi scrivere attraverso solo un puntatore, non ${this.mostraTipo(t)}`, dest);
+      const dentro = dentroPuntatore(t);
+      if (!eBasso(dentro) && !ePuntatore(dentro))
+        this.errore(`scrivere un puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori`, dest);
+      istr.tipoDestinazione = dentro;
+      return dentro;
+    }
     if (dest.tipo === 'campo') {
       const tOggetto = this.tipoDi(dest.oggetto, ambiente, contesto);
       const def = this.strutture.get(tOggetto);
@@ -3379,6 +3642,8 @@ class ControlloreTipi {
   }
   registraCattura(nome, tipo, ambiente, contesto, nodo) {
     if (nome === '_') return;
+    this.erroreSeGlobaleSystems(nome, ambiente, contesto, nodo,
+      'usarla come nome catturato in "scegli"');
     this.erroreSeCostante(nome, nodo, contesto,
       'non si può usare come nome catturato in "scegli"');
     this.controllaNomeVariabile(nome, nodo, contesto);
@@ -3539,7 +3804,8 @@ class ControlloreTipi {
         this.errore(`tipo non valido "${t}": dopo "forse" serve un tipo vero, esempio forse numero`, nodo);
       this.validaTipo(dentro, nodo); return;
     }
-    if (TIPI_BASE.has(t)) return;
+    if (TIPI_BASE.has(t) || eBasso(t)) return;
+    if (ePuntatore(t)) { this.validaTipo(dentroPuntatore(t), nodo); return; }
     if (eLista(t)) {
       const dentro = dentroLista(t);
       if (dentro === 'niente')
@@ -3573,12 +3839,16 @@ class ControlloreTipi {
   tipoDiInterno(expr, ambiente, contesto) {
     switch (expr.tipo) {
       case 'letterale':
+        if (expr.carattere) return 'u8';
         return expr.valore === null ? 'niente'
           : typeof expr.valore === 'number' ? 'numero'
           : typeof expr.valore === 'string' ? 'testo' : 'booleano';
       case 'nome': {
         const t = ambiente.get(expr.nome);
-        if (t) return t;
+        if (t) {
+          if (contesto.inFunzione && contesto.letti) contesto.letti.add(expr.nome);
+          return t;
+        }
         if (this.funzioni.has(expr.nome) || INCORPORATE.includes(expr.nome))
           this.errore(`"${expr.nome}" è una funzione: chiamala con le parentesi, esempio ${expr.nome}(...)`, expr);
         if (this.strutture.has(expr.nome))
@@ -3745,10 +4015,30 @@ class ControlloreTipi {
       }
       case 'unaria': {
         const t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (expr.op === '*') {
+          if (!contesto.pericoloso)
+            this.errore('leggere attraverso un puntatore è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', expr);
+          if (!ePuntatore(t))
+            this.errore(`puoi dereferenziare solo un puntatore, non ${this.mostraTipo(t)}`, expr);
+          const dentro = dentroPuntatore(t);
+          if (!eBasso(dentro) && !ePuntatore(dentro))
+            this.errore(`dereferenziare un puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori (i tipi heap fabbricerebbero riferimenti invalidi)`, expr);
+          return dentro;
+        }
+        if (expr.op === '~') {
+          if (!eBasso(t))
+            this.errore(`"~" (negazione bit a bit) vuole un intero a dimensione fissa, non ${this.mostraTipo(t)}`, expr);
+          return t;
+        }
         if (expr.op === 'non') {
           if (!this.assegnabile('booleano', t, expr, '"non"'))
             this.errore(`"non" vuole un booleano, non ${this.mostraTipo(t)}`, expr);
           return 'booleano';
+        }
+        if (eBasso(t)) {
+          if (!TIPI_BASSI[t].segno)
+            this.errore(`non posso cambiare segno a ${t}: è senza segno, converti prima a un tipo con segno`, expr);
+          return t;
         }
         if (!this.assegnabile('numero', t, expr, 'cambio di segno'))
           this.errore(`non posso cambiare segno a ${this.mostraTipo(t)}`, expr);
@@ -3768,6 +4058,17 @@ class ControlloreTipi {
         const sx = this.tipoDi(expr.sx, ambiente, contesto);
         const dx = this.tipoDi(expr.dx, ambiente, contesto);
         return this.tipoBinaria(expr.op, sx, dx, expr);
+      }
+      case 'conversione_puntatore': {
+        // F10: puntatore costante come inizializzatore di globale a
+        // primo livello è ammesso (nessuna dereferenziazione implicita)
+        if (!contesto.pericoloso && !contesto.inizializzatoreGlobale)
+          this.errore('creare un puntatore da un indirizzo è un\'operazione pericolosa: mettila in un blocco pericoloso { ... }', expr);
+        this.validaTipo(expr.tipoPuntatore, expr);
+        const t = this.tipoDi(expr.expr, ambiente, contesto);
+        if (t !== 'usize' && t !== 'numero')
+          this.errore(`l'indirizzo per ${expr.tipoPuntatore} deve essere usize, non ${this.mostraTipo(t)}: converti con usize(...)`, expr.expr);
+        return expr.tipoPuntatore;
       }
       case 'chiamata': return this.tipoChiamata(expr, ambiente, contesto);
     }
@@ -3803,6 +4104,24 @@ class ControlloreTipi {
     if (eForse(sx) || eForse(dx) || sx === 'niente' || dx === 'niente') {
       const colpevole = eForse(sx) ? sx : eForse(dx) ? dx : 'niente';
       this.errore(`questo valore è "${this.mostraTipo(colpevole)}": potrebbe essere niente. Controllalo prima con "se x != niente { ... }" oppure usa oppure(x, valore_di_riserva)`, nodo);
+    }
+    if (['&', '|', '^', '<<', '>>'].includes(op)) {
+      if (eBasso(sx) && sx === dx) return sx;
+      if (['<<', '>>'].includes(op) && eBasso(sx) && eBasso(dx)) return sx;
+      this.errore(`l'operazione bit a bit "${op}" vuole interi a dimensione fissa dello stesso tipo, non ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}`, nodo);
+    }
+    if (ePuntatore(sx) || ePuntatore(dx)) {
+      if ((op === '+' && ePuntatore(sx) && dx === 'isize') ||
+          (op === '-' && ePuntatore(sx) && dx === 'isize')) return sx;
+      if (op === '-' && ePuntatore(sx) && sx === dx) return 'isize';
+      this.errore(`aritmetica dei puntatori: puntatore + isize, puntatore - isize o puntatore - puntatore dello stesso tipo, non ${this.mostraTipo(sx)} ${op} ${this.mostraTipo(dx)}`, nodo);
+    }
+    if (eBasso(sx) || eBasso(dx)) {
+      if (sx !== dx)
+        this.errore(`non posso operare tra ${this.mostraTipo(sx)} e ${this.mostraTipo(dx)}: i tipi fissi non si mescolano, converti esplicitamente (esempio u16(x))`, nodo);
+      if (['>', '<', '>=', '<='].includes(op)) return 'booleano';
+      if (['+', '-', '*', '/', '%'].includes(op)) return sx;
+      this.errore(`operazione "${op}" non ammessa tra ${sx}`, nodo);
     }
     if (op === '+') {
       const risultato = (a, b) =>
@@ -3903,6 +4222,147 @@ class ControlloreTipi {
     }
     if (this.enumerazioni.has(expr.nome))
       this.errore(`"${expr.nome}" è una enumerazione: usa una variante, esempio ${expr.nome}.${this.enumerazioni.get(expr.nome).varianti[0].nome}`, expr);
+    // systems: forme speciali prima di valutare gli argomenti
+    if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+      if (expr.argomenti.length !== 1 || expr.argomenti[0].tipo !== 'nome')
+        this.errore(`${expr.nome}(T) vuole un tipo, esempio ${expr.nome}(u64)`, expr);
+      const nomeTipo = expr.argomenti[0].nome === 'bool' ? 'booleano' : expr.argomenti[0].nome;
+      if (!layoutTipo(nomeTipo, { strutture: this.strutture }))
+        this.errore(`${expr.nome} è definito per tipi fissi, booleano, puntatore[T] e strutture di campi fissi, non per ${nomeTipo} (i tipi heap non hanno dimensione stabile)`, expr);
+      expr.tipoArgomento = nomeTipo;
+      return 'usize';
+    }
+    if (eBasso(expr.nome)) {
+      if (expr.argomenti.length !== 1)
+        this.errore(`la conversione ${expr.nome}(x) vuole un argomento`, expr);
+      const t = this.tipoDi(expr.argomenti[0], ambiente, contesto);
+      if (ePuntatore(t)) {
+        // puntatore -> intero solo usize/isize e solo in pericoloso
+        if (!contesto.pericoloso)
+          this.errore('convertire un puntatore a intero è pericoloso: mettilo in un blocco pericoloso { ... }', expr);
+        if (expr.nome !== 'usize' && expr.nome !== 'isize')
+          this.errore(`un puntatore si converte solo a usize/isize, non a ${expr.nome}`, expr);
+        expr.conversioneBassa = expr.nome;
+        return expr.nome;
+      }
+      if (!eBasso(t) && t !== 'numero' && t !== 'booleano')
+        this.errore(`non posso convertire ${this.mostraTipo(t)} a ${expr.nome}: servono un numero o un intero fisso`, expr.argomenti[0]);
+      const arg = expr.argomenti[0];
+      if (arg.tipo === 'letterale' && typeof arg.valore === 'number') {
+        const [min, max] = intervalloBasso(expr.nome);
+        if (!Number.isSafeInteger(arg.valore))
+          this.errore(`il letterale ${arg.valore} supera gli interi esatti (2^53-1): i letterali 64-bit pieni non sono ancora supportati, dichiarato in docs/LIMITI.md`, arg);
+        if (!Number.isInteger(arg.valore) || arg.valore < min || arg.valore > max)
+          this.errore(`il letterale ${arg.valore} non sta in ${expr.nome} (${min}..${max}): la conversione non tronca in silenzio`, arg);
+      }
+      expr.conversioneBassa = expr.nome;
+      return expr.nome;
+    }
+    if (['syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+        'leggi_byte_utente'].includes(expr.nome)) {
+      // M8: ABI utente sicura, niente blocco pericoloso: la syscall
+      // int 0x80 e il buffer utente sono l'interfaccia ring3, il
+      // kernel valida tutto. Fuori da un processo utente (kernel o
+      // interprete) non sono simulati: errore dichiarato altrove.
+      const tipiU = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
+      const vuoleU = (attesi) => {
+        if (tipiU.length !== attesi.length ||
+            attesi.some((a, i) => tipiU[i] !== a))
+          this.errore(`"${expr.nome}" vuole (${attesi.join(', ')}), hai dato (${tipiU.map((t) => this.mostraTipo(t)).join(', ')})`, expr);
+      };
+      if (expr.nome === 'syscall_utente') {
+        vuoleU(['u64', 'u64', 'u64', 'u64']); return 'u64';
+      }
+      if (expr.nome === 'memoria_utente') { vuoleU([]); return 'usize'; }
+      if (expr.nome === 'scrivi_byte_utente') {
+        vuoleU(['u64', 'u8']); return 'booleano';
+      }
+      vuoleU(['u64']); return 'u64';
+    }
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
+        'maschera_irq', 'info_multiboot', 'magic_multiboot',
+        'inizio_heap', 'fine_heap', 'cambia_contesto',
+        'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+        'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0'].includes(expr.nome)) {
+      if (!contesto.pericoloso)
+        this.errore(`"${expr.nome}" è un intrinseco hardware pericoloso: mettilo in un blocco pericoloso { ... }`, expr);
+      // indirizzo_funzione prende un nome nudo: non è un'espressione.
+      const tipi = expr.nome === 'indirizzo_funzione' ? ['usize']
+        : expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
+      const vuole = (n, attesi) => {
+        if (tipi.length !== n || attesi.some((a, i) => a && tipi[i] !== a))
+          this.errore(`"${expr.nome}" vuole (${attesi.filter(Boolean).join(', ')}), hai dato (${tipi.map((t) => this.mostraTipo(t)).join(', ')})`, expr);
+      };
+      if (expr.nome === 'leggi_porta_u8') { vuole(1, ['u16']); return 'u8'; }
+      if (expr.nome === 'scrivi_porta_u8') { vuole(2, ['u16', 'u8']); return 'niente'; }
+      if (expr.nome === 'leggi_porta_u16') { vuole(1, ['u16']); return 'u16'; }
+      if (expr.nome === 'scrivi_porta_u16') { vuole(2, ['u16', 'u16']); return 'niente'; }
+      if (expr.nome === 'leggi_porta_u32') { vuole(1, ['u16']); return 'u32'; }
+      if (expr.nome === 'scrivi_porta_u32') { vuole(2, ['u16', 'u32']); return 'niente'; }
+      if (['carica_idt', 'abilita_interrupt', 'disabilita_interrupt',
+          'rimappa_pic'].includes(expr.nome)) {
+        vuole(0, []); return 'niente';
+      }
+      if (expr.nome === 'smaschera_irq' || expr.nome === 'maschera_irq') {
+        vuole(1, ['u8']); return 'niente';
+      }
+      if (expr.nome === 'info_multiboot') { vuole(0, []); return 'puntatore[u8]'; }
+      if (expr.nome === 'magic_multiboot') { vuole(0, []); return 'u32'; }
+      if (expr.nome === 'inizio_heap' || expr.nome === 'fine_heap') {
+        vuole(0, []); return 'usize';
+      }
+      if (expr.nome === 'leggi_flag_interrupt' || expr.nome === 'in_handler') {
+        vuole(0, []); return 'booleano';
+      }
+      if (expr.nome === 'trampolino_fine' || expr.nome === 'frame_interrotto') {
+        vuole(0, []); return 'usize';
+      }
+      if (expr.nome === 'cambia_stack_interrotto') {
+        vuole(1, ['usize']); return 'booleano';
+      }
+      // M11: campo del frame interrotto (0..21, docs/DEBUG.md)
+      if (expr.nome === 'campo_frame') { vuole(1, ['u64']); return 'u64'; }
+      // M4/M5: registri controllo tipizzati, CPUID, NX, TLB, confini ELF
+      if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(expr.nome)) {
+        vuole(0, []); return 'u64';
+      }
+      if (expr.nome === 'scrivi_cr3') { vuole(1, ['u64']); return 'niente'; }
+      if (expr.nome === 'invalida_tlb') { vuole(1, ['usize']); return 'niente'; }
+      if (expr.nome === 'abilita_nx') { vuole(0, []); return 'booleano'; }
+      if (['cpuid_eax', 'cpuid_edx', 'cpuid_ecx'].includes(expr.nome)) {
+        vuole(1, ['u32']); return 'u32';
+      }
+      if (['inizio_testo', 'fine_testo', 'inizio_dati', 'fine_dati',
+          'guardia_stack'].includes(expr.nome)) { vuole(0, []); return 'usize'; }
+      if (expr.nome === 'chiama_indirizzo') { vuole(1, ['usize']); return 'niente'; }
+      if (expr.nome === 'imposta_rsp0') { vuole(1, ['u64']); return 'niente'; }
+      if (expr.nome === 'leggi_rsp0') { vuole(0, []); return 'u64'; }
+      if (expr.nome === 'cambia_contesto') {
+        vuole(2, ['puntatore[usize]', 'usize']); return 'niente';
+      }
+      if (expr.nome === 'indirizzo_funzione') {
+        // Argomento: nome nudo di una funzione () -> niente dichiarata.
+        const arg = expr.argomenti[0];
+        const firma = arg && arg.tipo === 'nome' && this.funzioni.get(arg.nome);
+        if (expr.argomenti.length !== 1 || !firma || firma.parametri.length ||
+            firma.restituisce !== 'niente' || arg.nome === 'avvio')
+          this.errore('"indirizzo_funzione" vuole il nome di una funzione dichiarata senza parametri e senza ritorno, esempio indirizzo_funzione(task_a)', expr);
+        return 'usize';
+      }
+      if (!ePuntatore(tipi[0] || ''))
+        this.errore(`"${expr.nome}" vuole un puntatore[T] come primo argomento, non ${this.mostraTipo(tipi[0] || 'niente')}`, expr);
+      const dentro = dentroPuntatore(tipi[0]);
+      if (!eBasso(dentro) && !ePuntatore(dentro))
+        this.errore(`"${expr.nome}" su puntatore[${dentro}] non è ammesso: solo tipi fissi e puntatori`, expr);
+      if (expr.nome === 'leggi_volatile') { vuole(1, [null]); return dentro; }
+      vuole(2, [null, dentro]); return 'niente';
+    }
     if (expr.argomentiNominati && expr.argomentiNominati.length)
       this.errore('gli argomenti con nome servono solo per creare una struttura, esempio Persona(eta: 20)', expr);
     const tipiArg = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
@@ -4114,6 +4574,7 @@ function controllaTipi(sorgente, nomeFile, opzioni = {}) {
 
 module.exports = {
   ControlloreTipi, controllaTipi, compatibile, unifica, raffina,
+  TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, intervalloBasso, layoutTipo,
   eForse, dentroForse, eLista, dentroLista, eEsito, dentroEsito,
   eDizionario, partiDizionario, INCORPORATE, NOMI_RISERVATI, PRIMITIVE,
 };
@@ -4127,7 +4588,7 @@ __danteDefinisci("src/interprete.js", function (module, exports, require) {
 // toccano le globali. Valori: numero/testo/booleano/forse per copia,
 // lista per riferimento condiviso (aggiungi si vede da ogni alias).
 const { ErroreDante } = require('./errori.js');
-const { controllaTipi } = require('./tipi.js');
+const { controllaTipi, layoutTipo } = require('./tipi.js');
 
 class Restituisci { constructor(valore) { this.valore = valore; } }
 class Salta {}
@@ -4242,6 +4703,10 @@ function uguali(sx, dx) {
 function valorePredefinito(tipo, definizioni) {
   if (!tipo || tipo.startsWith('forse ') || tipo === 'niente') return null;
   if (tipo === 'numero') return 0;
+  // F5: tipi fissi/puntatore default 0 come nel C freestanding
+  // (prima: niente nell'interprete, 0 nel kernel: divergenza)
+  if (['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'].includes(tipo) ||
+      tipo.startsWith('puntatore[')) return 0;
   if (tipo === 'testo') return '';
   if (tipo === 'booleano') return false;
   if (tipo.startsWith('lista[')) return [];
@@ -4265,7 +4730,7 @@ function valorePredefinito(tipo, definizioni) {
 // slot dichiarati in un corpo (assegnazioni e variabili per), con tipo noto
 function raccogliSlot(istruzioni, slot = new Map()) {
   for (const istr of istruzioni) {
-    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !slot.has(istr.nome))
+    if (istr.tipo === 'assegna' && istr.nome && istr.operatore === '=' && !istr.globaleSystems && !slot.has(istr.nome))
       slot.set(istr.nome, istr.tipoVariabile || 'numero');
     if (istr.tipo === 'per') {
       if (!slot.has(istr.variabile)) slot.set(istr.variabile, istr.tipoElemento);
@@ -4287,7 +4752,7 @@ function raccogliSlot(istruzioni, slot = new Map()) {
         raccogliSlot(caso.corpo, slot);
       }
     }
-    if (['mentre', 'ripeti'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
+    if (['mentre', 'ripeti', 'pericoloso'].includes(istr.tipo)) raccogliSlot(istr.corpo, slot);
   }
   return slot;
 }
@@ -4569,6 +5034,19 @@ function validaOpzioniInterprete(opzioni) {
       (typeof opzioni.limitePassi === 'number' ? ` (${opzioni.limitePassi})` : ''));
 }
 
+// Wrap a dimensione fissa via BigInt: esatto anche a 64 bit.
+function avvolgiBasso(tipo, v) {
+  const bit = BigInt({ u8: 8, u16: 16, u32: 32, u64: 64, i8: 8, i16: 16,
+    i32: 32, i64: 64, usize: 64, isize: 64 }[tipo]);
+  let r = typeof v === 'bigint' ? v
+    : BigInt(Math.trunc(v === true ? 1 : v === false ? 0 : v));
+  const modulo = 1n << bit;
+  r = ((r % modulo) + modulo) % modulo;
+  if (tipo.startsWith('i') && r >= (1n << (bit - 1n))) r -= modulo;
+  return r <= BigInt(Number.MAX_SAFE_INTEGER) &&
+    r >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(r) : r;
+}
+
 class Interprete {
   constructor(opzioni = {}) {
     validaOpzioniInterprete(opzioni);
@@ -4674,11 +5152,13 @@ class Interprete {
         if (istr.destinazione) { this.assegnaDestinazione(istr, ambiente); break; }
         let valore = this.valuta(istr.valore, ambiente);
         if (istr.operatore !== '=')
-          valore = this.operatoreBinario(istr.operatore[0], ambiente.leggi(istr.nome, istr), valore, istr);
-        ambiente.assegna(istr.nome, valore);
+          valore = this.operatoreBinario(istr.operatore.slice(0, -1), ambiente.leggi(istr.nome, istr), valore, istr);
+        if (istr.globaleSystems) this.globale.assegna(istr.nome, valore);
+        else ambiente.assegna(istr.nome, valore);
         break;
       }
       case 'scegli': this.eseguiScegli(istr, ambiente); break;
+      case 'pericoloso': this.eseguiBlocco(istr.corpo, ambiente); break;
       case 'se': {
         for (const ramo of istr.rami)
           if (this.valuta(ramo.condizione, ambiente) === true) { this.eseguiBlocco(ramo.corpo, ambiente); return; }
@@ -4785,7 +5265,7 @@ class Interprete {
     const attuale = istr.operatore !== '=' ? leggi() : null;
     let valore = this.valuta(istr.valore, ambiente);
     if (istr.operatore !== '=')
-      valore = this.operatoreBinario(istr.operatore[0], attuale, valore, istr);
+      valore = this.operatoreBinario(istr.operatore.slice(0, -1), attuale, valore, istr);
     scrivi(valore);
   }
   valuta(expr, ambiente) {
@@ -4820,9 +5300,20 @@ class Interprete {
         return elementi[indice];
       }
       case 'unaria': {
+        if (expr.op === '*')
+          throw new ErroreDante('dereferenziare un puntatore richiede il profilo freestanding: compila con --target x86_64-none', expr.span);
         const v = this.valuta(expr.expr, ambiente);
+        // F7: ~ e - su tipi fissi con wrap definito, come freestanding
+        const BASSI = ['u8','u16','u32','u64','i8','i16','i32','i64','usize','isize'];
+        if ((expr.op === '~' || expr.op === '-') && BASSI.includes(expr.tipoInferito)) {
+          const b = typeof v === 'bigint' ? v : BigInt(Math.trunc(v));
+          return avvolgiBasso(expr.tipoInferito, expr.op === '~' ? ~b : -b);
+        }
+        if (expr.op === '~') return ~v;
         return expr.op === 'non' ? v !== true : -v;
       }
+      case 'conversione_puntatore':
+        throw new ErroreDante('i puntatori raw richiedono il profilo freestanding: compila con --target x86_64-none', expr.span);
       case 'binaria': {
         if (expr.op === 'e')
           return this.valuta(expr.sx, ambiente) === true && this.valuta(expr.dx, ambiente) === true;
@@ -4850,6 +5341,30 @@ class Interprete {
         variante: expr.varianteInfo.variante,
         valori: expr.argomenti.map((a) => this.valuta(a, ambiente)),
       };
+    }
+    if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic',
+  'smaschera_irq', 'maschera_irq', 'info_multiboot',
+  'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
+  'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(expr.nome))
+      throw new ErroreDante(`"${expr.nome}" è un intrinseco hardware: richiede il profilo freestanding (--target x86_64-none), non l'interprete`, expr.span);
+    if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+      const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
+      if (!layout)
+        throw new ErroreDante(`${expr.nome}(${expr.tipoArgomento}) non ha layout systems definito`, expr.span);
+      return expr.nome === 'dimensione_di' ? layout.dimensione : layout.allineamento;
+    }
+    if (expr.conversioneBassa) {
+      const v = this.valuta(expr.argomenti[0], ambiente);
+      return avvolgiBasso(expr.conversioneBassa, v);
     }
     const argomenti = [];
     for (const a of expr.argomenti) argomenti.push(this.valuta(a, ambiente));
@@ -4883,6 +5398,22 @@ class Interprete {
   }
   operatoreBinario(op, sx, dx, nodo) {
     const span = nodo && nodo.span;
+    // systems: aritmetica a dimensione fissa con wrap definito
+    const tipoBasso = nodo && nodo.tipoInferito;
+    const BASSI = { u8: 8, u16: 16, u32: 32, u64: 64, i8: 8, i16: 16, i32: 32, i64: 64, usize: 64, isize: 64 };
+    if (BASSI[tipoBasso] && ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>'].includes(op)) {
+      const a = BigInt(Math.trunc(sx === true ? 1 : sx === false ? 0 : Number(sx))),
+        b = typeof dx === 'bigint' ? dx : BigInt(Math.trunc(Number(dx)));
+      const aa = typeof sx === 'bigint' ? sx : a;
+      if ((op === '/' || op === '%') && b === 0n)
+        throw new ErroreDante('divisione per zero: non si può dividere per 0', span);
+      const bit = BigInt(BASSI[tipoBasso]);
+      const conteggio = b & (bit - 1n); // mascherato, come freestanding
+      let r = { '+': aa + b, '-': aa - b, '*': aa * b,
+        '/': aa / b, '%': aa % b, '&': aa & b, '|': aa | b, '^': aa ^ b,
+        '<<': aa << conteggio, '>>': aa >> conteggio }[op];
+      return avvolgiBasso(tipoBasso, r);
+    }
     if (op === '==') return uguali(sx, dx);
     if (op === '!=') return !uguali(sx, dx);
     if (op === '+') {
@@ -5101,7 +5632,10 @@ class GeneratoreFunzione {
     }
     return this.costante(null, tipo, span);
   }
-  ambitoDi(nome) { return this.principale ? 'globale' : 'locale'; }
+  ambitoDi(nome, istr) {
+    if (this.principale || (istr && istr.globaleSystems)) return 'globale';
+    return 'locale';
+  }
 
   blocco(istruzioni) {
     for (const istr of istruzioni) {
@@ -5131,10 +5665,10 @@ class GeneratoreFunzione {
         let valore = this.espressione(istr.valore);
         if (istr.operatore !== '=') {
           const attuale = this.leggi(istr.nome, istr.tipoVista || istr.tipoVariabile, span);
-          valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+          valore = this.binaria(istr.operatore.slice(0, -1), attuale, valore, istr);
         }
         valore = this.converti(valore, istr.tipoVariabile, span);
-        this.scriviSlot(istr.nome, this.ambitoDi(istr.nome), valore, span);
+        this.scriviSlot(istr.nome, this.ambitoDi(istr.nome, istr), valore, span);
         break;
       }
       case 'scegli': this.scegli(istr); break;
@@ -5307,7 +5841,7 @@ class GeneratoreFunzione {
       const ricarica = this.proteggi(attuale ? [oggetto, attuale] : [oggetto], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_campo', {
         campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
@@ -5330,7 +5864,7 @@ class GeneratoreFunzione {
           : [oggetto, chiave], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, chiaveOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_chiave', {
         operandi: [oggettoOra.temp, chiaveOra.temp, valore.temp],
@@ -5353,7 +5887,7 @@ class GeneratoreFunzione {
           : [oggetto, indice], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, indiceOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_indice', {
         operandi: [oggettoOra.temp, indiceOra.temp, valore.temp],
@@ -5726,7 +6260,42 @@ function abbassaProgramma(istruzioni) {
 }
 
 function generaIR(sorgente, nomeFile, opzioni = {}) {
-  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile, opzioni));
+  const istruzioni = controllaTipi(sorgente, nomeFile, opzioni);
+  // systems non passa dall'IR hosted: rifiuto chiaro, mai crash
+  const cercaSystems = (v, visti = new Set()) => {
+    if (!v || typeof v !== 'object' || visti.has(v)) return null;
+    visti.add(v);
+    if (v.tipo === 'pericoloso' || v.tipo === 'conversione_puntatore' ||
+        v.conversioneBassa || v.tipoArgomento ||
+        ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic',
+  'smaschera_irq', 'maschera_irq', 'info_multiboot',
+  'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
+  'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(v.nome) ||
+        (typeof v.tipoInferito === 'string' &&
+          /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|puntatore\[)/.test(v.tipoInferito)))
+      return v;
+    for (const figlio of Object.values(v)) {
+      if (Array.isArray(figlio)) {
+        for (const e of figlio) { const r = cercaSystems(e, visti); if (r) return r; }
+      } else { const r = cercaSystems(figlio, visti); if (r) return r; }
+    }
+    return null;
+  };
+  const nodoSystems = cercaSystems(istruzioni);
+  if (nodoSystems)
+    throw new ErroreDante(
+      'questo programma usa Dante Systems (tipi fissi, puntatori, pericoloso o intrinseci): compila con dante costruisci --target x86_64-none, il profilo hosted non lo supporta',
+      nodoSystems.span);
+  const programma = abbassaProgramma(istruzioni);
   verificaIR(programma);
   return programma;
 }
@@ -8900,7 +9469,7 @@ function numeroStampato(valore) {
 }
 
 const PRECEDENZA = { o: 1, e: 2, '==': 3, '!=': 3, '>': 3, '<': 3, '>=': 3, '<=': 3,
-  '+': 4, '-': 4, '*': 5, '/': 5, '%': 5 };
+  '&': 4, '|': 4, '^': 4, '<<': 5, '>>': 5, '+': 6, '-': 6, '*': 7, '/': 7, '%': 7 };
 
 function espressione(expr, contesto = 0) {
   switch (expr.tipo) {
@@ -8908,6 +9477,10 @@ function espressione(expr, contesto = 0) {
       if (expr.valore === null) return 'niente';
       if (expr.valore === true) return 'vero';
       if (expr.valore === false) return 'falso';
+      if (expr.carattere) {
+        const speciali = { 10: '\\n', 13: '\\r', 9: '\\t', 92: '\\\\', 39: "\\'", 0: '\\0' };
+        return `'${speciali[expr.valore] ?? String.fromCharCode(expr.valore)}'`;
+      }
       if (typeof expr.valore === 'string') return testoCitato(expr.valore);
       return numeroStampato(expr.valore);
     case 'nome': return expr.nome;
@@ -8916,25 +9489,27 @@ function espressione(expr, contesto = 0) {
     case 'dizionario':
       return `{${expr.coppie.map((c) =>
         `${espressione(c.chiave)}: ${espressione(c.valore)}`).join(', ')}}`;
-    case 'campo': return `${espressione(expr.oggetto, 7)}.${expr.campo}`;
-    case 'indice': return `${espressione(expr.lista, 7)}[${espressione(expr.indice)}]`;
+    case 'campo': return `${espressione(expr.oggetto, 9)}.${expr.campo}`;
+    case 'indice': return `${espressione(expr.lista, 9)}[${espressione(expr.indice)}]`;
     case 'chiamata': {
       const argomenti = [
         ...expr.argomenti.map((a) => espressione(a)),
         ...(expr.argomentiNominati || []).map((a) => `${a.nome}: ${espressione(a.valore)}`),
       ].join(', ');
-      if (expr.oggetto) return `${espressione(expr.oggetto, 7)}.${expr.variante}(${argomenti})`;
+      if (expr.oggetto) return `${espressione(expr.oggetto, 9)}.${expr.variante}(${argomenti})`;
       return `${expr.nome}(${argomenti})`;
     }
     case 'unaria': {
-      const p = 6;
+      const p = 8;
       const testo = expr.op === 'non'
-        ? `non ${espressione(expr.expr, p)}` : `-${espressione(expr.expr, p)}`;
+        ? `non ${espressione(expr.expr, p)}` : `${expr.op}${espressione(expr.expr, p)}`;
       return p < contesto ? `(${testo})` : testo;
     }
+    case 'conversione_puntatore':
+      return `${expr.tipoPuntatore}(${espressione(expr.expr)})`;
     case 'prova': {
-      const testo = `prova ${espressione(expr.expr, 6)}`;
-      return 6 < contesto ? `(${testo})` : testo;
+      const testo = `prova ${espressione(expr.expr, 8)}`;
+      return 8 < contesto ? `(${testo})` : testo;
     }
     case 'binaria': {
       const p = PRECEDENZA[expr.op];
@@ -9067,6 +9642,9 @@ class Formattatore {
         this.ultimaRigaOriginale = rigaFine(istr);
         break;
       }
+      case 'pericoloso':
+        this.corpoConGraffe('pericoloso', istr.corpo, livello, istr);
+        break;
       case 'mentre':
         this.corpoConGraffe(`mentre ${espressione(istr.condizione)}`, istr.corpo, livello, istr);
         break;
@@ -10190,7 +10768,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.2.0' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.3.0' },
         });
         break;
       case 'initialized': break;
@@ -10310,6 +10888,2313 @@ function avviaLSP(opzioni = {}) {
 module.exports = { creaServerLSP, avviaLSP, simboliDocumento, percorsoDaUri, DESCRIZIONI };
 
 });
+__danteDefinisci("src/sistemi.js", function (module, exports, require) {
+'use strict';
+// Dante Systems (sperimentale): profilo freestanding x86_64-none.
+// Frontend condiviso (lexer/parser/controllo tipi), IR systems tipizzata
+// e verificata, backend C freestanding senza libc e senza runtime
+// standard. Subset dichiarato: tipi fissi, booleano, puntatori raw,
+// funzioni, se/mentre, pericoloso, intrinseci porta/volatile.
+// Tutto il resto è rifiutato con diagnostica, mai simulato.
+const { ErroreDante } = require('./errori.js');
+const {
+  controllaTipi, TIPI_BASSI, eBasso, ePuntatore, dentroPuntatore, layoutTipo,
+} = require('./tipi.js');
+
+const TARGET = {
+  nome: 'x86_64-none', architettura: 'x86-64', abi: 'SysV',
+  endian: 'little', bitPuntatore: 64, formatoOggetto: 'ELF64',
+};
+
+const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16',
+  'scrivi_porta_u16', 'leggi_porta_u32',
+  'scrivi_porta_u32', 'leggi_volatile', 'scrivi_volatile', 'carica_idt',
+  'abilita_interrupt', 'disabilita_interrupt', 'rimappa_pic',
+  'smaschera_irq', 'maschera_irq', 'info_multiboot',
+  'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
+  'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'];
+// M8: intrinseci ABI utente, leciti fuori da pericoloso (ring3).
+const INTRINSECI_UTENTE = ['syscall_utente', 'memoria_utente',
+  'scrivi_byte_utente', 'leggi_byte_utente'];
+const ARITA_INTRINSECI = { leggi_porta_u8: 1, scrivi_porta_u8: 2,
+  leggi_porta_u16: 1, scrivi_porta_u16: 2,
+  leggi_porta_u32: 1, scrivi_porta_u32: 2, leggi_volatile: 1,
+  scrivi_volatile: 2, carica_idt: 0, abilita_interrupt: 0,
+  disabilita_interrupt: 0, rimappa_pic: 0, smaschera_irq: 1,
+  maschera_irq: 1, info_multiboot: 0, magic_multiboot: 0,
+  inizio_heap: 0, fine_heap: 0, cambia_contesto: 2,
+  leggi_flag_interrupt: 0, in_handler: 0, trampolino_fine: 0,
+  frame_interrotto: 0, campo_frame: 1, cambia_stack_interrotto: 1,
+  leggi_cr0: 0, leggi_cr2: 0, leggi_cr3: 0, leggi_cr4: 0, scrivi_cr3: 1,
+  invalida_tlb: 1, abilita_nx: 0, cpuid_eax: 1, cpuid_edx: 1, cpuid_ecx: 1,
+  inizio_testo: 0, fine_testo: 0, inizio_dati: 0, fine_dati: 0,
+  guardia_stack: 0, chiama_indirizzo: 1, imposta_rsp0: 1,
+  leggi_rsp0: 0, syscall_utente: 4, memoria_utente: 0,
+  scrivi_byte_utente: 2, leggi_byte_utente: 1 };
+
+class Abbassatore {
+  constructor(definizioni) {
+    this.definizioni = definizioni;
+    this.funzioni = new Map();
+    this.globali = new Map();
+    this.struttureUsate = new Set();
+  }
+  errore(messaggio, nodo) { throw new ErroreDante(messaggio, nodo && nodo.span); }
+  tipoSupportato(tipo, nodo) {
+    if (eBasso(tipo) || tipo === 'booleano' || tipo === 'niente' || ePuntatore(tipo)) {
+      if (ePuntatore(tipo)) this.tipoSupportato(dentroPuntatore(tipo), nodo);
+      return;
+    }
+    this.errore(`il profilo freestanding x86_64-none non supporta il tipo ${tipo}: subset systems = tipi fissi, booleano, puntatore[T]`, nodo);
+  }
+  programma(istruzioni) {
+    const globali = [];
+    const funzioni = [];
+    for (const istr of istruzioni) {
+      if (istr.tipo === 'funzione') {
+        istr.parametri.forEach((p) => this.tipoSupportato(p.tipoRisolto, istr));
+        this.tipoSupportato(istr.firma.restituisce, istr);
+        this.funzioni.set(istr.nome, istr.firma);
+        funzioni.push(istr);
+      } else if (istr.tipo === 'assegna' && !istr.destinazione) {
+        if (this.globali.has(istr.nome))
+          this.errore(`globale "${istr.nome}" dichiarata due volte nel profilo freestanding`, istr);
+        this.tipoSupportato(istr.tipoVariabile, istr);
+        this.globali.set(istr.nome, istr.tipoVariabile);
+        globali.push(istr);
+      } else if (istr.tipo === 'struttura' || istr.tipo === 'enumerazione') {
+        // definizioni: ammesse per dimensione_di; valori struttura non nel subset
+      } else {
+        this.errore('nel profilo freestanding il primo livello contiene solo funzioni, costanti/variabili globali systems e definizioni di tipo: niente codice eseguibile fuori da funzione avvio()', istr);
+      }
+    }
+    // Convenzione handler (M11): nomi riservati di fatto, firma fissa.
+    for (const [nome, tipi] of [['gestore_eccezione', ['u64', 'u64']],
+        ['gestore_interrupt', ['u64']]]) {
+      const g = funzioni.find((f) => f.nome === nome);
+      if (g && (g.parametri.map((x) => x.tipoRisolto).join() !== tipi.join() ||
+          g.firma.restituisce !== 'niente'))
+        this.errore(`funzione ${nome} deve avere firma (${tipi.join(', ')}) e non restituire valori`, g);
+    }
+    for (const f of funzioni) {
+      const base = f.nome.split('.').pop();
+      if (f.nome.includes('.') &&
+          ['gestore_eccezione', 'gestore_interrupt', 'task_fine'].includes(base))
+        this.errore(`funzione ${base} in un modulo non viene riconosciuta dal kernel: dichiarala nel file principale (nome piatto), il modulo fornisce le funzioni che chiama`, f);
+      if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*(\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*$/u.test(f.nome))
+        this.errore(`nome funzione "${f.nome}" non valido nel profilo freestanding: rinomina il file modulo (il prefisso non può iniziare con una cifra)`, f);
+    }
+    const avvio = funzioni.find((f) => f.nome === 'avvio');
+    if (!avvio)
+      this.errore('entry freestanding mancante: dichiara funzione avvio() senza parametri', null);
+    if (avvio.parametri.length || avvio.firma.restituisce !== 'niente')
+      this.errore('funzione avvio() deve non avere parametri e non restituire valori', avvio);
+    const funzioniIR = funzioni.map((f) => ({
+      nome: f.nome,
+      parametri: f.parametri.map((p) => ({ nome: p.nome, tipo: p.tipoRisolto })),
+      restituisce: f.firma.restituisce,
+      corpo: this.blocco(f.corpo, new Map(f.parametri.map((p) => [p.nome, p.tipoRisolto])), 0),
+    }));
+    return {
+      target: TARGET.nome,
+      globali: globali.map((g) => ({
+        nome: g.nome, tipo: g.tipoVariabile,
+        valore: this.costanteGlobale(g),
+      })),
+      // definizioni per ricalcolare dimensione_di(struttura) nel
+      // verificatore: solo strutture usate (e loro campi struttura)
+      strutture: [...this.struttureUsate].map((nome) => ({
+        nome,
+        campi: this.definizioni.strutture.get(nome).campi
+          .map((c) => ({ nome: c.nome, tipo: c.tipo })),
+      })),
+      funzioni: funzioniIR,
+    };
+  }
+  costanteGlobale(g) {
+    // F10: espressioni costanti complete con wrap definito: letterali,
+    // unarie/binari, conversioni, dimensione_di, puntatore costante,
+    // riferimento a globale costante precedente. Niente chiamate utente.
+    if (!this.valoriGlobali) this.valoriGlobali = new Map();
+    const avvolgi = (tipo, v) => {
+      if (!eBasso(tipo)) return v;
+      const bit = BigInt(TIPI_BASSI[tipo].bit);
+      let r = typeof v === 'bigint' ? v : BigInt(Math.trunc(v === true ? 1 : v === false ? 0 : v));
+      const modulo = 1n << bit;
+      r = ((r % modulo) + modulo) % modulo;
+      if (TIPI_BASSI[tipo].segno && r >= (1n << (bit - 1n))) r -= modulo;
+      return r <= BigInt(Number.MAX_SAFE_INTEGER) &&
+        r >= BigInt(Number.MIN_SAFE_INTEGER) ? Number(r) : r;
+    };
+    const valuta = (e) => {
+      switch (e.tipo) {
+        case 'letterale':
+          if (typeof e.valore === 'number' || typeof e.valore === 'boolean')
+            return e.valore;
+          break;
+        case 'nome':
+          if (this.valoriGlobali.has(e.nome)) return this.valoriGlobali.get(e.nome);
+          break;
+        case 'unaria': {
+          const v = valuta(e.expr);
+          if (e.op === 'non') return !v;
+          if (e.op === '~') return avvolgi(e.tipoInferito, ~BigInt(v));
+          if (e.op === '-') return eBasso(e.tipoInferito)
+            ? avvolgi(e.tipoInferito, -BigInt(v)) : -v;
+          break;
+        }
+        case 'binaria': {
+          if (e.op === 'e') return !!valuta(e.sx) && !!valuta(e.dx);
+          if (e.op === 'o') return !!valuta(e.sx) || !!valuta(e.dx);
+          const a = valuta(e.sx), b = valuta(e.dx);
+          if (['==', '!=', '>', '<', '>=', '<='].includes(e.op))
+            return { '==': a === b, '!=': a !== b, '>': a > b,
+              '<': a < b, '>=': a >= b, '<=': a <= b }[e.op];
+          const aa = BigInt(a), bb = BigInt(b);
+          if ((e.op === '/' || e.op === '%') && bb === 0n) break;
+          const bit = eBasso(e.tipoInferito) ? BigInt(TIPI_BASSI[e.tipoInferito].bit) : 64n;
+          const conteggio = bb & (bit - 1n);
+          const r = { '+': aa + bb, '-': aa - bb, '*': aa * bb,
+            '/': aa / bb, '%': aa % bb, '&': aa & bb, '|': aa | bb,
+            '^': aa ^ bb, '<<': aa << conteggio, '>>': aa >> conteggio }[e.op];
+          if (r === undefined) break;
+          return eBasso(e.tipoInferito) ? avvolgi(e.tipoInferito, r) : Number(r);
+        }
+        case 'conversione_puntatore': {
+          const v = valuta(e.expr);
+          if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return v;
+          break;
+        }
+        case 'chiamata': {
+          if (e.nome === 'dimensione_di' || e.nome === 'allineamento_di') {
+            const layout = layoutTipo(e.tipoArgomento, this.definizioni);
+            if (layout) return e.nome === 'dimensione_di'
+              ? layout.dimensione : layout.allineamento;
+          }
+          if (e.conversioneBassa) return avvolgi(e.conversioneBassa, valuta(e.argomenti[0]));
+          break;
+        }
+      }
+      this.errore(`la globale "${g.nome}" nel profilo freestanding vuole un inizializzatore costante (letterale, espressione costante, conversione, dimensione_di o puntatore costante), non questa espressione`, g);
+    };
+    const valore = valuta(g.valore);
+    const finale = eBasso(g.tipoVariabile) ? avvolgi(g.tipoVariabile, valore) : valore;
+    this.valoriGlobali.set(g.nome, finale);
+    return finale;
+  }
+  blocco(istruzioni, locali, pericoloso) {
+    return istruzioni.map((i) => this.istruzione(i, locali, pericoloso));
+  }
+  istruzione(istr, locali, pericoloso) {
+    switch (istr.tipo) {
+      case 'pericoloso':
+        return { op: 'pericoloso', corpo: this.blocco(istr.corpo, locali, pericoloso + 1) };
+      case 'assegna': {
+        if (istr.destinazione) {
+          if (istr.destinazione.tipo === 'unaria' && istr.destinazione.op === '*')
+            return {
+              op: 'scrivi_puntatore', pericoloso: pericoloso > 0,
+              puntatore: this.espressione(istr.destinazione.expr, locali, pericoloso),
+              expr: this.espressione(istr.valore, locali, pericoloso),
+              operatore: istr.operatore,
+            };
+          this.errore('nel profilo freestanding si assegna solo a variabili o a *puntatore in pericoloso', istr);
+        }
+        const tipo = istr.tipoVariabile;
+        this.tipoSupportato(tipo, istr);
+        // Assegnazione a globale systems: solo se marcata da tipi.js
+        // (globale dichiarata prima della funzione, niente annotazione
+        // locale). Altrimenti slot locale, come interprete/IR hosted:
+        // stessa semantica in tutti i motori (F1/F3 revisione M14).
+        if (!istr.globaleSystems)
+          locali.set(istr.nome, tipo);
+        let expr = this.espressione(istr.valore, locali, pericoloso);
+        if (istr.operatore !== '=')
+          expr = {
+            op: 'binaria', operatore: istr.operatore.slice(0, -1), tipo,
+            sx: { op: 'nome', nome: istr.nome, tipo }, dx: expr,
+          };
+        return { op: 'assegna', nome: istr.nome, tipo, expr, globale: !!istr.globaleSystems };
+      }
+      case 'se':
+        return {
+          op: 'se',
+          rami: istr.rami.map((r) => ({
+            condizione: this.espressione(r.condizione, locali, pericoloso),
+            corpo: this.blocco(r.corpo, locali, pericoloso),
+          })),
+          altrimenti: istr.altrimenti ? this.blocco(istr.altrimenti, locali, pericoloso) : null,
+        };
+      case 'mentre':
+        return {
+          op: 'mentre',
+          condizione: this.espressione(istr.condizione, locali, pericoloso),
+          corpo: this.blocco(istr.corpo, locali, pericoloso),
+        };
+      case 'restituisci':
+        return {
+          op: 'restituisci',
+          expr: istr.valore ? this.espressione(istr.valore, locali, pericoloso) : null,
+        };
+      case 'espressione':
+        return { op: 'espressione', expr: this.espressione(istr.expr, locali, pericoloso) };
+      case 'salta': return { op: 'salta' };
+      case 'fermati': return { op: 'fermati' };
+      default:
+        this.errore(`istruzione "${istr.tipo}" non supportata nel profilo freestanding x86_64-none`, istr);
+    }
+  }
+  espressione(expr, locali, pericoloso) {
+    const tipo = expr.tipoInferito;
+    if (tipo === 'numero') {
+      // numero nel freestanding solo come costante dentro conversione
+      const piega = (e) => {
+        if (e.tipo === 'letterale' && typeof e.valore === 'number') return e.valore;
+        if (e.tipo === 'unaria' && e.op === '-') return -piega(e.expr);
+        if (e.tipo === 'binaria' && ['+', '-', '*', '/', '%'].includes(e.op)) {
+          const a = piega(e.sx), b = piega(e.dx);
+          return { '+': a + b, '-': a - b, '*': a * b, '/': a / b, '%': a % b }[e.op];
+        }
+        this.errore('nel profilo freestanding "numero" è ammesso solo come costante in una conversione esplicita, esempio u8(65) o i8(-128)', e);
+      };
+      return { op: 'letterale', valore: piega(expr), tipo: 'numero' };
+    }
+    switch (expr.tipo) {
+      case 'letterale':
+        if (typeof expr.valore === 'number' || typeof expr.valore === 'boolean')
+          return { op: 'letterale', valore: expr.valore, tipo: expr.carattere ? 'u8' : tipo };
+        this.errore('letterali testo/niente non supportati nel profilo freestanding', expr);
+        break;
+      case 'nome': {
+        const t = locali.get(expr.nome) || this.globali.get(expr.nome);
+        if (!t) this.errore(`variabile "${expr.nome}" non dichiarata nel subset systems`, expr);
+        return { op: 'nome', nome: expr.nome, tipo: t };
+      }
+      case 'binaria':
+        return {
+          op: 'binaria', operatore: expr.op, tipo,
+          sx: this.espressione(expr.sx, locali, pericoloso),
+          dx: this.espressione(expr.dx, locali, pericoloso),
+        };
+      case 'unaria':
+        return {
+          op: 'unaria', operatore: expr.op, tipo, pericoloso: pericoloso > 0,
+          expr: this.espressione(expr.expr, locali, pericoloso),
+        };
+      case 'conversione_puntatore':
+        return {
+          op: 'conversione_puntatore', tipo: expr.tipoPuntatore,
+          pericoloso: pericoloso > 0,
+          expr: this.espressione(expr.expr, locali, pericoloso),
+        };
+      case 'chiamata': {
+        if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
+          const raccogli = (nome) => {
+            const def = this.definizioni && this.definizioni.strutture.get(nome);
+            if (!def || this.struttureUsate.has(nome)) return;
+            this.struttureUsate.add(nome);
+            def.campi.forEach((c) => raccogli(c.tipo));
+          };
+          raccogli(expr.tipoArgomento);
+          const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
+          if (!layout)
+            this.errore(`${expr.nome}(${expr.tipoArgomento}) non ha layout systems definito`, expr);
+          return {
+            op: 'dimensione', operazione: expr.nome,
+            tipoArgomento: expr.tipoArgomento, tipo: 'usize',
+            valore: expr.nome === 'dimensione_di' ? layout.dimensione : layout.allineamento,
+          };
+        }
+        if (expr.conversioneBassa)
+          return {
+            op: 'conversione', tipo: expr.conversioneBassa,
+            expr: this.espressione(expr.argomenti[0], locali, pericoloso),
+          };
+        if (expr.nome === 'indirizzo_funzione')
+          return {
+            op: 'indirizzo_funzione', nome: expr.argomenti[0].nome,
+            tipo: 'usize', pericoloso: pericoloso > 0,
+          };
+        if (INTRINSECI.includes(expr.nome) || this.funzioni.has(expr.nome))
+          return {
+            op: 'chiamata', nome: expr.nome, tipo,
+            pericoloso: pericoloso > 0,
+            argomenti: expr.argomenti.map((a) => this.espressione(a, locali, pericoloso)),
+          };
+        this.errore(`chiamata "${expr.nome}" non supportata nel profilo freestanding x86_64-none`, expr);
+        break;
+      }
+      default:
+        this.errore(`espressione "${expr.tipo}" non supportata nel profilo freestanding x86_64-none`, expr);
+    }
+  }
+}
+
+function generaIRSystems(sorgente, nomeFile) {
+  const istruzioni = controllaTipi(sorgente, nomeFile);
+  const ir = new Abbassatore(istruzioni.definizioni).programma(istruzioni);
+  verificaIRSystems(ir);
+  return ir;
+}
+
+// Verificatore indipendente (F2/F3 Systems 2.0): coerenza tipi
+// completa, non solo forme. Dichiarati vs usati (locali, parametri,
+// globali, firme), range letterali/globali, operatori in whitelist
+// ovunque (anche scrivi_puntatore: niente iniezione C), salta/fermati
+// solo in ciclo, ritorni coerenti, firme handler/task_fine, pericoloso
+// sugli intrinseci/deref, dimensione ricalcolata. IR a mano incoerente
+// = rifiuto, sempre.
+function verificaIRSystemsInterna(ir) {
+  const errore = (m) => { throw new ErroreDante(`IR systems non valida: ${m}`); };
+  if (!ir || ir.target !== TARGET.nome) errore('target mancante o sconosciuto');
+  if (!Array.isArray(ir.funzioni) || !Array.isArray(ir.globali))
+    errore('funzioni/globali devono essere liste');
+  const NOME_OK = /^[\p{L}_][\p{L}\p{M}\p{N}_]*(\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*$/u;
+  // M12 fuzz IR ostile: niente coercizione regex su non-stringhe
+  // (true -> "true" passava e crashava il generatore C).
+  const nomeOk = (n) => typeof n === 'string' && NOME_OK.test(n);
+  const tipoOk = (t) => eBasso(t) || t === 'booleano' || t === 'niente' ||
+    (ePuntatore(t) && tipoOk(dentroPuntatore(t)));
+  const inRange = (tipo, valore) => {
+    if (!Number.isInteger(valore)) return false;
+    const { bit, segno } = TIPI_BASSI[tipo];
+    const v = BigInt(valore);
+    return segno
+      ? v >= -(1n << BigInt(bit - 1)) && v < (1n << BigInt(bit - 1))
+      : v >= 0n && v < (1n << BigInt(bit));
+  };
+  // strutture per dimensione_di: definizioni nell'IR, layout ricalcolato
+  if (ir.strutture !== undefined && !Array.isArray(ir.strutture))
+    errore('strutture deve essere una lista');
+  const strutture = new Map();
+  for (const s of ir.strutture || []) {
+    if (!s || !nomeOk(s.nome) || strutture.has(s.nome) ||
+        !Array.isArray(s.campi) || !s.campi.length)
+      errore(`struttura malformata: ${s && s.nome}`);
+    for (const c of s.campi)
+      if (!c || !nomeOk(c.nome) ||
+          !(eBasso(c.tipo) || c.tipo === 'booleano' || ePuntatore(c.tipo) ||
+            strutture.has(c.tipo) || (ir.strutture || []).some((x) => x.nome === c.tipo)))
+        errore(`campo struttura malformato: ${s.nome}.${c && c.nome}`);
+    strutture.set(s.nome, s);
+  }
+  const layoutDi = (tipo, visti = new Set()) => {
+    const base = layoutTipo(tipo, null);
+    if (base) return base;
+    const def = strutture.get(tipo);
+    if (!def || visti.has(tipo)) return null;
+    visti.add(tipo);
+    let offset = 0, allineamento = 1;
+    for (const campo of def.campi) {
+      const l = layoutDi(campo.tipo, visti);
+      if (!l) return null;
+      offset = Math.ceil(offset / l.allineamento) * l.allineamento + l.dimensione;
+      allineamento = Math.max(allineamento, l.allineamento);
+    }
+    return { dimensione: Math.ceil(offset / allineamento) * allineamento, allineamento };
+  };
+  const avii = ir.funzioni.filter((f) => f && f.nome === 'avvio');
+  if (avii.length !== 1 || !Array.isArray(avii[0].parametri) ||
+      avii[0].parametri.length || avii[0].restituisce !== 'niente')
+    errore('entry avvio() mancante, duplicata o con firma sbagliata');
+  const firme = new Map();
+  for (const f of ir.funzioni) {
+    if (!f || !nomeOk(f.nome) || firme.has(f.nome) ||
+        !Array.isArray(f.parametri) || !Array.isArray(f.corpo) ||
+        !tipoOk(f.restituisce))
+      errore(`funzione malformata o duplicata: ${f && f.nome}`);
+    firme.set(f.nome, f);
+  }
+  const globali = new Map();
+  for (const g of ir.globali) {
+    if (!g || !nomeOk(g.nome) || globali.has(g.nome) ||
+        firme.has(g.nome) || !tipoOk(g.tipo) || g.tipo === 'niente')
+      errore(`globale malformata: ${g && g.nome}`);
+    if (g.tipo === 'booleano' && typeof g.valore !== 'boolean')
+      errore(`globale ${g.nome}: valore non booleano`);
+    else if (eBasso(g.tipo) && !inRange(g.tipo, g.valore))
+      errore(`globale ${g.nome}: valore ${g.valore} fuori range ${g.tipo}`);
+    else if (ePuntatore(g.tipo) &&
+        !(Number.isInteger(g.valore) && g.valore >= 0))
+      errore(`globale ${g.nome}: indirizzo puntatore non valido ${g.valore}`);
+    globali.set(g.nome, g.tipo);
+  }
+  const OP_BINARIE = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>',
+    '==', '!=', '>', '<', '>=', '<=', 'e', 'o'];
+  const OP_ASSEGNA = ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=',
+    '^=', '<<=', '>>='];
+  const visitaExpr = (e, pericoloso, locali) => {
+    if (!e || typeof e !== 'object') errore('espressione malformata');
+    if (e.op === 'letterale') {
+      if (e.tipo === 'booleano') {
+        if (typeof e.valore !== 'boolean') errore('letterale booleano con valore non booleano');
+      } else if (e.tipo === 'numero') {
+        if (!(typeof e.valore === 'number' && Number.isFinite(e.valore)))
+          errore('letterale numero non finito');
+      } else if (eBasso(e.tipo)) {
+        if (!inRange(e.tipo, e.valore))
+          errore(`letterale ${e.valore} fuori range ${e.tipo}`);
+      } else errore(`letterale tipo ${e.tipo}`);
+      return e.tipo;
+    }
+    if (!tipoOk(e.tipo)) errore(`tipo non concreto ${e.tipo}`);
+    if (e.op === 'nome') {
+      const dichiarato = locali.has(e.nome) ? locali.get(e.nome)
+        : globali.get(e.nome);
+      if (!nomeOk(e.nome) || dichiarato === undefined)
+        errore(`nome non dichiarato ${e.nome}`);
+      if (dichiarato !== e.tipo)
+        errore(`nome ${e.nome}: dichiarato ${dichiarato}, usato come ${e.tipo}`);
+      return e.tipo;
+    }
+    if (e.op === 'dimensione') {
+      if (!['dimensione_di', 'allineamento_di'].includes(e.operazione))
+        errore(`operazione dimensione sconosciuta ${e.operazione}`);
+      if (e.tipo !== 'usize') errore(`dimensione_di restituisce usize, non ${e.tipo}`);
+      const layout = layoutDi(e.tipoArgomento);
+      if (!layout) errore(`dimensione di tipo senza layout noto: ${e.tipoArgomento}`);
+      const atteso = e.operazione === 'dimensione_di' ? layout.dimensione : layout.allineamento;
+      if (e.valore !== atteso)
+        errore(`${e.operazione}(${e.tipoArgomento}) dichiara ${e.valore}, layout ${atteso}`);
+      return e.tipo;
+    }
+    if (e.op === 'indirizzo_funzione') {
+      if (!pericoloso) errore('indirizzo_funzione fuori da pericoloso');
+      const f = firme.get(e.nome);
+      if (!f || f.parametri.length || f.restituisce !== 'niente' ||
+          e.nome === 'avvio' || e.tipo !== 'usize')
+        errore(`indirizzo_funzione: ${e.nome} non è una funzione () -> niente`);
+      return e.tipo;
+    }
+    if (!['binaria', 'unaria', 'chiamata', 'conversione', 'conversione_puntatore'].includes(e.op))
+      errore(`op espressione sconosciuta ${e.op}`);
+    if (e.op === 'binaria') {
+      if (!OP_BINARIE.includes(e.operatore))
+        errore(`operatore binario sconosciuto ${e.operatore}`);
+      const sx = visitaExpr(e.sx, pericoloso, locali);
+      const dx = visitaExpr(e.dx, pericoloso, locali);
+      const op = e.operatore;
+      const incoerente = () => errore(
+        `binaria ${op}: operandi ${sx} e ${dx} incoerenti col risultato ${e.tipo}`);
+      if (op === 'e' || op === 'o') {
+        if (sx !== 'booleano' || dx !== 'booleano' || e.tipo !== 'booleano') incoerente();
+      } else if (['==', '!='].includes(op)) {
+        if (sx !== dx || e.tipo !== 'booleano' || sx === 'niente') incoerente();
+      } else if (['>', '<', '>=', '<='].includes(op)) {
+        if (sx !== dx || !eBasso(sx) || e.tipo !== 'booleano') incoerente();
+      } else if (['<<', '>>'].includes(op)) {
+        if (!eBasso(sx) || !eBasso(dx) || e.tipo !== sx) incoerente();
+      } else if (ePuntatore(sx) || ePuntatore(dx)) {
+        const ok = ((op === '+' || op === '-') && ePuntatore(sx) &&
+            dx === 'isize' && e.tipo === sx) ||
+          (op === '-' && sx === dx && e.tipo === 'isize');
+        if (!ok) incoerente();
+      } else if (!eBasso(sx) || sx !== dx || e.tipo !== sx) incoerente();
+      return e.tipo;
+    }
+    if (e.op === 'unaria') {
+      if (!['*', '~', '-', 'non'].includes(e.operatore))
+        errore(`operatore unario sconosciuto ${e.operatore}`);
+      const dentro = visitaExpr(e.expr, pericoloso, locali);
+      if (e.operatore === '*') {
+        if (!pericoloso) errore('dereferenziazione fuori da pericoloso');
+        if (!ePuntatore(dentro) || e.tipo !== dentroPuntatore(dentro) ||
+            !(eBasso(e.tipo) || ePuntatore(e.tipo)))
+          errore(`deref di ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (e.operatore === '~') {
+        if (!eBasso(dentro) || e.tipo !== dentro)
+          errore(`~ su ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (e.operatore === '-') {
+        if (!eBasso(dentro) || !TIPI_BASSI[dentro].segno || e.tipo !== dentro)
+          errore(`negazione di ${dentro} incoerente col tipo ${e.tipo}`);
+      } else if (dentro !== 'booleano' || e.tipo !== 'booleano')
+        errore(`non su ${dentro} incoerente col tipo ${e.tipo}`);
+      return e.tipo;
+    }
+    if (e.op === 'conversione') {
+      if (!eBasso(e.tipo)) errore(`conversione a tipo non fisso ${e.tipo}`);
+      const da = visitaExpr(e.expr, pericoloso, locali);
+      if (ePuntatore(da)) {
+        if (!pericoloso || (e.tipo !== 'usize' && e.tipo !== 'isize'))
+          errore('conversione puntatore->intero solo usize/isize in pericoloso');
+      } else if (!eBasso(da) && da !== 'numero' && da !== 'booleano')
+        errore(`conversione da ${da} a ${e.tipo} non ammessa`);
+      if (e.expr.op === 'letterale' && da === 'numero' &&
+          !inRange(e.tipo, e.expr.valore))
+        errore(`conversione costante ${e.expr.valore} fuori range ${e.tipo}`);
+      return e.tipo;
+    }
+    if (e.op === 'conversione_puntatore') {
+      if (!pericoloso) errore('conversione a puntatore fuori da pericoloso');
+      if (!ePuntatore(e.tipo)) errore(`conversione_puntatore a ${e.tipo}`);
+      const da = visitaExpr(e.expr, pericoloso, locali);
+      if (da !== 'usize' && da !== 'numero')
+        errore(`indirizzo per ${e.tipo} deve essere usize, non ${da}`);
+      return e.tipo;
+    }
+    // chiamata
+    if (!nomeOk(e.nome) || !Array.isArray(e.argomenti))
+      errore(`chiamata malformata ${e.nome}`);
+    const intrinseco = INTRINSECI.includes(e.nome);
+    if (intrinseco && !pericoloso && !INTRINSECI_UTENTE.includes(e.nome))
+      errore(`intrinseco ${e.nome} fuori da pericoloso`);
+    if (!intrinseco && !firme.has(e.nome))
+      errore(`chiamata a funzione sconosciuta ${e.nome}`);
+    const arita = intrinseco ? ARITA_INTRINSECI[e.nome]
+      : firme.get(e.nome).parametri.length;
+    if (e.argomenti.length !== arita) errore(`arità sbagliata per ${e.nome}`);
+    const tipiArg = e.argomenti.map((a) => visitaExpr(a, pericoloso, locali));
+    if (!intrinseco) {
+      const firma = firme.get(e.nome);
+      firma.parametri.forEach((p, i) => {
+        if (tipiArg[i] !== p.tipo)
+          errore(`chiamata ${e.nome} argomento ${i + 1}: tipo ${tipiArg[i]} != ${p.tipo}`);
+      });
+      if (e.tipo !== firma.restituisce)
+        errore(`chiamata ${e.nome} restituisce ${firma.restituisce}, non ${e.tipo}`);
+      return e.tipo;
+    }
+    const attesi = { leggi_porta_u8: ['u16'], scrivi_porta_u8: ['u16', 'u8'],
+      leggi_porta_u16: ['u16'], scrivi_porta_u16: ['u16', 'u16'],
+      leggi_porta_u32: ['u16'], scrivi_porta_u32: ['u16', 'u32'],
+      carica_idt: [], abilita_interrupt: [], disabilita_interrupt: [],
+      rimappa_pic: [], smaschera_irq: ['u8'], maschera_irq: ['u8'],
+      info_multiboot: [], magic_multiboot: [], inizio_heap: [],
+      fine_heap: [], cambia_contesto: ['puntatore[usize]', 'usize'],
+      leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [],
+      frame_interrotto: [], campo_frame: ['u64'], cambia_stack_interrotto: ['usize'],
+      leggi_cr0: [], leggi_cr2: [], leggi_cr3: [], leggi_cr4: [],
+      scrivi_cr3: ['u64'], invalida_tlb: ['usize'], abilita_nx: [],
+      cpuid_eax: ['u32'], cpuid_edx: ['u32'], cpuid_ecx: ['u32'], inizio_testo: [],
+      fine_testo: [], inizio_dati: [], fine_dati: [], guardia_stack: [],
+      chiama_indirizzo: ['usize'], imposta_rsp0: ['u64'],
+      leggi_rsp0: [], syscall_utente: ['u64', 'u64', 'u64', 'u64'],
+      memoria_utente: [], scrivi_byte_utente: ['u64', 'u8'],
+      leggi_byte_utente: ['u64'] }[e.nome];
+    const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u16: 'u16',
+      leggi_porta_u32: 'u32',
+      info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
+      inizio_heap: 'usize', fine_heap: 'usize',
+      leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
+      trampolino_fine: 'usize', frame_interrotto: 'usize', campo_frame: 'u64',
+      cambia_stack_interrotto: 'booleano', scrivi_volatile: 'niente',
+      leggi_cr0: 'u64', leggi_cr2: 'u64', leggi_cr3: 'u64', leggi_cr4: 'u64',
+      abilita_nx: 'booleano', cpuid_eax: 'u32', cpuid_edx: 'u32', cpuid_ecx: 'u32',
+      inizio_testo: 'usize', fine_testo: 'usize', inizio_dati: 'usize',
+      fine_dati: 'usize', guardia_stack: 'usize',
+      leggi_rsp0: 'u64', syscall_utente: 'u64',
+      memoria_utente: 'usize', scrivi_byte_utente: 'booleano',
+      leggi_byte_utente: 'u64' }[e.nome] || 'niente';
+    if (e.nome === 'leggi_volatile' || e.nome === 'scrivi_volatile') {
+      const p = tipiArg[0];
+      if (!ePuntatore(p) || !(eBasso(dentroPuntatore(p)) || ePuntatore(dentroPuntatore(p))))
+        errore(`${e.nome} vuole puntatore[T] con T fisso/puntatore, non ${p}`);
+      if (e.nome === 'leggi_volatile' && e.tipo !== dentroPuntatore(p))
+        errore(`leggi_volatile restituisce ${dentroPuntatore(p)}, non ${e.tipo}`);
+      if (e.nome === 'scrivi_volatile' &&
+          (e.tipo !== 'niente' || tipiArg[1] !== dentroPuntatore(p)))
+        errore(`scrivi_volatile valore ${tipiArg[1]} != ${dentroPuntatore(p)}`);
+    } else {
+      if (e.tipo !== ritorno)
+        errore(`${e.nome} restituisce ${ritorno}, non ${e.tipo}`);
+      if (attesi) attesi.forEach((t, i) => {
+        if (tipiArg[i] !== t)
+          errore(`${e.nome} argomento ${i + 1}: tipo ${tipiArg[i]} != ${t}`);
+      });
+    }
+    return e.tipo;
+  };
+  const visitaBlocco = (corpo, pericoloso, locali, f, cicli) => {
+    if (!Array.isArray(corpo)) errore('corpo non è una lista');
+    for (const i of corpo) {
+      if (!i || typeof i !== 'object') errore('istruzione malformata');
+      if (i.op === 'pericoloso') visitaBlocco(i.corpo, true, locali, f, cicli);
+      else if (i.op === 'se') {
+        if (!Array.isArray(i.rami) || !i.rami.length) errore('se senza rami');
+        i.rami.forEach((r) => {
+          if (!r || typeof r !== 'object') errore('ramo se malformato');
+          if (visitaExpr(r.condizione, pericoloso, locali) !== 'booleano')
+            errore('condizione se non booleana');
+          visitaBlocco(r.corpo, pericoloso, locali, f, cicli);
+        });
+        if (i.altrimenti) visitaBlocco(i.altrimenti, pericoloso, locali, f, cicli);
+      } else if (i.op === 'mentre') {
+        if (visitaExpr(i.condizione, pericoloso, locali) !== 'booleano')
+          errore('condizione mentre non booleana');
+        visitaBlocco(i.corpo, pericoloso, locali, f, cicli + 1);
+      } else if (i.op === 'assegna') {
+        if (!nomeOk(i.nome) || !tipoOk(i.tipo) || i.tipo === 'niente')
+          errore(`assegna malformata ${i.nome}`);
+        if (i.globale !== undefined && typeof i.globale !== 'boolean')
+          errore(`assegna ${i.nome}: globale non booleano`);
+        if (i.globale && globali.get(i.nome) !== i.tipo)
+          errore(`assegna globale ${i.nome}: non è una globale di tipo ${i.tipo}`);
+        if (!i.globale && locali.has(i.nome) && locali.get(i.nome) !== i.tipo)
+          errore(`assegna ${i.nome}: locale già dichiarata ${locali.get(i.nome)}, riassegnata come ${i.tipo}`);
+        const tipoExpr = visitaExpr(i.expr, pericoloso, locali);
+        const numeroOk = tipoExpr === 'numero' && i.expr.op === 'letterale' &&
+          eBasso(i.tipo) && inRange(i.tipo, i.expr.valore);
+        if (tipoExpr !== i.tipo && !numeroOk)
+          errore(`assegna ${i.nome}: tipo ${tipoExpr} != ${i.tipo}`);
+        if (!i.globale) locali.set(i.nome, i.tipo);
+      } else if (i.op === 'scrivi_puntatore') {
+        if (!pericoloso) errore('scrittura via puntatore fuori da pericoloso');
+        if (!OP_ASSEGNA.includes(i.operatore))
+          errore(`operatore scrivi_puntatore sconosciuto ${i.operatore}`);
+        const tipoPtr = visitaExpr(i.puntatore, pericoloso, locali);
+        const tipoValore = visitaExpr(i.expr, pericoloso, locali);
+        if (!ePuntatore(tipoPtr))
+          errore(`scrivi_puntatore su non-puntatore ${tipoPtr}`);
+        const dentro = dentroPuntatore(tipoPtr);
+        if (!(eBasso(dentro) || ePuntatore(dentro)))
+          errore(`scrivi_puntatore su puntatore[${dentro}] non ammesso`);
+        const shift = i.operatore === '<<=' || i.operatore === '>>=';
+        const ptrArit = ePuntatore(dentro) &&
+          (i.operatore === '+=' || i.operatore === '-=');
+        const numeroOk = tipoValore === 'numero' && i.expr.op === 'letterale' &&
+          eBasso(dentro) && inRange(dentro, i.expr.valore);
+        if (shift ? !eBasso(tipoValore)
+            : ptrArit ? tipoValore !== 'isize'
+            : tipoValore !== dentro && !numeroOk)
+          errore(`scrivi_puntatore ${i.operatore}: valore ${tipoValore} incoerente con ${dentro}`);
+      } else if (i.op === 'restituisci') {
+        if ((f.restituisce === 'niente') !== !i.expr)
+          errore(`restituisci incoerente in ${f.nome}`);
+        if (i.expr && visitaExpr(i.expr, pericoloso, locali) !== f.restituisce)
+          errore(`restituisci in ${f.nome}: tipo ${i.expr.tipo} != ${f.restituisce}`);
+      } else if (i.op === 'espressione') visitaExpr(i.expr, pericoloso, locali);
+      else if (i.op === 'salta' || i.op === 'fermati') {
+        if (!cicli) errore(`${i.op} fuori da un ciclo in ${f.nome}`);
+      } else errore(`istruzione sconosciuta ${i.op}`);
+    }
+  };
+  for (const [nome, tipi] of [['gestore_eccezione', ['u64', 'u64']],
+      ['gestore_interrupt', ['u64']], ['task_fine', []]]) {
+    const g = firme.get(nome);
+    if (g && (g.parametri.map((x) => x.tipo).join() !== tipi.join() ||
+        g.restituisce !== 'niente'))
+      errore(`firma ${nome} deve essere (${tipi.join(', ')}) -> niente`);
+  }
+  for (const f of ir.funzioni) {
+    const locali = new Map();
+    if (new Set(f.parametri.map((p) => p && p.nome)).size !== f.parametri.length)
+      errore(`parametri duplicati in ${f.nome}`);
+    f.parametri.forEach((p) => {
+      if (!p || !nomeOk(p.nome) || !tipoOk(p.tipo) || p.tipo === 'niente')
+        errore(`parametro malformato ${p && p.nome}`);
+      locali.set(p.nome, p.tipo);
+    });
+    visitaBlocco(f.corpo, false, locali, f, 0);
+  }
+  return ir;
+}
+
+// Confine IR a mano ostile (M12): annidamento patologico = rifiuto
+// ErroreDante, mai RangeError/stack JS verso l'utente.
+function verificaIRSystems(ir) {
+  try { return verificaIRSystemsInterna(ir); }
+  catch (e) {
+    if (e instanceof RangeError)
+      throw new ErroreDante('IR systems non valida: annidamento troppo profondo');
+    throw e;
+  }
+}
+
+const TIPO_C = {
+  u8: 'uint8_t', u16: 'uint16_t', u32: 'uint32_t', u64: 'uint64_t',
+  i8: 'int8_t', i16: 'int16_t', i32: 'int32_t', i64: 'int64_t',
+  usize: 'uintptr_t', isize: 'intptr_t', booleano: '_Bool', niente: 'void',
+};
+function tipoC(tipo) {
+  if (ePuntatore(tipo)) return `${tipoC(dentroPuntatore(tipo))}*`;
+  return TIPO_C[tipo];
+}
+const senzaSegnoC = (tipo) => tipoC('u' + TIPI_BASSI[tipo].bit) === 'uintptr_t'
+  ? 'uintptr_t' : `uint${TIPI_BASSI[tipo].bit}_t`;
+
+// Codifica iniettiva nomi Dante -> C (come backend hosted): "_" -> "__",
+// altro non [A-Za-z0-9] -> "_u<hex>_". Nomi modulo "ramfs.voce" e
+// accentati restano simboli distinti e validi.
+function nomeC(prefisso, nome) {
+  let out = prefisso;
+  for (const ch of nome) {
+    if (/[A-Za-z0-9]/.test(ch)) out += ch;
+    else if (ch === '_') out += '__';
+    else out += `_u${ch.codePointAt(0).toString(16)}_`;
+  }
+  return out;
+}
+
+function generaCFreestanding(ir) {
+  verificaIRSystems(ir);
+  let locali = new Set();
+  const nomeVar = (n) => nomeC(locali.has(n) ? 'dv_' : 'dg_', n);
+  const exprC = (e) => {
+    switch (e.op) {
+      case 'letterale':
+        return typeof e.valore === 'boolean' ? (e.valore ? '1' : '0')
+          : e.tipo === 'numero' ? `${e.valore}` : `(${tipoC(e.tipo)})${e.valore}`;
+      case 'nome': return nomeVar(e.nome);
+      case 'dimensione': return `(uintptr_t)${e.valore}`;
+      case 'indirizzo_funzione': return `(uintptr_t)${nomeC('df_', e.nome)}`;
+      case 'conversione': return `(${tipoC(e.tipo)})(${exprC(e.expr)})`;
+      case 'conversione_puntatore': return `(${tipoC(e.tipo)})(uintptr_t)(${exprC(e.expr)})`;
+      case 'unaria': {
+        if (e.operatore === '*') return `(*(${exprC(e.expr)}))`;
+        if (e.operatore === '~') return `(${tipoC(e.tipo)})(~(${exprC(e.expr)}))`;
+        if (e.operatore === 'non') return `(!(${exprC(e.expr)}))`;
+        // F8: negazione via unsigned, INT64_MIN wrap definito, mai UB
+        return `(${tipoC(e.tipo)})(-(${senzaSegnoC(e.tipo)})(${exprC(e.expr)}))`;
+      }
+      case 'binaria': {
+        const a = exprC(e.sx), b = exprC(e.dx), op = e.operatore;
+        if (op === 'e') return `((${a}) && (${b}))`;
+        if (op === 'o') return `((${a}) || (${b}))`;
+        if (ePuntatore(e.sx.tipo) && (op === '+' || op === '-'))
+          return `((${a}) ${op} (${b}))`;
+        if (ePuntatore(e.sx.tipo) && op === '-')
+          return `(intptr_t)((${a}) - (${b}))`;
+        if (['==', '!=', '>', '<', '>=', '<='].includes(op))
+          return `((${a}) ${op} (${b}))`;
+        if (op === '/' || op === '%')
+          // helper: valutazione singola, trap zero, INT_MIN/-1 = wrap
+          return `dante_${op === '/' ? 'div' : 'mod'}_${e.tipo}(${a}, ${b})`;
+        if (op === '<<' || op === '>>') {
+          // conteggio mascherato modulo larghezza (semantica dichiarata);
+          // >> con segno aritmetico, senza segno logico
+          const bit = TIPI_BASSI[e.tipo].bit;
+          const conteggio = `((${b}) & ${bit - 1})`;
+          if (TIPI_BASSI[e.tipo].segno && op === '>>')
+            return `(${tipoC(e.tipo)})((${tipoC(e.tipo)})(${a}) >> ${conteggio})`;
+          return `(${tipoC(e.tipo)})((${senzaSegnoC(e.tipo)})(${a}) ${op} ${conteggio})`;
+        }
+        if (eBasso(e.tipo) && TIPI_BASSI[e.tipo].segno)
+          return `(${tipoC(e.tipo)})((${senzaSegnoC(e.tipo)})(${a}) ${op} (${senzaSegnoC(e.tipo)})(${b}))`;
+        return `(${tipoC(e.tipo)})((${a}) ${op} (${b}))`;
+      }
+      case 'chiamata': {
+        const args = e.argomenti.map(exprC);
+        if (e.nome === 'leggi_porta_u8') return `dante_leggi_porta_u8(${args[0]})`;
+        if (e.nome === 'scrivi_porta_u8') return `dante_scrivi_porta_u8(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_porta_u16') return `dante_leggi_porta_u16(${args[0]})`;
+        if (e.nome === 'scrivi_porta_u16') return `dante_scrivi_porta_u16(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_porta_u32') return `dante_leggi_porta_u32(${args[0]})`;
+        if (e.nome === 'scrivi_porta_u32') return `dante_scrivi_porta_u32(${args[0]}, ${args[1]})`;
+        if (e.nome === 'carica_idt') return 'dante_carica_idt()';
+        if (e.nome === 'abilita_interrupt') return 'dante_abilita_interrupt()';
+        if (e.nome === 'disabilita_interrupt') return 'dante_disabilita_interrupt()';
+        if (e.nome === 'rimappa_pic') return 'dante_rimappa_pic()';
+        if (e.nome === 'smaschera_irq') return `dante_smaschera_irq(${args[0]})`;
+        if (e.nome === 'maschera_irq') return `dante_maschera_irq(${args[0]})`;
+        if (e.nome === 'info_multiboot') return '(uint8_t*)(uintptr_t)dante_mb_info';
+        if (e.nome === 'magic_multiboot') return 'dante_mb_magic';
+        if (e.nome === 'inizio_heap') return '(uintptr_t)__heap_start';
+        if (e.nome === 'fine_heap') return '(uintptr_t)__heap_end';
+        if (e.nome === 'cambia_contesto')
+          return `dante_cambia_contesto(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_flag_interrupt') return 'dante_leggi_flag_interrupt()';
+        if (e.nome === 'in_handler') return '(dante_in_handler > 0)';
+        if (e.nome === 'trampolino_fine') return '(uintptr_t)dante_trampolino_fine';
+        if (e.nome === 'frame_interrotto') return 'dante_frame_irq';
+        if (e.nome === 'campo_frame') return `dante_campo_frame(${args[0]})`;
+        if (e.nome === 'cambia_stack_interrotto')
+          return `dante_cambia_stack_interrotto(${args[0]})`;
+        if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(e.nome))
+          return `dante_${e.nome}()`;
+        if (e.nome === 'scrivi_cr3') return `dante_scrivi_cr3(${args[0]})`;
+        if (e.nome === 'invalida_tlb') return `dante_invalida_tlb(${args[0]})`;
+        if (e.nome === 'abilita_nx') return 'dante_abilita_nx()';
+        if (e.nome === 'cpuid_eax') return `dante_cpuid_eax(${args[0]})`;
+        if (e.nome === 'cpuid_edx') return `dante_cpuid_edx(${args[0]})`;
+        if (e.nome === 'cpuid_ecx') return `dante_cpuid_ecx(${args[0]})`;
+        if (e.nome === 'inizio_testo') return '(uintptr_t)__inizio_testo';
+        if (e.nome === 'fine_testo') return '(uintptr_t)__fine_testo';
+        if (e.nome === 'inizio_dati') return '(uintptr_t)__inizio_dati';
+        if (e.nome === 'fine_dati') return '(uintptr_t)__fine_dati';
+        if (e.nome === 'guardia_stack') return '(uintptr_t)dante_stack_guard';
+        if (e.nome === 'chiama_indirizzo') return `dante_chiama_indirizzo(${args[0]})`;
+        if (e.nome === 'imposta_rsp0') return `dante_imposta_rsp0(${args[0]})`;
+        if (e.nome === 'leggi_rsp0') return 'dante_leggi_rsp0()';
+        if (e.nome === 'syscall_utente')
+          return `dante_syscall_utente(${args.join(', ')})`;
+        if (e.nome === 'memoria_utente') return '(uintptr_t)0x40002000';
+        if (e.nome === 'scrivi_byte_utente')
+          return `dante_scrivi_byte_utente(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_byte_utente')
+          return `dante_leggi_byte_utente(${args[0]})`;
+        if (e.nome === 'leggi_volatile')
+          return `(*(volatile ${tipoC(e.tipo)}*)(${args[0]}))`;
+        if (e.nome === 'scrivi_volatile')
+          return `(*(volatile ${tipoC(e.argomenti[1].tipo)}*)(${args[0]}) = (${args[1]}))`;
+        return `${nomeC('df_', e.nome)}(${args.join(', ')})`;
+      }
+      default: throw new ErroreDante(`backend freestanding: op IR sconosciuta ${e.op}`);
+    }
+  };
+  const bloccoC = (corpo, livello) => {
+    const pad = '    '.repeat(livello);
+    const righe = [];
+    for (const i of corpo) {
+      if (i.op === 'pericoloso') righe.push(`${pad}{`, ...bloccoC(i.corpo, livello + 1), `${pad}}`);
+      else if (i.op === 'assegna')
+        righe.push(`${pad}${nomeVar(i.nome)} = ${exprC(i.expr)};`);
+      else if (i.op === 'scrivi_puntatore') {
+        if (i.operatore === '=')
+          righe.push(`${pad}*(${exprC(i.puntatore)}) = ${exprC(i.expr)};`);
+        else {
+          // puntatore valutato una volta sola (statement expression GNU);
+          // F6: temporaneo con nome impossibile per l'utente (NUL),
+          // mai collide con una variabile __p del programma
+          const tipoPtr = tipoC(i.puntatore.tipo);
+          const nomeP = nomeC('dv_', '\0p');
+          locali.add('\0p');
+          const valoreP = exprC({ op: 'binaria', operatore: i.operatore.slice(0, -1),
+            tipo: dentroPuntatore(i.puntatore.tipo),
+            sx: { op: 'unaria', operatore: '*', tipo: dentroPuntatore(i.puntatore.tipo),
+              expr: { op: 'nome', nome: '\0p', tipo: i.puntatore.tipo } },
+            dx: i.expr });
+          locali.delete('\0p');
+          righe.push(`${pad}({ ${tipoPtr} ${nomeP} = (${exprC(i.puntatore)}); *${nomeP} = ${valoreP}; });`);
+        }
+      } else if (i.op === 'se') {
+        i.rami.forEach((r, idx) => {
+          righe.push(`${pad}${idx ? '} else ' : ''}if (${exprC(r.condizione)}) {`,
+            ...bloccoC(r.corpo, livello + 1));
+        });
+        if (i.altrimenti)
+          righe.push(`${pad}} else {`, ...bloccoC(i.altrimenti, livello + 1));
+        righe.push(`${pad}}`);
+      } else if (i.op === 'mentre')
+        righe.push(`${pad}while (${exprC(i.condizione)}) {`,
+          ...bloccoC(i.corpo, livello + 1), `${pad}}`);
+      else if (i.op === 'restituisci')
+        righe.push(`${pad}return${i.expr ? ' ' + exprC(i.expr) : ''};`);
+      else if (i.op === 'espressione') righe.push(`${pad}(void)(${exprC(i.expr)});`);
+      else if (i.op === 'salta') righe.push(`${pad}continue;`);
+      else if (i.op === 'fermati') righe.push(`${pad}break;`);
+      else throw new ErroreDante(`backend freestanding: istruzione IR sconosciuta ${i.op}`);
+    }
+    return righe;
+  };
+  const parti = [
+    '/* Generato dal compilatore Dante — profilo freestanding x86_64-none.',
+    '   Niente libc, niente runtime standard, niente refcount. */',
+    '#include <stdint.h>',
+    '#include <stddef.h>',
+    'static inline uint8_t dante_leggi_porta_u8(uint16_t porta) {',
+    '    uint8_t valore;',
+    '    __asm__ volatile ("inb %1, %0" : "=a"(valore) : "Nd"(porta));',
+    '    return valore;',
+    '}',
+    'static inline void dante_scrivi_porta_u8(uint16_t porta, uint8_t valore) {',
+    '    __asm__ volatile ("outb %0, %1" : : "a"(valore), "Nd"(porta));',
+    '}',
+    'static inline uint16_t dante_leggi_porta_u16(uint16_t porta) {',
+    '    uint16_t valore;',
+    '    __asm__ volatile ("inw %1, %0" : "=a"(valore) : "Nd"(porta));',
+    '    return valore;',
+    '}',
+    'static inline void dante_scrivi_porta_u16(uint16_t porta, uint16_t valore) {',
+    '    __asm__ volatile ("outw %0, %1" : : "a"(valore), "Nd"(porta));',
+    '}',
+    'static inline uint32_t dante_leggi_porta_u32(uint16_t porta) {',
+    '    uint32_t valore;',
+    '    __asm__ volatile ("inl %1, %0" : "=a"(valore) : "Nd"(porta));',
+    '    return valore;',
+    '}',
+    'static inline void dante_scrivi_porta_u32(uint16_t porta, uint32_t valore) {',
+    '    __asm__ volatile ("outl %0, %1" : : "a"(valore), "Nd"(porta));',
+    '}',
+    'static int dante_idt_caricata;',
+    'static int dante_pic_rimappato;',
+    'static inline void dante_carica_idt(void);',
+    'static inline void dante_abilita_interrupt(void) {',
+    '    /* sti senza IDT valida = triple fault: carica prima, dichiarato. */',
+    '    if (!dante_idt_caricata) dante_carica_idt();',
+    '    __asm__ volatile ("sti" ::: "memory");',
+    '}',
+    'static inline void dante_disabilita_interrupt(void) { __asm__ volatile ("cli" ::: "memory"); }',
+    '/* IDT (M11): stub assembly in BOOT_ASM, handler in Dante. */',
+    'extern uint64_t dante_stub_tabella[256];',
+    'extern uint32_t dante_mb_magic;',
+    'extern uint32_t dante_mb_info;',
+    'extern char __heap_start[];',
+    'extern char __heap_end[];',
+    'extern char __inizio_testo[]; extern char __fine_testo[];',
+    'extern char __inizio_dati[]; extern char __fine_dati[];',
+    'extern char dante_stack_guard[];',
+    'extern char dante_gdt64[];',
+    'extern char dante_tss[];',
+    'extern char dante_ist1_top[];',
+    'static int dante_tss_caricato;',
+    '/* M12: switch cooperativo, assembly in BOOT_ASM (registri callee-saved + rflags). */',
+    'extern void dante_cambia_contesto(uintptr_t* salva_rsp, uintptr_t nuovo_rsp);',
+    'extern void dante_trampolino_fine(void);',
+    'volatile int dante_in_handler;',
+    '/* M7 preemption: frame IRQ corrente (0 fuori da IRQ di primo',
+    '   livello: task, eccezione o handler annidato) e rsp richiesto',
+    '   per lo switch dello stub dopo EOI. Solo il dispatcher li tocca. */',
+    'volatile uintptr_t dante_frame_irq;',
+    '/* M11: frame handler corrente per campo_frame (anche eccezione',
+    '   kernel, dove frame_interrotto resta 0 e switch vietato). */',
+    'volatile uintptr_t dante_frame_corrente;',
+    'static inline uint64_t dante_campo_frame(uint64_t i) {',
+    '    if (!dante_frame_corrente || i > 21) return 0;',
+    '    return ((uint64_t*)dante_frame_corrente)[i];',
+    '}',
+    'volatile uintptr_t dante_nuovo_rsp;',
+    'static inline _Bool dante_cambia_stack_interrotto(uintptr_t nuovo) {',
+    '    /* Switch solo con frame valido di primo livello: IRQ 32-47,',
+    '       syscall 128, eccezione ring3. Mai da task, eccezione kernel',
+    '       o handler annidato. Rifiuto = falso. */',
+    '    if (dante_in_handler != 1 || !dante_frame_irq || !nuovo || (nuovo & 7))',
+    '        return 0;',
+    '    dante_nuovo_rsp = nuovo;',
+    '    return 1;',
+    '}',
+    'static inline _Bool dante_leggi_flag_interrupt(void) {',
+    '    uint64_t flag;',
+    '    __asm__ volatile ("pushfq; pop %0" : "=r"(flag) :: "memory");',
+    '    return (flag & 0x200) != 0;',
+    '}',
+    '/* M4/M5: registri controllo, CPUID, NX, TLB (solo pericoloso). */',
+    'static inline uint64_t dante_leggi_cr0(void) { uint64_t v; __asm__ volatile ("mov %%cr0, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr2(void) { uint64_t v; __asm__ volatile ("mov %%cr2, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr3(void) { uint64_t v; __asm__ volatile ("mov %%cr3, %0" : "=r"(v)); return v; }',
+    'static inline uint64_t dante_leggi_cr4(void) { uint64_t v; __asm__ volatile ("mov %%cr4, %0" : "=r"(v)); return v; }',
+    'static inline void dante_scrivi_cr3(uint64_t v) { __asm__ volatile ("mov %0, %%cr3" : : "r"(v) : "memory"); }',
+    'static inline void dante_invalida_tlb(uintptr_t a) { __asm__ volatile ("invlpg (%0)" : : "r"(a) : "memory"); }',
+    'static inline uint32_t dante_cpuid_eax(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return a; }',
+    'static inline uint32_t dante_cpuid_edx(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return d; }',
+    'static inline uint32_t dante_cpuid_ecx(uint32_t foglia) { uint32_t a,b,c,d; __asm__ volatile ("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d) : "a"(foglia)); return c; }',
+    'static inline _Bool dante_abilita_nx(void) {',
+    '    /* NX solo se CPUID 0x80000001 EDX.20; altrimenti falso dichiarato,',
+    '       mai bit NX riservato nelle PTE. */',
+    '    if (dante_cpuid_eax(0x80000000u) < 0x80000001u) return 0;',
+    '    if (!(dante_cpuid_edx(0x80000001u) & (1u << 20))) return 0;',
+    '    uint32_t basso, alto;',
+    '    __asm__ volatile ("rdmsr" : "=a"(basso), "=d"(alto) : "c"(0xC0000080u));',
+    '    basso |= (1u << 11); /* EFER.NXE */',
+    '    __asm__ volatile ("wrmsr" : : "a"(basso), "d"(alto), "c"(0xC0000080u));',
+    '    return 1;',
+    '}',
+    'static inline void dante_chiama_indirizzo(uintptr_t a) {',
+    '    ((void (*)(void))(uintptr_t)a)();',
+    '}',
+    '/* M8 ring3: TSS.rsp0 = stack kernel del task/processo corrente,',
+    '   aggiornato dallo scheduler a ogni switch. Solo pericoloso. */',
+    'static inline void dante_imposta_rsp0(uint64_t v) {',
+    '    *(volatile uint64_t*)(dante_tss + 4) = v;',
+    '}',
+    'static inline uint64_t dante_leggi_rsp0(void) {',
+    '    return *(volatile uint64_t*)(dante_tss + 4);',
+    '}',
+    '/* M8 ABI utente (docs/UTENTE.md): int 0x80, rax=numero,',
+    '   rdi/rsi/rdx argomenti, risultato in rax. Buffer utente a',
+    '   0x40002000, 256 byte riservati nella pagina dati utente. */',
+    'static inline uint64_t dante_syscall_utente(uint64_t n, uint64_t a,',
+    '    uint64_t b, uint64_t c) {',
+    '    uint64_t r;',
+    '    __asm__ volatile ("int $0x80" : "=a"(r)',
+    '        : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");',
+    '    return r;',
+    '}',
+    'static inline _Bool dante_scrivi_byte_utente(uint64_t i, uint8_t v) {',
+    '    if (i >= 256) return 0;',
+    '    *(volatile uint8_t*)(uintptr_t)(0x40002000 + i) = v;',
+    '    return 1;',
+    '}',
+    'static inline uint64_t dante_leggi_byte_utente(uint64_t i) {',
+    '    if (i >= 256) return 256;',
+    '    return *(volatile uint8_t*)(uintptr_t)(0x40002000 + i);',
+    '}',
+    '/* K01: panic seriale default. Mai cli;hlt muto: PANIC-<vettore>-<codice>',
+    '   su COM1 (polling limitato), poi halt. Handler Dante se dichiarato. */',
+    'static void dante_panic_byte(uint8_t v) {',
+    '    int attesa = 100000;',
+    '    while (attesa-- > 0 && !(dante_leggi_porta_u8(0x3FD) & 0x20)) { }',
+    '    dante_scrivi_porta_u8(0x3F8, v);',
+    '}',
+    'static void dante_panic_testo(const char* s) { while (*s) dante_panic_byte((uint8_t)*s++); }',
+    'static void dante_panic_numero(uint64_t n) {',
+    '    char cifre[20]; int i = 0;',
+    '    if (!n) { dante_panic_byte(48); return; }',
+    '    while (n) { cifre[i++] = (char)(48 + n % 10); n /= 10; }',
+    '    while (i) dante_panic_byte((uint8_t)cifre[--i]);',
+    '}',
+    'static void dante_panic_esadecimale(uint64_t n) {',
+    '    for (int i = 60; i >= 0; i -= 4) {',
+    '        uint8_t c = (uint8_t)((n >> i) & 15);',
+    '        dante_panic_byte((uint8_t)(c < 10 ? 48 + c : 87 + c));',
+    '    }',
+    '}',
+    '/* M4 panic informato: frame stub = r15..rax, vettore, codice,',
+    '   rip, cs, rflags, rsp, ss. CR2 letto dal registro, mai indovinato. */',
+    'static void dante_panic(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
+    '    __asm__ volatile ("cli" ::: "memory");',
+    '    dante_panic_testo("PANIC-"); dante_panic_numero(vettore);',
+    '    dante_panic_byte(45); dante_panic_numero(codice); dante_panic_byte(10);',
+    '    dante_panic_testo("CR2="); dante_panic_esadecimale(dante_leggi_cr2());',
+    '    dante_panic_testo(" RIP="); dante_panic_esadecimale(frame[17]);',
+    '    dante_panic_testo(" RSP="); dante_panic_esadecimale(frame[20]);',
+    '    dante_panic_testo(" RFLAGS="); dante_panic_esadecimale(frame[19]);',
+    '    dante_panic_byte(10);',
+    '    /* M11: tutti i GPR + CS/SS, tabella compatta (utente 2 pagine) */',
+    '    static const char nomi[] = "RAX RBX RCX RDX RSI RDI RBP R8 R9 R10 R11 R12 R13 R14 R15 CS SS";',
+    '    static const uint8_t indici[] = {14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,18,21};',
+    '    const char* n = nomi;',
+    '    for (int i = 0; i < 17; i++) {',
+    '        if (i && i != 7) dante_panic_byte(32);',
+    '        while (*n && *n != 32) dante_panic_byte((uint8_t)*n++);',
+    '        if (*n) n++;',
+    '        dante_panic_byte(61);',
+    '        dante_panic_esadecimale(frame[indici[i]]);',
+    '        if (i == 6) dante_panic_byte(10);',
+    '    }',
+    '    dante_panic_byte(10);',
+    '    for (;;) __asm__ volatile ("cli; hlt");',
+    '}',
+    'static void dante_panic_msg(const char* m) {',
+    '    __asm__ volatile ("cli" ::: "memory");',
+    '    dante_panic_testo("PANIC-"); dante_panic_testo(m); dante_panic_byte(10);',
+    '    for (;;) __asm__ volatile ("cli; hlt");',
+    '}',
+    'struct dante_voce_idt { uint16_t offset_basso; uint16_t selettore;',
+    '    uint8_t ist; uint8_t tipo; uint16_t offset_medio;',
+    '    uint32_t offset_alto; uint32_t riservato; } __attribute__((packed));',
+    'static struct dante_voce_idt dante_idt[256] __attribute__((aligned(16)));',
+    'static struct { uint16_t limite; uint64_t base; } __attribute__((packed)) dante_idt_ptr;',
+    'static inline void dante_carica_idt(void) {',
+    '    uint64_t flag;',
+    '    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flag) :: "memory");',
+    '    for (int i = 0; i < 256; i++) {',
+    '        uint64_t stub = dante_stub_tabella[i];',
+    '        dante_idt[i].offset_basso = (uint16_t)stub;',
+    '        dante_idt[i].selettore = 0x08;',
+    '        dante_idt[i].ist = (i == 8) ? 1 : 0; /* K01: #DF su IST1 */',
+    '        /* M8: vettore 128 gate syscall DPL3, interrupt gate */',
+    '        dante_idt[i].tipo = (i == 128) ? 0xEE : 0x8E;',
+    '        dante_idt[i].offset_medio = (uint16_t)(stub >> 16);',
+    '        dante_idt[i].offset_alto = (uint32_t)(stub >> 32);',
+    '        dante_idt[i].riservato = 0;',
+    '    }',
+    '    dante_idt_ptr.limite = (uint16_t)(sizeof(dante_idt) - 1);',
+    '    dante_idt_ptr.base = (uint64_t)(uintptr_t)dante_idt;',
+    '    /* PIC mascherato prima di lidt: IRQ0-7 cadrebbero sui vettori',
+    '       eccezione 8-15. Rimappatura/smascheramento in M11b. */',
+    '    if (!dante_pic_rimappato) {',
+    '        dante_scrivi_porta_u8(0x21, 0xFF);',
+    '        dante_scrivi_porta_u8(0xA1, 0xFF);',
+    '    }',
+    '    __asm__ volatile ("lidt %0" : : "m"(dante_idt_ptr) : "memory");',
+    '    /* K01 IST/TSS: descrittore TSS (selettore 0x18) + IST1 = stack',
+    '       dedicato double fault, cosi #DF non diventa triple fault. */',
+    '    if (!dante_tss_caricato) {',
+    '        uint64_t base = (uint64_t)(uintptr_t)dante_tss;',
+    '        uint8_t* d = (uint8_t*)dante_gdt64 + 24;',
+    '        d[0] = 103; d[1] = 0;',
+    '        d[2] = (uint8_t)base; d[3] = (uint8_t)(base >> 8);',
+    '        d[4] = (uint8_t)(base >> 16); d[5] = 0x89; d[6] = 0;',
+    '        d[7] = (uint8_t)(base >> 24);',
+    '        *(uint32_t*)(d + 8) = (uint32_t)(base >> 32);',
+    '        *(uint32_t*)(d + 12) = 0;',
+    '        *(uint64_t*)(dante_tss + 36) = (uint64_t)(uintptr_t)dante_ist1_top;',
+    '        __asm__ volatile ("ltr %0" : : "r"((uint16_t)0x18) : "memory");',
+    '        dante_tss_caricato = 1;',
+    '    }',
+    '    dante_idt_caricata = 1;',
+    '    __asm__ volatile ("push %0; popfq" : : "r"(flag) : "memory", "cc");',
+    '}',
+    '/* PIC 8259 (M11b): rimappatura IRQ0-15 -> vettori 32-47. */',
+    'static inline void dante_attesa_io(void) { dante_scrivi_porta_u8(0x80, 0); }',
+    'static inline void dante_rimappa_pic(void) {',
+    '    uint64_t flag;',
+    '    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flag) :: "memory");',
+    '    uint8_t maschera_m = dante_leggi_porta_u8(0x21);',
+    '    uint8_t maschera_s = dante_leggi_porta_u8(0xA1);',
+    '    dante_scrivi_porta_u8(0x20, 0x11); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0xA0, 0x11); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0x21, 0x20); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0xA1, 0x28); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0x21, 0x04); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0xA1, 0x02); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0x21, 0x01); dante_attesa_io();',
+    '    dante_scrivi_porta_u8(0xA1, 0x01); dante_attesa_io();',
+    '    /* Maschere preservate se già rimappato, altrimenti tutto chiuso. */',
+    '    dante_scrivi_porta_u8(0x21, dante_pic_rimappato ? maschera_m : 0xFF);',
+    '    dante_scrivi_porta_u8(0xA1, dante_pic_rimappato ? maschera_s : 0xFF);',
+    '    dante_pic_rimappato = 1;',
+    '    __asm__ volatile ("push %0; popfq" : : "r"(flag) : "memory", "cc");',
+    '}',
+    'static inline void dante_smaschera_irq(uint8_t irq) {',
+    '    if (irq >= 16) dante_panic_msg("IRQ");',
+    '    if (!dante_pic_rimappato) dante_rimappa_pic();',
+    '    if (irq < 8) dante_scrivi_porta_u8(0x21,',
+    '        (uint8_t)(dante_leggi_porta_u8(0x21) & ~(1u << irq)));',
+    '    else if (irq < 16) {',
+    '        dante_scrivi_porta_u8(0x21,',
+    '            (uint8_t)(dante_leggi_porta_u8(0x21) & ~(1u << 2)));',
+    '        dante_scrivi_porta_u8(0xA1,',
+    '            (uint8_t)(dante_leggi_porta_u8(0xA1) & ~(1u << (irq - 8))));',
+    '    }',
+    '}',
+    'static inline void dante_maschera_irq(uint8_t irq) {',
+    '    if (irq >= 16) dante_panic_msg("IRQ");',
+    '    if (!dante_pic_rimappato) dante_rimappa_pic();',
+    '    if (irq < 8) dante_scrivi_porta_u8(0x21,',
+    '        (uint8_t)(dante_leggi_porta_u8(0x21) | (1u << irq)));',
+    '    else if (irq < 16) dante_scrivi_porta_u8(0xA1,',
+    '        (uint8_t)(dante_leggi_porta_u8(0xA1) | (1u << (irq - 8))));',
+    '}',
+    'static inline void dante_trap_se_zero(int64_t divisore) {',
+    '    if (divisore == 0) dante_panic_msg("DIV0");',
+    '}',
+    ...['u8','u16','u32','u64','usize'].map((t) => {
+      const c = tipoC(t);
+      return `static inline ${c} dante_div_${t}(${c} a, ${c} b) { if (!b) dante_trap_se_zero(0); return (${c})(a / b); }\n` +
+        `static inline ${c} dante_mod_${t}(${c} a, ${c} b) { if (!b) dante_trap_se_zero(0); return (${c})(a % b); }`;
+    }),
+    ...['i8','i16','i32','i64','isize'].map((t) => {
+      const c = tipoC(t), bit = TIPI_BASSI[t].bit;
+      const min = `(${c})(((${senzaSegnoC(t)})1) << ${bit - 1})`;
+      return `static inline ${c} dante_div_${t}(${c} a, ${c} b) { if (!b) dante_trap_se_zero(0); if (a == ${min} && b == -1) return a; return (${c})(a / b); }\n` +
+        `static inline ${c} dante_mod_${t}(${c} a, ${c} b) { if (!b) dante_trap_se_zero(0); if (a == ${min} && b == -1) return 0; return (${c})(a % b); }`;
+    }),
+    /* memcpy/memset possono essere emesse dal compilatore anche freestanding */
+    'void* memcpy(void* dst, const void* src, size_t n) {',
+    '    unsigned char* d = (unsigned char*)dst; const unsigned char* s = (const unsigned char*)src;',
+    '    while (n--) *d++ = *s++; return dst;',
+    '}',
+    'void* memset(void* dst, int v, size_t n) {',
+    '    unsigned char* d = (unsigned char*)dst; while (n--) *d++ = (unsigned char)v; return dst;',
+    '}',
+  ];
+  for (const g of ir.globali)
+    // volatile: stato condiviso con gli handler, mai hoistato dai loop.
+    parti.push(`volatile ${tipoC(g.tipo)} ${nomeC('dg_', g.nome)} = (${tipoC(g.tipo)})${typeof g.valore === 'boolean' ? (g.valore ? 1 : 0) : g.valore};`);
+  for (const f of ir.funzioni)
+    parti.push(`${tipoC(f.restituisce)} ${nomeC('df_', f.nome)}(${f.parametri.map((p) => `${tipoC(p.tipo)} ${nomeC('dv_', p.nome)}`).join(', ') || 'void'});`);
+  for (const f of ir.funzioni) {
+    locali = new Set(f.parametri.map((p) => p.nome));
+    const dichiarazioni = new Map();
+    const raccogli = (corpo) => {
+      for (const i of corpo || []) {
+        if (i.op === 'assegna' && !i.globale && !locali.has(i.nome)) {
+          locali.add(i.nome); dichiarazioni.set(i.nome, i.tipo);
+        }
+        if (i.corpo) raccogli(i.corpo);
+        (i.rami || []).forEach((r) => raccogli(r.corpo));
+        if (i.altrimenti) raccogli(i.altrimenti);
+      }
+    };
+    raccogli(f.corpo);
+    parti.push(
+      `${tipoC(f.restituisce)} ${nomeC('df_', f.nome)}(${f.parametri.map((p) => `${tipoC(p.tipo)} ${nomeC('dv_', p.nome)}`).join(', ') || 'void'}) {`,
+      ...[...dichiarazioni].map(([n, t]) => `    ${tipoC(t)} ${nomeC('dv_', n)} = (${tipoC(t)})0;`),
+      ...bloccoC(f.corpo, 1), '}');
+  }
+  const haEccezioni = ir.funzioni.some((f) => f.nome === 'gestore_eccezione');
+  const haInterrupt = ir.funzioni.some((f) => f.nome === 'gestore_interrupt');
+  parti.push(
+    'uint64_t dante_gestore(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
+    '    /* K07 IRQ spurio PIC: IRQ7 senza ISR = niente EOI/handler;',
+    '       IRQ15 spurio = EOI solo master. */',
+    '    if (vettore == 39) {',
+    '        dante_scrivi_porta_u8(0x20, 0x0B);',
+    '        if (!(dante_leggi_porta_u8(0x20) & 0x80)) return 0;',
+    '    }',
+    '    if (vettore == 47) {',
+    '        dante_scrivi_porta_u8(0xA0, 0x0B);',
+    '        if (!(dante_leggi_porta_u8(0xA0) & 0x80)) {',
+    '            dante_scrivi_porta_u8(0x20, 0x20); return 0;',
+    '        }',
+    '    }',
+    '    /* M7: frame valido solo IRQ rimappato di primo livello. In',
+    '       handler annidato (sti vietato ma difeso) o eccezione resta 0:',
+    '       cambia_stack_interrotto rifiuta, nessuno switch a meta. */',
+    '    uintptr_t frame_prima = dante_frame_irq;',
+    '    uintptr_t corrente_prima = dante_frame_corrente;',
+    '    dante_frame_corrente = (uintptr_t)frame;',
+    '    uintptr_t nuovo_prima = dante_nuovo_rsp;',
+    '    /* M8: frame switchabile da IRQ primo livello, da syscall',
+    '       128, o da eccezione ring3 (CS RPL3: terminazione processo).',
+    '       Eccezione kernel: frame 0, switch rifiutato (sonda M7). */',
+    '    dante_frame_irq = (!dante_in_handler && ((vettore >= 32 &&',
+    '        vettore < 48) || vettore == 128 ||',
+    '        (vettore < 32 && (frame[18] & 3) == 3)))',
+    '        ? (uintptr_t)frame : 0;',
+    '    dante_nuovo_rsp = 0;',
+    '    dante_in_handler++;',
+    haEccezioni
+      ? '    if (vettore < 32) { df_gestore__eccezione(vettore, codice); dante_in_handler--; uintptr_t nuovo_ecc = dante_nuovo_rsp; dante_frame_irq = frame_prima; dante_frame_corrente = corrente_prima; dante_nuovo_rsp = nuovo_prima; return nuovo_ecc; }'
+      : '    if (vettore < 32) dante_panic(vettore, codice, frame);',
+    haInterrupt
+      ? '    df_gestore__interrupt(vettore);'
+      : '    if (vettore >= 48) dante_panic(vettore, codice, frame);',
+    '    dante_in_handler--;',
+    '    /* EOI PIC automatico per IRQ rimappati 32-47, dichiarato: una',
+    '       sola volta, qui, PRIMA che lo stub cambi stack (M7): il task',
+    '       nuovo non eredita un EOI pendente ne lo duplica. */',
+    '    if (vettore >= 40 && vettore < 48) dante_scrivi_porta_u8(0xA0, 0x20);',
+    '    if (vettore >= 32 && vettore < 48) dante_scrivi_porta_u8(0x20, 0x20);',
+    '    uintptr_t nuovo = dante_nuovo_rsp;',
+    '    dante_frame_irq = frame_prima;',
+    '    dante_frame_corrente = corrente_prima;',
+    '    dante_nuovo_rsp = nuovo_prima;',
+    '    return nuovo;',
+    '}',
+    'void dante_avvio(void) { df_avvio(); }');
+  return parti.join('\n') + '\n';
+}
+
+const BOOT_ASM = String.raw`
+/* Stub di entry Dante Systems: unico assembly, solo boot.
+   Multiboot1 (QEMU -kernel) -> long mode -> dante_avvio (Dante). */
+.set MB_MAGIC, 0x1BADB002
+/* Header Multiboot1: flag bit1 = richiedi info memoria + mappa
+   (l'allocatore fisico la esige; senza, QEMU la dava lo stesso,
+   un bootloader vero no). Checksum = -(magic+flag). */
+.section .multiboot, "a"
+.align 4
+.long MB_MAGIC
+.long 2
+.long -(MB_MAGIC + 2)
+.section .bss
+.align 4096
+pml4: .skip 4096
+pdpt: .skip 4096
+pd: .skip 4096
+/* M4/M5 guard page stack boot: pagina riservata sotto lo stack,
+   la memoria virtuale la scollega (overflow = #PF, non corruzione).
+   Finche la VM non parte resta identity-mapped: dichiarato. */
+.align 4096
+.global dante_stack_guard
+dante_stack_guard: .skip 4096
+stack_bottom: .skip 65536
+stack_top:
+.align 16
+.global dante_tss
+dante_tss: .skip 104
+.align 16
+dante_ist1_bottom: .skip 16384
+.global dante_ist1_top
+dante_ist1_top:
+.section .data
+.align 4
+.global dante_mb_magic
+dante_mb_magic: .long 0
+.global dante_mb_info
+dante_mb_info: .long 0
+dante_nx_supportato: .byte 0
+.section .data
+.align 8
+.global dante_gdt64
+dante_gdt64:
+/* GDT esplicita (M4/M8), selettori: 0x00 nullo, 0x08 codice kernel,
+   0x10 dati kernel, 0x18 TSS (16 byte, riempito da dante_carica_idt
+   con IST1), 0x28 dati utente DPL3, 0x30 codice utente DPL3.
+   Codice 0x00AF9A000000FFFF: base 0 limite 4GiB, presente ring0,
+   eseguibile/leggibile, L=1 (64 bit), G=1. Dati 0x00AF92000000FFFF:
+   presente ring0, scrivibile, L=1 (in long mode base/limite ignorati
+   tranne FS/GS). Ring3 via iretq con CS 0x33 / SS 0x2B (M8). */
+gdt64:
+.quad 0
+.quad 0x00AF9A000000FFFF
+.quad 0x00AF92000000FFFF
+.quad 0
+.quad 0
+/* M8 ring3: 0x28 dati utente DPL3 (0x00CFF2...: P=1 DPL=3 S=1
+   RW, G=1 D/B=1), 0x30 codice utente DPL3 (0x00AFFA...: P=1 DPL=3
+   eseguibile/leggibile, L=1). Ordine dati-prima-di-codice anche
+   compatibile con STAR sysret se un domani si passa a syscall. */
+.quad 0x00CFF2000000FFFF
+.quad 0x00AFFA000000FFFF
+gdt64_ptr:
+.word gdt64_ptr - gdt64 - 1
+.long gdt64
+.section .text.boot,"ax"
+.code32
+.global _start
+_start:
+    cli
+    mov %eax, dante_mb_magic
+    mov %ebx, dante_mb_info
+    mov $stack_top, %esp
+    /* M4 guardia CPUID: senza long mode/PAE/MSR niente triple fault
+       muto: messaggio seriale BOOT-NO-LM e halt. NX registrato per
+       EFER.NXE (opzionale: senza, niente bit NX nelle PTE). */
+    pushfd
+    pop %eax
+    mov %eax, %ecx
+    xor $0x200000, %eax
+    push %eax
+    popfd
+    pushfd
+    pop %eax
+    cmp %ecx, %eax
+    je dante_boot_no_lm
+    mov $0x80000000, %eax
+    cpuid
+    cmp $0x80000001, %eax
+    jb dante_boot_no_lm
+    mov $0x80000001, %eax
+    cpuid
+    test $0x20000000, %edx
+    jz dante_boot_no_lm
+    test $0x100000, %edx
+    jz 1f
+    movb $1, dante_nx_supportato
+1:  mov $1, %eax
+    cpuid
+    test $0x40, %edx
+    jz dante_boot_no_lm
+    test $0x20, %edx
+    jz dante_boot_no_lm
+    mov $__bss_start, %edi
+    mov $__bss_end, %ecx
+    sub %edi, %ecx
+    xor %eax, %eax
+    cld
+    rep stosb
+    mov $__heap_start, %edi
+    mov $__heap_end, %ecx
+    sub %edi, %ecx
+    xor %eax, %eax
+    cld
+    rep stosb
+    mov $pdpt, %eax
+    or $0x3, %eax
+    mov %eax, pml4
+    mov $pd, %eax
+    or $0x3, %eax
+    mov %eax, pdpt
+    xor %ecx, %ecx
+1:  mov %ecx, %eax
+    shl $21, %eax
+    or $0x83, %eax
+    mov %eax, pd(,%ecx,8)
+    inc %ecx
+    cmp $512, %ecx
+    jne 1b
+    mov $pml4, %eax
+    mov %eax, %cr3
+    mov %cr4, %eax
+    or $0x620, %eax
+    mov %eax, %cr4
+    mov $0xC0000080, %ecx
+    rdmsr
+    or $0x100, %eax
+    cmpb $0, dante_nx_supportato
+    je 1f
+    or $0x800, %eax
+1:  wrmsr
+    mov %cr0, %eax
+    and $0xFFFFFFF3, %eax
+    /* PG+WP+MP+PE: WP rende le pagine RO vere anche in ring0 (M5) */
+    or $0x80010003, %eax
+    mov %eax, %cr0
+    lgdt gdt64_ptr
+    ljmp $0x08, $long_mode
+.code64
+long_mode:
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %ss
+    mov $stack_top, %rsp
+    call dante_avvio
+    mov $0x501, %dx
+    xor %eax, %eax
+    out %eax, %dx
+2:  cli
+    hlt
+    jmp 2b
+.code32
+dante_boot_no_lm:
+    mov $dante_boot_no_lm_msg, %esi
+1:  lodsb
+    test %al, %al
+    jz 2f
+    mov $100000, %ecx
+3:  mov $0x3FD, %dx
+    in %dx, %al
+    test $0x20, %al
+    jnz 4f
+    dec %ecx
+    jnz 3b
+4:  mov -1(%esi), %al
+    mov $0x3F8, %dx
+    out %al, %dx
+    jmp 1b
+2:  cli
+    hlt
+    jmp 2b
+dante_boot_no_lm_msg: .asciz "BOOT-NO-LM\n"
+.code64
+/* Context switch M12/M7: assembly giustificato, in C non si puo
+   cambiare rsp ne fare iretq. Frame UNIFICATO cooperativo/IRQ
+   (176 byte, verso l'alto): r15..rax (15 GPR), vettore, codice,
+   rip, cs, rflags, rsp, ss. cambia_contesto fabbrica lo stesso
+   frame dello stub IRQ (rip=ritorno, rsp=dopo il ritorno, cs/ss
+   kernel, rflags correnti): un task preemptato si riprende con
+   cambia_contesto e viceversa, mai due formati. Caller-saved del
+   chiamante cooperativo non garantiti (ABI: clobberati dalla
+   chiamata); da IRQ sono tutti salvati dallo stub. */
+.global dante_cambia_contesto
+dante_cambia_contesto:
+    push $0x10
+    lea 16(%rsp), %rax
+    push %rax
+    pushfq
+    push $0x08
+    push 32(%rsp)
+    push $0
+    push $0
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, (%rdi)
+    mov %rsi, %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rbp
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    add $16, %rsp
+    iretq
+/* Trampolino fine task (K03): il ret dell'ingresso lascia rsp%16==0,
+   quindi call lascia rsp%16==8 all'entry di df_task__fine (ABI).
+   Niente sub: sottrarre 8 rompeva l'allineamento. Weak: senza
+   task_fine nel programma, trap dichiarato. */
+.weak df_task__fine
+.global dante_trampolino_fine
+dante_trampolino_fine:
+    mov $df_task__fine, %rax
+    test %rax, %rax
+    je 1f
+    call *%rax
+1:  cli
+    hlt
+    jmp 1b
+/* Stub IDT (M11): unico assembly oltre al boot, giustificato: salvataggio
+   registri, passaggio vettore/codice al dispatcher C, iretq. Handler in
+   Dante: gestore_eccezione(vettore, codice) / gestore_interrupt(vettore). */
+.macro DANTE_STUB vettore, codice
+dante_stub_\vettore:
+.if \codice == 0
+    push $0
+.endif
+    push $\vettore
+    jmp dante_stub_comune
+.endm
+DANTE_STUB 0, 0
+DANTE_STUB 1, 0
+DANTE_STUB 2, 0
+DANTE_STUB 3, 0
+DANTE_STUB 4, 0
+DANTE_STUB 5, 0
+DANTE_STUB 6, 0
+DANTE_STUB 7, 0
+DANTE_STUB 8, 1
+DANTE_STUB 9, 0
+DANTE_STUB 10, 1
+DANTE_STUB 11, 1
+DANTE_STUB 12, 1
+DANTE_STUB 13, 1
+DANTE_STUB 14, 1
+DANTE_STUB 15, 0
+DANTE_STUB 16, 0
+DANTE_STUB 17, 1
+DANTE_STUB 18, 0
+DANTE_STUB 19, 0
+DANTE_STUB 20, 0
+DANTE_STUB 21, 1
+DANTE_STUB 22, 0
+DANTE_STUB 23, 0
+DANTE_STUB 24, 0
+DANTE_STUB 25, 0
+DANTE_STUB 26, 0
+DANTE_STUB 27, 0
+DANTE_STUB 28, 0
+DANTE_STUB 29, 1
+DANTE_STUB 30, 1
+DANTE_STUB 31, 0
+DANTE_STUB 32, 0
+DANTE_STUB 33, 0
+DANTE_STUB 34, 0
+DANTE_STUB 35, 0
+DANTE_STUB 36, 0
+DANTE_STUB 37, 0
+DANTE_STUB 38, 0
+DANTE_STUB 39, 0
+DANTE_STUB 40, 0
+DANTE_STUB 41, 0
+DANTE_STUB 42, 0
+DANTE_STUB 43, 0
+DANTE_STUB 44, 0
+DANTE_STUB 45, 0
+DANTE_STUB 46, 0
+DANTE_STUB 47, 0
+DANTE_STUB 48, 0
+DANTE_STUB 49, 0
+DANTE_STUB 50, 0
+DANTE_STUB 51, 0
+DANTE_STUB 52, 0
+DANTE_STUB 53, 0
+DANTE_STUB 54, 0
+DANTE_STUB 55, 0
+DANTE_STUB 56, 0
+DANTE_STUB 57, 0
+DANTE_STUB 58, 0
+DANTE_STUB 59, 0
+DANTE_STUB 60, 0
+DANTE_STUB 61, 0
+DANTE_STUB 62, 0
+DANTE_STUB 63, 0
+DANTE_STUB 64, 0
+DANTE_STUB 65, 0
+DANTE_STUB 66, 0
+DANTE_STUB 67, 0
+DANTE_STUB 68, 0
+DANTE_STUB 69, 0
+DANTE_STUB 70, 0
+DANTE_STUB 71, 0
+DANTE_STUB 72, 0
+DANTE_STUB 73, 0
+DANTE_STUB 74, 0
+DANTE_STUB 75, 0
+DANTE_STUB 76, 0
+DANTE_STUB 77, 0
+DANTE_STUB 78, 0
+DANTE_STUB 79, 0
+DANTE_STUB 80, 0
+DANTE_STUB 81, 0
+DANTE_STUB 82, 0
+DANTE_STUB 83, 0
+DANTE_STUB 84, 0
+DANTE_STUB 85, 0
+DANTE_STUB 86, 0
+DANTE_STUB 87, 0
+DANTE_STUB 88, 0
+DANTE_STUB 89, 0
+DANTE_STUB 90, 0
+DANTE_STUB 91, 0
+DANTE_STUB 92, 0
+DANTE_STUB 93, 0
+DANTE_STUB 94, 0
+DANTE_STUB 95, 0
+DANTE_STUB 96, 0
+DANTE_STUB 97, 0
+DANTE_STUB 98, 0
+DANTE_STUB 99, 0
+DANTE_STUB 100, 0
+DANTE_STUB 101, 0
+DANTE_STUB 102, 0
+DANTE_STUB 103, 0
+DANTE_STUB 104, 0
+DANTE_STUB 105, 0
+DANTE_STUB 106, 0
+DANTE_STUB 107, 0
+DANTE_STUB 108, 0
+DANTE_STUB 109, 0
+DANTE_STUB 110, 0
+DANTE_STUB 111, 0
+DANTE_STUB 112, 0
+DANTE_STUB 113, 0
+DANTE_STUB 114, 0
+DANTE_STUB 115, 0
+DANTE_STUB 116, 0
+DANTE_STUB 117, 0
+DANTE_STUB 118, 0
+DANTE_STUB 119, 0
+DANTE_STUB 120, 0
+DANTE_STUB 121, 0
+DANTE_STUB 122, 0
+DANTE_STUB 123, 0
+DANTE_STUB 124, 0
+DANTE_STUB 125, 0
+DANTE_STUB 126, 0
+DANTE_STUB 127, 0
+DANTE_STUB 128, 0
+DANTE_STUB 129, 0
+DANTE_STUB 130, 0
+DANTE_STUB 131, 0
+DANTE_STUB 132, 0
+DANTE_STUB 133, 0
+DANTE_STUB 134, 0
+DANTE_STUB 135, 0
+DANTE_STUB 136, 0
+DANTE_STUB 137, 0
+DANTE_STUB 138, 0
+DANTE_STUB 139, 0
+DANTE_STUB 140, 0
+DANTE_STUB 141, 0
+DANTE_STUB 142, 0
+DANTE_STUB 143, 0
+DANTE_STUB 144, 0
+DANTE_STUB 145, 0
+DANTE_STUB 146, 0
+DANTE_STUB 147, 0
+DANTE_STUB 148, 0
+DANTE_STUB 149, 0
+DANTE_STUB 150, 0
+DANTE_STUB 151, 0
+DANTE_STUB 152, 0
+DANTE_STUB 153, 0
+DANTE_STUB 154, 0
+DANTE_STUB 155, 0
+DANTE_STUB 156, 0
+DANTE_STUB 157, 0
+DANTE_STUB 158, 0
+DANTE_STUB 159, 0
+DANTE_STUB 160, 0
+DANTE_STUB 161, 0
+DANTE_STUB 162, 0
+DANTE_STUB 163, 0
+DANTE_STUB 164, 0
+DANTE_STUB 165, 0
+DANTE_STUB 166, 0
+DANTE_STUB 167, 0
+DANTE_STUB 168, 0
+DANTE_STUB 169, 0
+DANTE_STUB 170, 0
+DANTE_STUB 171, 0
+DANTE_STUB 172, 0
+DANTE_STUB 173, 0
+DANTE_STUB 174, 0
+DANTE_STUB 175, 0
+DANTE_STUB 176, 0
+DANTE_STUB 177, 0
+DANTE_STUB 178, 0
+DANTE_STUB 179, 0
+DANTE_STUB 180, 0
+DANTE_STUB 181, 0
+DANTE_STUB 182, 0
+DANTE_STUB 183, 0
+DANTE_STUB 184, 0
+DANTE_STUB 185, 0
+DANTE_STUB 186, 0
+DANTE_STUB 187, 0
+DANTE_STUB 188, 0
+DANTE_STUB 189, 0
+DANTE_STUB 190, 0
+DANTE_STUB 191, 0
+DANTE_STUB 192, 0
+DANTE_STUB 193, 0
+DANTE_STUB 194, 0
+DANTE_STUB 195, 0
+DANTE_STUB 196, 0
+DANTE_STUB 197, 0
+DANTE_STUB 198, 0
+DANTE_STUB 199, 0
+DANTE_STUB 200, 0
+DANTE_STUB 201, 0
+DANTE_STUB 202, 0
+DANTE_STUB 203, 0
+DANTE_STUB 204, 0
+DANTE_STUB 205, 0
+DANTE_STUB 206, 0
+DANTE_STUB 207, 0
+DANTE_STUB 208, 0
+DANTE_STUB 209, 0
+DANTE_STUB 210, 0
+DANTE_STUB 211, 0
+DANTE_STUB 212, 0
+DANTE_STUB 213, 0
+DANTE_STUB 214, 0
+DANTE_STUB 215, 0
+DANTE_STUB 216, 0
+DANTE_STUB 217, 0
+DANTE_STUB 218, 0
+DANTE_STUB 219, 0
+DANTE_STUB 220, 0
+DANTE_STUB 221, 0
+DANTE_STUB 222, 0
+DANTE_STUB 223, 0
+DANTE_STUB 224, 0
+DANTE_STUB 225, 0
+DANTE_STUB 226, 0
+DANTE_STUB 227, 0
+DANTE_STUB 228, 0
+DANTE_STUB 229, 0
+DANTE_STUB 230, 0
+DANTE_STUB 231, 0
+DANTE_STUB 232, 0
+DANTE_STUB 233, 0
+DANTE_STUB 234, 0
+DANTE_STUB 235, 0
+DANTE_STUB 236, 0
+DANTE_STUB 237, 0
+DANTE_STUB 238, 0
+DANTE_STUB 239, 0
+DANTE_STUB 240, 0
+DANTE_STUB 241, 0
+DANTE_STUB 242, 0
+DANTE_STUB 243, 0
+DANTE_STUB 244, 0
+DANTE_STUB 245, 0
+DANTE_STUB 246, 0
+DANTE_STUB 247, 0
+DANTE_STUB 248, 0
+DANTE_STUB 249, 0
+DANTE_STUB 250, 0
+DANTE_STUB 251, 0
+DANTE_STUB 252, 0
+DANTE_STUB 253, 0
+DANTE_STUB 254, 0
+DANTE_STUB 255, 0
+dante_stub_comune:
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov 120(%rsp), %rdi
+    mov 128(%rsp), %rsi
+    mov %rsp, %rdx
+    cld
+    push %rbp
+    mov %rsp, %rbp
+    and $-16, %rsp
+    call dante_gestore
+    /* M7 preemption: rax = rsp del task nuovo (0 = stesso task).
+       EOI gia partito nel dispatcher; qui si cambia solo stack,
+       poi pop/iretq ripristinano registri/rflags/rip del nuovo. */
+    test %rax, %rax
+    jz 1f
+    mov %rax, %rsp
+    jmp 2f
+1:  mov %rbp, %rsp
+    pop %rbp
+2:
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rbp
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    add $16, %rsp
+    iretq
+.section .rodata
+.align 8
+.global dante_stub_tabella
+dante_stub_tabella:
+.quad dante_stub_0
+.quad dante_stub_1
+.quad dante_stub_2
+.quad dante_stub_3
+.quad dante_stub_4
+.quad dante_stub_5
+.quad dante_stub_6
+.quad dante_stub_7
+.quad dante_stub_8
+.quad dante_stub_9
+.quad dante_stub_10
+.quad dante_stub_11
+.quad dante_stub_12
+.quad dante_stub_13
+.quad dante_stub_14
+.quad dante_stub_15
+.quad dante_stub_16
+.quad dante_stub_17
+.quad dante_stub_18
+.quad dante_stub_19
+.quad dante_stub_20
+.quad dante_stub_21
+.quad dante_stub_22
+.quad dante_stub_23
+.quad dante_stub_24
+.quad dante_stub_25
+.quad dante_stub_26
+.quad dante_stub_27
+.quad dante_stub_28
+.quad dante_stub_29
+.quad dante_stub_30
+.quad dante_stub_31
+.quad dante_stub_32
+.quad dante_stub_33
+.quad dante_stub_34
+.quad dante_stub_35
+.quad dante_stub_36
+.quad dante_stub_37
+.quad dante_stub_38
+.quad dante_stub_39
+.quad dante_stub_40
+.quad dante_stub_41
+.quad dante_stub_42
+.quad dante_stub_43
+.quad dante_stub_44
+.quad dante_stub_45
+.quad dante_stub_46
+.quad dante_stub_47
+.quad dante_stub_48
+.quad dante_stub_49
+.quad dante_stub_50
+.quad dante_stub_51
+.quad dante_stub_52
+.quad dante_stub_53
+.quad dante_stub_54
+.quad dante_stub_55
+.quad dante_stub_56
+.quad dante_stub_57
+.quad dante_stub_58
+.quad dante_stub_59
+.quad dante_stub_60
+.quad dante_stub_61
+.quad dante_stub_62
+.quad dante_stub_63
+.quad dante_stub_64
+.quad dante_stub_65
+.quad dante_stub_66
+.quad dante_stub_67
+.quad dante_stub_68
+.quad dante_stub_69
+.quad dante_stub_70
+.quad dante_stub_71
+.quad dante_stub_72
+.quad dante_stub_73
+.quad dante_stub_74
+.quad dante_stub_75
+.quad dante_stub_76
+.quad dante_stub_77
+.quad dante_stub_78
+.quad dante_stub_79
+.quad dante_stub_80
+.quad dante_stub_81
+.quad dante_stub_82
+.quad dante_stub_83
+.quad dante_stub_84
+.quad dante_stub_85
+.quad dante_stub_86
+.quad dante_stub_87
+.quad dante_stub_88
+.quad dante_stub_89
+.quad dante_stub_90
+.quad dante_stub_91
+.quad dante_stub_92
+.quad dante_stub_93
+.quad dante_stub_94
+.quad dante_stub_95
+.quad dante_stub_96
+.quad dante_stub_97
+.quad dante_stub_98
+.quad dante_stub_99
+.quad dante_stub_100
+.quad dante_stub_101
+.quad dante_stub_102
+.quad dante_stub_103
+.quad dante_stub_104
+.quad dante_stub_105
+.quad dante_stub_106
+.quad dante_stub_107
+.quad dante_stub_108
+.quad dante_stub_109
+.quad dante_stub_110
+.quad dante_stub_111
+.quad dante_stub_112
+.quad dante_stub_113
+.quad dante_stub_114
+.quad dante_stub_115
+.quad dante_stub_116
+.quad dante_stub_117
+.quad dante_stub_118
+.quad dante_stub_119
+.quad dante_stub_120
+.quad dante_stub_121
+.quad dante_stub_122
+.quad dante_stub_123
+.quad dante_stub_124
+.quad dante_stub_125
+.quad dante_stub_126
+.quad dante_stub_127
+.quad dante_stub_128
+.quad dante_stub_129
+.quad dante_stub_130
+.quad dante_stub_131
+.quad dante_stub_132
+.quad dante_stub_133
+.quad dante_stub_134
+.quad dante_stub_135
+.quad dante_stub_136
+.quad dante_stub_137
+.quad dante_stub_138
+.quad dante_stub_139
+.quad dante_stub_140
+.quad dante_stub_141
+.quad dante_stub_142
+.quad dante_stub_143
+.quad dante_stub_144
+.quad dante_stub_145
+.quad dante_stub_146
+.quad dante_stub_147
+.quad dante_stub_148
+.quad dante_stub_149
+.quad dante_stub_150
+.quad dante_stub_151
+.quad dante_stub_152
+.quad dante_stub_153
+.quad dante_stub_154
+.quad dante_stub_155
+.quad dante_stub_156
+.quad dante_stub_157
+.quad dante_stub_158
+.quad dante_stub_159
+.quad dante_stub_160
+.quad dante_stub_161
+.quad dante_stub_162
+.quad dante_stub_163
+.quad dante_stub_164
+.quad dante_stub_165
+.quad dante_stub_166
+.quad dante_stub_167
+.quad dante_stub_168
+.quad dante_stub_169
+.quad dante_stub_170
+.quad dante_stub_171
+.quad dante_stub_172
+.quad dante_stub_173
+.quad dante_stub_174
+.quad dante_stub_175
+.quad dante_stub_176
+.quad dante_stub_177
+.quad dante_stub_178
+.quad dante_stub_179
+.quad dante_stub_180
+.quad dante_stub_181
+.quad dante_stub_182
+.quad dante_stub_183
+.quad dante_stub_184
+.quad dante_stub_185
+.quad dante_stub_186
+.quad dante_stub_187
+.quad dante_stub_188
+.quad dante_stub_189
+.quad dante_stub_190
+.quad dante_stub_191
+.quad dante_stub_192
+.quad dante_stub_193
+.quad dante_stub_194
+.quad dante_stub_195
+.quad dante_stub_196
+.quad dante_stub_197
+.quad dante_stub_198
+.quad dante_stub_199
+.quad dante_stub_200
+.quad dante_stub_201
+.quad dante_stub_202
+.quad dante_stub_203
+.quad dante_stub_204
+.quad dante_stub_205
+.quad dante_stub_206
+.quad dante_stub_207
+.quad dante_stub_208
+.quad dante_stub_209
+.quad dante_stub_210
+.quad dante_stub_211
+.quad dante_stub_212
+.quad dante_stub_213
+.quad dante_stub_214
+.quad dante_stub_215
+.quad dante_stub_216
+.quad dante_stub_217
+.quad dante_stub_218
+.quad dante_stub_219
+.quad dante_stub_220
+.quad dante_stub_221
+.quad dante_stub_222
+.quad dante_stub_223
+.quad dante_stub_224
+.quad dante_stub_225
+.quad dante_stub_226
+.quad dante_stub_227
+.quad dante_stub_228
+.quad dante_stub_229
+.quad dante_stub_230
+.quad dante_stub_231
+.quad dante_stub_232
+.quad dante_stub_233
+.quad dante_stub_234
+.quad dante_stub_235
+.quad dante_stub_236
+.quad dante_stub_237
+.quad dante_stub_238
+.quad dante_stub_239
+.quad dante_stub_240
+.quad dante_stub_241
+.quad dante_stub_242
+.quad dante_stub_243
+.quad dante_stub_244
+.quad dante_stub_245
+.quad dante_stub_246
+.quad dante_stub_247
+.quad dante_stub_248
+.quad dante_stub_249
+.quad dante_stub_250
+.quad dante_stub_251
+.quad dante_stub_252
+.quad dante_stub_253
+.quad dante_stub_254
+.quad dante_stub_255
+.section .note.GNU-stack,"",@progbits
+`;
+
+// M3 backend ELF W^X: due segmenti PT_LOAD, testo+rodata RX e
+// dati+bss+heap RW (mai un unico RWE). I confini __inizio/__fine_*
+// sono la mappa che la memoria virtuale (M5) applica anche in paging:
+// ELF e page table dicono la stessa cosa. .data inizia a pagina nuova
+// cosi RX e RW non condividono mai una pagina.
+const LINKER_SCRIPT = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  dati PT_LOAD FLAGS(6);
+}
+SECTIONS {
+  . = 0x100000;
+  __inizio_testo = .;
+  .multiboot : SUBALIGN(1) { *(.multiboot) *(.text.boot) } :testo
+  .text : { *(.text) } :testo
+  ASSERT(_start == 0x10000c, "_start deve stare subito dopo header Multiboot1")
+  .rodata : { *(.rodata) } :testo
+  __fine_testo = .;
+  . = ALIGN(4096);
+  __inizio_dati = .;
+  .data : { *(.data) } :dati
+  .bss : {
+    __bss_start = .;
+    *(.bss) *(COMMON)
+    __bss_end = .;
+  } :dati
+  . = ALIGN(4096);
+  .heap (NOLOAD) : {
+    __heap_start = .;
+    . += 0x100000;
+    __heap_end = .;
+  } :dati
+  __fine_dati = __heap_end;
+  ASSERT(__inizio_dati % 4096 == 0, "dati RW devono iniziare a pagina nuova (W^X)")
+  ASSERT(__fine_testo <= __inizio_dati, "testo RX prima dei dati RW")
+  ASSERT(__heap_start % 4096 == 0, "heap deve iniziare allineato a pagina")
+  ASSERT(__heap_end - __heap_start == 0x100000, "heap deve essere 1 MiB")
+  ASSERT(__bss_end <= __heap_start, "heap dopo BSS")
+  /DISCARD/ : { *(.note*) *(.eh_frame*) *(.comment) }
+}
+`;
+
+// Wrapper Multiboot1 ELF32: QEMU -kernel rifiuta ELF64; copia il payload
+// x86-64 (linkato a 0x100000, entry subito dopo l'header multiboot) e salta.
+const WRAPPER_ASM = String.raw`
+.set MB_MAGIC, 0x1BADB002
+.section .multiboot, "a"
+.align 4
+.long MB_MAGIC
+.long 2
+.long -(MB_MAGIC + 2)
+.section .text
+.code32
+.global _start
+_start:
+    cli
+    mov $0x90000, %esp
+    push %eax
+    push %ebx
+    mov $payload_start, %esi
+    mov $0x100000, %edi
+    mov $payload_end, %ecx
+    sub %esi, %ecx
+    cld
+    rep movsb
+    pop %ebx
+    pop %eax
+    mov $0x10000c, %ecx
+    jmp *%ecx
+.section .rodata
+payload_start:
+.incbin "payload.bin"
+payload_end:
+.section .note.GNU-stack,"",@progbits
+`;
+
+// Anche il wrapper ELF32 e W^X: codice RX, payload sola lettura R
+// a pagina nuova (viene copiato a 0x100000, mai eseguito in posto).
+const WRAPPER_LINKER = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  sola_lettura PT_LOAD FLAGS(4);
+}
+SECTIONS {
+  . = 0x400000;
+  .multiboot : { *(.multiboot) } :testo
+  .text : { *(.text) } :testo
+  . = ALIGN(4096);
+  .rodata : { *(.rodata) } :sola_lettura
+}
+`;
+
+
+// M8 target utente x86_64-utente: programma Dante ring3, entry
+// _start a 0x40000000 (2 pagine codice RX), dati a 0x40002100
+// (primi 256 byte della pagina dati riservati al buffer syscall),
+// guard 0x40003000, stack kernel-mappato 0x40004000..0x40006000.
+// Niente boot/IDT/PIC/CR: gli intrinseci hardware sono rifiutati
+// in verificaUtente; restano ABI syscall sicura e deref pericoloso
+// della propria memoria (ring3 lo confina, fault = terminazione).
+const INTRINSECI_VIETATI_UTENTE = INTRINSECI.filter(
+  (n) => !INTRINSECI_UTENTE.includes(n) &&
+    !['leggi_volatile', 'scrivi_volatile'].includes(n));
+function verificaUtente(ir) {
+  verificaIRSystems(ir);
+  const visita = (nodo) => {
+    if (!nodo || typeof nodo !== 'object') return;
+    if (nodo.op === 'chiamata' &&
+        INTRINSECI_VIETATI_UTENTE.includes(nodo.nome))
+      throw new ErroreDante(
+        `intrinseco ${nodo.nome} vietato nel target x86_64-utente: ` +
+        'un processo ring3 usa syscall_utente e la propria memoria, ' +
+        'mai hardware/registri/contesto kernel');
+    if (nodo.op === 'indirizzo_funzione')
+      throw new ErroreDante(
+        'indirizzo_funzione vietato nel target x86_64-utente');
+    for (const v of Object.values(nodo)) {
+      if (Array.isArray(v)) v.forEach(visita);
+      else visita(v);
+    }
+  };
+  for (const f of ir.funzioni) {
+    if (['gestore_eccezione', 'gestore_interrupt', 'task_fine']
+        .includes(f.nome))
+      throw new ErroreDante(
+        `funzione ${f.nome} vietata nel target x86_64-utente: ` +
+        'handler e trampolini sono del kernel');
+    visita(f.corpo);
+  }
+  return ir;
+}
+
+const UTENTE_ASM = String.raw`
+/* Entry utente M8: unico assembly ring3, giustificato: chiama
+   avvio Dante e, se ritorna, esci(0) via syscall. Simboli kernel
+   referenziati dal C generato ma mai usati da utente: definiti
+   vuoti, gli intrinseci che li usano sono rifiutati a compile-time. */
+.section .text.utente,"ax"
+.global _start
+_start:
+    call dante_avvio
+    mov $3, %rax
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    xor %rdx, %rdx
+    int $0x80
+1:  jmp 1b
+.global dante_cambia_contesto
+dante_cambia_contesto:
+    ret
+.global dante_trampolino_fine
+dante_trampolino_fine:
+    ret
+.section .bss
+.align 16
+.global dante_stub_tabella
+dante_stub_tabella: .skip 8
+.global dante_tss
+dante_tss: .skip 104
+.global dante_gdt64
+dante_gdt64: .skip 8
+.global dante_ist1_top
+dante_ist1_top:
+.global dante_stack_guard
+dante_stack_guard: .skip 8
+.section .data
+.align 4
+.global dante_mb_magic
+dante_mb_magic: .long 0
+.global dante_mb_info
+dante_mb_info: .long 0
+.section .note.GNU-stack,"",@progbits
+`;
+
+const UTENTE_LINKER = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  dati PT_LOAD FLAGS(6);
+}
+SECTIONS {
+  . = 0x40000000;
+  __inizio_testo = .;
+  .text : { *(.text.utente) *(.text) } :testo
+  .rodata : { *(.rodata) } :testo
+  __fine_testo = .;
+  ASSERT(__fine_testo <= 0x40002000, "codice utente oltre 2 pagine RX (0x40000000..0x40002000)")
+  . = 0x40002100;
+  __inizio_dati = .;
+  .data : { *(.data) } :dati
+  .bss : {
+    __bss_start = .;
+    *(.bss) *(COMMON)
+    __bss_end = .;
+  } :dati
+  __fine_dati = .;
+  ASSERT(__fine_dati <= 0x40003000, "dati utente oltre una pagina RW (buffer 256B + dati)")
+  __heap_start = __fine_dati;
+  __heap_end = __fine_dati;
+  /DISCARD/ : { *(.note*) *(.eh_frame*) *(.comment) }
+}
+`;
+
+module.exports = {
+  TARGET, layoutTipo, generaIRSystems, verificaIRSystems,
+  generaCFreestanding, BOOT_ASM, LINKER_SCRIPT, WRAPPER_ASM, WRAPPER_LINKER,
+  verificaUtente, UTENTE_ASM, UTENTE_LINKER, INTRINSECI_UTENTE,
+};
+
+});
 __danteDefinisci("src/cli.js", function (module, exports, require) {
 'use strict';
 // CLI Dante (solo Node), stabilizzata in 0.7/0.8:
@@ -10332,9 +13217,13 @@ const {
   trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
+const {
+  generaIRSystems, generaCFreestanding, BOOT_ASM, LINKER_SCRIPT,
+  WRAPPER_ASM, WRAPPER_LINKER, verificaUtente, UTENTE_ASM, UTENTE_LINKER,
+} = require('./sistemi.js');
 
-const VERSIONE = 'Dante 1.2.0';
-const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.3.0';
+const VERSIONE_NUMERICA = '1.3.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -10344,7 +13233,7 @@ Uso:
                                                flag Dante: argomenti() di
                                                std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none] [--mappa]
                                                compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
@@ -10617,6 +13506,8 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
   }
+  if (risultato.status === 0 && risultato.stderr && risultato.stderr.trim())
+    console.error(`Avviso: il compilatore C ha segnalato:\n${risultato.stderr.trimEnd()}`);
   if (risultato.status !== 0) {
     console.error(`Errore: compilazione C fallita (codice ${risultato.status}). Il sorgente C generato è in ${fileC}`);
     if (risultato.stderr) console.error(risultato.stderr.trimEnd());
@@ -10625,6 +13516,233 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   }
   console.log(`Compilato: ${eseguibile} (sorgente C: ${fileC})` +
     (opzioni.debug ? ' [debug: simboli -g, righe Dante con #line]' : ''));
+}
+
+// Profilo freestanding systems: ELF64 x86-64 senza libc/runtime +
+// immagine di boot Multiboot1 per QEMU (<uscita>.boot.elf).
+// F1 Systems 2.0: gli ancillari freestanding (.boot.S/.ld/.o/
+// .payload.bin/.wrapper.*/.boot.elf) hanno la stessa protezione D-03
+// dell'eseguibile: mai sovrascrivere sorgente (anche via symlink),
+// symlink, non-file o file preziosi. Un ancillare testuale esistente
+// è riusabile solo se identico a quello generato; un ancillare
+// binario solo in ricostruzione (fileC generato da Dante presente).
+function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
+  const path = require('path');
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    try { assoluto = fs.realpathSync(assoluto); } catch { /* non esiste */ }
+    return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
+  };
+  const sorgente = canonico(file);
+  let cGenerato = false;
+  try {
+    const fd = fs.openSync(fileC, 'r');
+    const buf = Buffer.alloc(200);
+    const letti = fs.readSync(fd, buf, 0, 200, 0);
+    fs.closeSync(fd);
+    cGenerato = buf.slice(0, letti).toString('utf8')
+      .includes('Generato dal compilatore Dante');
+  } catch { cGenerato = false; }
+  for (const { percorso, contenuto } of ancillari) {
+    if (canonico(percorso) === sorgente) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere il sorgente ${file} tramite il file ancillare ${percorso}: scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    let st = null;
+    try { st = fs.lstatSync(percorso); } catch { st = null; }
+    if (!st) continue;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      console.error(
+        `Errore: rifiuto di scrivere su ${percorso}: è ${st.isSymbolicLink() ? 'un collegamento simbolico' : 'già esistente e non è un file'}; rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    if (contenuto !== null) {
+      let attuale = null;
+      try { attuale = fs.readFileSync(percorso, 'utf8'); } catch { attuale = null; }
+      if (attuale !== contenuto) {
+        console.error(
+          `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è il file ancillare generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+        process.exit(2);
+      }
+    } else if (!cGenerato) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è un precedente ancillare Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
+}
+
+// M11: symtab ELF64 -> righe "indirizzo nome" ordinate (deterministico).
+// Solo simboli definiti con nome; niente indirizzi inventati: se la
+// symtab manca, errore esplicito invece di una mappa vuota silenziosa.
+function mappaSimboliElf(buf) {
+  if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46 || buf[4] !== 2)
+    throw new Error('mappa simboli: ELF64 atteso');
+  const offSezioni = Number(buf.readBigUInt64LE(40));
+  const dimVoce = buf.readUInt16LE(58), numSezioni = buf.readUInt16LE(60);
+  const sezione = (i) => offSezioni + i * dimVoce;
+  let righe = null;
+  for (let i = 0; i < numSezioni; i++) {
+    const s = sezione(i);
+    if (buf.readUInt32LE(s + 4) !== 2) continue; // SHT_SYMTAB
+    const off = Number(buf.readBigUInt64LE(s + 24));
+    const dim = Number(buf.readBigUInt64LE(s + 32));
+    const link = buf.readUInt32LE(s + 40);
+    const dimSimbolo = Number(buf.readBigUInt64LE(s + 56)) || 24;
+    const str = sezione(link);
+    const offStr = Number(buf.readBigUInt64LE(str + 24));
+    const dimStr = Number(buf.readBigUInt64LE(str + 32));
+    righe = [];
+    for (let o = off; o + dimSimbolo <= off + dim; o += dimSimbolo) {
+      const nomeOff = buf.readUInt32LE(o);
+      const shndx = buf.readUInt16LE(o + 6);
+      const valore = buf.readBigUInt64LE(o + 8);
+      if (!nomeOff || shndx === 0 || nomeOff >= dimStr) continue;
+      if ((buf[o + 4] & 15) === 4) continue; // STT_FILE: non e un simbolo codice/dati
+      let fine = offStr + nomeOff;
+      while (fine < offStr + dimStr && buf[fine]) fine++;
+      const nome = buf.toString('utf8', offStr + nomeOff, fine);
+      if (nome) righe.push([valore, nome]);
+    }
+  }
+  if (!righe || !righe.length)
+    throw new Error('mappa simboli: symtab ELF assente o vuota');
+  righe.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1
+    : a[1] < b[1] ? -1 : 1);
+  return righe.map(([v, n]) =>
+    v.toString(16).padStart(16, '0') + ' ' + n).join('\n') + '\n';
+}
+
+function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
+  const fileC = eseguibile + '.c';
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
+  const utente = !!(opzioni && opzioni.utente);
+  const ir = generaIRSystems(sorgente, file);
+  if (utente) verificaUtente(ir);
+  const dir = path.dirname(path.resolve(eseguibile));
+  const base = path.basename(eseguibile);
+  const bootS = path.join(dir, base + '.boot.S');
+  const linker = path.join(dir, base + '.ld');
+  const oggetto = path.join(dir, base + '.o');
+  const bootOggetto = path.join(dir, base + '.boot.o');
+  const payload = path.join(dir, base + '.payload.bin');
+  const wrapperS = path.join(dir, base + '.wrapper.S');
+  const wrapperLd = path.join(dir, base + '.wrapper.ld');
+  const wrapperO = path.join(dir, base + '.wrapper.o');
+  const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
+  const mappa = (opzioni && opzioni.mappa) ? eseguibile + '.map' : null;
+  const simboli = eseguibile + '.simboli'; // M11: mappa nome->indirizzo da symtab ELF
+  const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+  const binUtente = eseguibile + '.bin';
+  verificaAncillariFreestanding(fs, file, [
+    { percorso: bootS, contenuto: utente ? UTENTE_ASM : BOOT_ASM },
+    { percorso: linker, contenuto: utente ? UTENTE_LINKER : LINKER_SCRIPT },
+    { percorso: oggetto, contenuto: null },
+    { percorso: bootOggetto, contenuto: null },
+    ...(utente
+      ? [{ percorso: binUtente, contenuto: null }]
+      : [{ percorso: payload, contenuto: null },
+         { percorso: wrapperS, contenuto: wrapperSTesto },
+         { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
+         { percorso: wrapperO, contenuto: null },
+         { percorso: bootElf, contenuto: null }]),
+    ...(mappa ? [{ percorso: mappa, contenuto: null }] : []),
+    { percorso: simboli, contenuto: null },
+  ], fileC);
+  fs.writeFileSync(fileC, generaCFreestanding(ir));
+  fs.writeFileSync(bootS, utente ? UTENTE_ASM : BOOT_ASM);
+  fs.writeFileSync(linker, utente ? UTENTE_LINKER : LINKER_SCRIPT);
+  if (!utente) {
+    fs.writeFileSync(wrapperS, wrapperSTesto);
+    fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  }
+  const esegui = (cmd, args, cwd) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
+    if (r.error || r.status !== 0) {
+      console.error(`Errore: comando freestanding fallito: ${cmd} ${args.join(' ')}`);
+      if (r.stderr) console.error(r.stderr.trimEnd());
+      if (r.error) console.error(r.error.message);
+      process.exit(1);
+    }
+    // F14: warning del compilatore visibili anche a successo
+    if (r.stderr && r.stderr.trim())
+      console.error(`Avviso: ${cmd} ha segnalato:\n${r.stderr.trimEnd()}`);
+    return r;
+  };
+  const strumentoOk = (nome) => {
+    const r = spawnSync(nome, ['--version'], { encoding: 'utf8' });
+    return !r.error && r.status === 0;
+  };
+  const haClang = strumentoOk('clang');
+  if (!haClang && !strumentoOk('gcc')) {
+    console.error('Errore: compilatore C freestanding non trovato (provati: clang, gcc): installa clang o gcc per --target x86_64-none');
+    process.exit(1);
+  }
+  for (const strumento of ['ld', 'objcopy']) {
+    if (!strumentoOk(strumento)) {
+      console.error(`Errore: strumento ${strumento} non trovato: installa binutils per --target x86_64-none`);
+      process.exit(1);
+    }
+  }
+  const cc64 = haClang
+    ? ['clang', ['--target=x86_64-none-elf']]
+    : ['gcc', ['-m64']];
+  // F15: puntatori raw/volatile: niente assunzioni strict-aliasing
+  // né cancellazione controlli null da parte del compilatore C
+  // M3 determinismo: niente .ident/date, percorsi sorgente normalizzati,
+  // --build-id=none sotto: due build dello stesso sorgente sono
+  // byte-identiche (test permanente in test/sistemi.js).
+  const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
+    '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
+    // M11: frame pointer kernel: stack trace panic best-effort
+    // (docs/DEBUG.md); utente escluso, 2 pagine RX strette
+    ...(utente ? [] : ['-fno-omit-frame-pointer']),
+    '-fno-delete-null-pointer-checks', '-fno-ident', '-Wdate-time',
+    `-ffile-prefix-map=${dir}=/dante`, `-ffile-prefix-map=${process.cwd()}=/dante`,
+    '-std=c11', '-O2', '-Wall', '-Wextra'];
+  esegui(cc64[0], [...cc64[1], ...flag,
+    ...(utente ? ['-Wno-unused-function'] : []), '-c', fileC, '-o', oggetto]);
+  esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only',
+    '-fno-ident', `-ffile-prefix-map=${dir}=/dante`, '-c', bootS, '-o', bootOggetto]);
+  // --fatal-warnings: un segmento RWX (warning ld) e un errore, non un avviso
+  esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
+    '--fatal-warnings', ...(mappa ? ['-Map', mappa] : []),
+    '-o', eseguibile, bootOggetto, oggetto]);
+  // M11: mappa simboli generata in build dalla symtab ELF (niente
+  // dipendenza da nm in build; test la verifica contro nm/readelf).
+  fs.writeFileSync(simboli, mappaSimboliElf(fs.readFileSync(eseguibile)));
+  if (utente) {
+    // M8: binario piatto caricato dal kernel come modulo Multiboot:
+    // 2 pagine codice RX + pagina dati RW, mai oltre 12 KiB
+    esegui('objcopy', ['-O', 'binary', eseguibile, binUtente]);
+    if (fs.statSync(binUtente).size > 12288) {
+      console.error('Errore: programma utente oltre 12 KiB (codice 2 pagine + dati): limite dichiarato del loader M8');
+      process.exit(1);
+    }
+    console.log(`Compilato utente x86_64-utente: ${eseguibile} (binario piatto: ${binUtente}, sorgente C: ${fileC}, simboli: ${simboli})`);
+    return;
+  }
+  esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
+  if (fs.statSync(payload).size > 0x300000) {
+    console.error('Errore: payload freestanding oltre 3 MiB: il wrapper Multiboot1 lo sovrascriverebbe; limite dichiarato, serve un bootloader vero');
+    process.exit(1);
+  }
+  const cc32 = haClang
+    ? ['clang', ['--target=i386-none-elf']]
+    : ['gcc', ['-m32']];
+  esegui(cc32[0], [...cc32[1], '-ffreestanding', '-fno-pic', '-c', wrapperS, '-o', wrapperO], dir);
+  esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
+    '--fatal-warnings', '-o', bootElf, wrapperO]);
+  console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC}` +
+    `, simboli: ${simboli}` + (mappa ? `, mappa linker: ${mappa}` : '') + ')');
 }
 
 function erroreUso(messaggio) {
@@ -10646,12 +13764,19 @@ function leggiArgomenti(argv) {
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
-  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica'];
+  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica', '--mappa'];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (booleane.includes(arg)) {
       flag[arg.slice(2)] = true;
       if (!flagPresenti.includes(arg)) flagPresenti.push(arg);
+    } else if (arg === '--target') {
+      if (flag.target !== undefined)
+        erroreUso('--target è stato dato due volte');
+      if (!argv[i + 1] || argv[i + 1].startsWith('-'))
+        erroreUso('--target vuole il nome del target, esempio --target x86_64-none');
+      flag.target = argv[++i];
+      flagPresenti.push('--target');
     } else if (arg === '--uscita' || arg === '-o') {
       if (flag.uscita !== undefined)
         erroreUso('--uscita è stata data due volte: scegli un solo nome per l\'eseguibile');
@@ -10698,7 +13823,11 @@ function avviaCLI(argv) {
       console.error('Errore: ' + e.message);
       process.exit(1);
     }
-    throw e;
+    // F14: errori imprevisti in italiano pulito, mai stack trace
+    // grezzo (DANTE_DEBUG=1 lo mostra per chi sviluppa Dante)
+    if (process.env.DANTE_DEBUG) throw e;
+    console.error(`Errore: problema imprevisto (${(e && e.code) || 'interno'}): ${e && e.message ? e.message : e}. Se persiste, segnalalo con il programma che lo provoca (DANTE_DEBUG=1 mostra i dettagli).`);
+    process.exit(1);
   }
 }
 
@@ -10756,7 +13885,7 @@ function avviaCLIInterna(argv) {
     analizza: ['--json'],
     formatta: ['--scrivi', '--verifica'],
     ir: [],
-    costruisci: ['--debug', '--uscita'],
+    costruisci: ['--debug', '--uscita', '--target', '--mappa'],
   };
   let comando, file, eseguibileArg;
   if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
@@ -10848,7 +13977,21 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'costruisci') {
       const uscita = flag.uscita || eseguibileArg ||
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
-      compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      // M3: x86_64-freestanding e alias dichiarato di x86_64-none
+      if (flag.target === 'x86_64-freestanding') flag.target = 'x86_64-none';
+      if (flag.target !== undefined && flag.target !== 'x86_64-none' &&
+          flag.target !== 'x86_64-utente')
+        erroreUso(`target non supportato: "${flag.target}" (supportati: x86_64-none, alias x86_64-freestanding, x86_64-utente ring3; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+      if (flag.target === 'x86_64-none' || flag.target === 'x86_64-utente') {
+        if (flag.debug)
+          erroreUso(`--debug non è supportato col target ${flag.target}: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker`);
+        compilaFreestanding(fs, file, sorgente, uscita,
+          { mappa: !!flag.mappa, utente: flag.target === 'x86_64-utente' });
+      } else {
+        if (flag.mappa)
+          erroreUso('--mappa è solo per il target freestanding: aggiungi --target x86_64-none');
+        compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      }
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,
@@ -11009,6 +14152,10 @@ const {
 } = require('./progetto.js');
 const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
 const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('./cli.js');
+const {
+  generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
+} = require('./sistemi.js');
 
 module.exports = {
   ErroreDante, tokenizza, Parser, analizzaSintassi, caricaProgramma,
@@ -11019,6 +14166,8 @@ module.exports = {
   creaDiagnostica, diagnosticaDaErrore, formattaDiagnostica,
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
   creaServerLSP, avviaLSP, percorsoDaUri,
+  generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
 };
 
 });

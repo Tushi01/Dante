@@ -1,0 +1,41 @@
+# Dante Systems M12: flood syscall da ring3 (stress + benchmark).
+# 200000 syscall tick, 1000 syscall scrivi da 1 byte in un buffer
+# dedicato (output 'x' contabile da host), 100 syscall invalide
+# (numero ignoto: errore negativo, mai crash), poi esci 9.
+# Compila con --target x86_64-utente, kernel esempi/sistemi/utente.dante.
+funzione avvio() {
+    scrivi_byte_utente(u64(0), 'x')
+    i: u64 = u64(0)
+    somma: u64 = u64(0)
+    mentre i < u64(200000) {
+        somma = somma + syscall_utente(u64(2), u64(0), u64(0), u64(0))
+        i = i + u64(1)
+    }
+    i = u64(0)
+    mentre i < u64(1000) {
+        scritti: u64 = syscall_utente(u64(1), u64(memoria_utente()), u64(1), u64(0))
+        i = i + u64(1)
+    }
+    i = u64(0)
+    errori: u64 = u64(0)
+    mentre i < u64(100) {
+        r: u64 = syscall_utente(u64(99), u64(0), u64(0), u64(0))
+        se r >= ~u64(0) - u64(100) {
+            errori = errori + u64(1)
+        }
+        i = i + u64(1)
+    }
+    se errori == u64(100) e somma > u64(0) {
+        scrivi_byte_utente(u64(0), 'F')
+        scrivi_byte_utente(u64(1), 'L')
+        scrivi_byte_utente(u64(2), 'O')
+        scrivi_byte_utente(u64(3), 'O')
+        scrivi_byte_utente(u64(4), 'D')
+        scrivi_byte_utente(u64(5), '-')
+        scrivi_byte_utente(u64(6), 'O')
+        scrivi_byte_utente(u64(7), 'K')
+        scrivi_byte_utente(u64(8), '\n')
+        scritti2: u64 = syscall_utente(u64(1), u64(memoria_utente()), u64(9), u64(0))
+    }
+    risultato_u: u64 = syscall_utente(u64(3), u64(9), u64(0), u64(0))
+}

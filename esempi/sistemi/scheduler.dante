@@ -1,0 +1,121 @@
+# Dante Systems M7: scheduler preemptive (modulo dante-os/scheduler)
+# usato in modo cooperativo: quanto enorme (100000 tick) quindi
+# nessuna preemption nella finestra della prova, interleaving esatto
+# da cedi/dormi come M12. La preemption vera e provata in
+# preemption.dante. Slot 1 = task A, 2 = task B, 0 = idle.
+importa "dante-os/scheduler.dante"
+importa "dante-os/pit.dante"
+
+ok: booleano = vero
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione scrivi_riga(lettera: u8, cifra: u8) {
+    scrivi_byte(lettera)
+    scrivi_byte(u8(48) + cifra)
+    scrivi_byte('\n')
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        scheduler_tick_irq()
+    }
+}
+
+funzione task_fine() {
+    scheduler_task_fine()
+}
+
+funzione cedi_da_sotto() {
+    scheduler_cedi()
+}
+
+funzione task_a() {
+    x: u64 = u64(41)
+    scrivi_riga('A', u8(1))
+    cedi_da_sotto()
+    x = x + u64(1)
+    se x != u64(42) {
+        ok = falso
+    }
+    scrivi_riga('A', u8(2))
+    scheduler_dormi(u64(20))
+    se x != u64(42) {
+        ok = falso
+    }
+    scrivi_riga('A', u8(3))
+}
+
+funzione task_b() {
+    y: u64 = u64(7)
+    scrivi_riga('B', u8(1))
+    scheduler_cedi()
+    y = y + u64(1)
+    se y != u64(8) {
+        ok = falso
+    }
+    scrivi_riga('B', u8(2))
+    scheduler_cedi()
+    scrivi_riga('B', u8(3))
+}
+
+funzione avvio() {
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(65536), usize(16384), usize(16384), u64(2)) == falso {
+            ok = falso
+        }
+        se scheduler_quanto_imposta(u64(100000)) == falso {
+            ok = falso
+        }
+        se pit_inizializza(u64(11932)) != u64(0) {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_a)) == falso {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(2), indirizzo_funzione(task_b)) == falso {
+            ok = falso
+        }
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    scheduler_attendi()
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se ok e scheduler_preemption() == u64(0) {
+        scrivi_byte('S')
+        scrivi_byte('C')
+        scrivi_byte('H')
+        scrivi_byte('E')
+        scrivi_byte('D')
+        scrivi_byte('-')
+        scrivi_byte('O')
+        scrivi_byte('K')
+        scrivi_byte('\n')
+    } altrimenti {
+        scrivi_byte('S')
+        scrivi_byte('C')
+        scrivi_byte('H')
+        scrivi_byte('E')
+        scrivi_byte('D')
+        scrivi_byte('-')
+        scrivi_byte('F')
+        scrivi_byte('A')
+        scrivi_byte('I')
+        scrivi_byte('L')
+        scrivi_byte('\n')
+    }
+}

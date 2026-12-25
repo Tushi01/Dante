@@ -1,0 +1,286 @@
+# Dante Systems M7: preemption reale da PIT IRQ0 (1000 Hz, quanto
+# 2 tick) + mutex con blocco + race senza lock controllata.
+# Fasi: 1) task busy che non cede mai viene preemptato, testimone
+# avanza e lo ferma; sonda cli (niente preemption/tick a IF=0) e
+# sonda handler (cedi/dormi/mutex da IRQ rifiutati, frame valido).
+# 2) mutex: 2 task x 200 incrementi con attesa tick dentro la
+# sezione critica (contesa vera, blocco in coda FIFO): totale
+# esatto 400. 3) senza lock: leggi, aspetta 4 tick (preemption in
+# mezzo), scrivi: aggiornamenti persi, totale < 100 dichiarato.
+# 4) dormi scadenza rispettata, task finito mai risvegliato.
+importa "dante-os/scheduler.dante"
+importa "dante-os/pit.dante"
+
+ok: booleano = vero
+stop_busy: booleano = falso
+giri_busy: u64 = u64(0)
+contatore: u64 = u64(0)
+contatore_race: u64 = u64(0)
+mutex_addr: usize = usize(0)
+sonda_handler: booleano = falso
+sonda_fatta: booleano = falso
+dormi_ok: booleano = falso
+osservato_dormiente: booleano = falso
+finito_ok: booleano = falso
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione scrivi_u64(valore: u64) {
+    se valore >= u64(10) {
+        scrivi_u64(valore / u64(10))
+    }
+    scrivi_byte(u8(48) + u8(valore % u64(10)))
+}
+
+funzione scrivi_parola(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        scrivi_byte(a)
+    }
+    se b != u8(0) {
+        scrivi_byte(b)
+    }
+    se c != u8(0) {
+        scrivi_byte(c)
+    }
+    se d != u8(0) {
+        scrivi_byte(d)
+    }
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        se sonda_handler e sonda_fatta == falso {
+            sonda_fatta = vero
+            # guard in_handler: blocco da IRQ rifiutato, frame valido
+            se scheduler_cedi() {
+                ok = falso
+            }
+            se scheduler_dormi(u64(1)) {
+                ok = falso
+            }
+            se mutex_acquisisci(mutex_addr) {
+                ok = falso
+            }
+            pericoloso {
+                se frame_interrotto() == usize(0) {
+                    ok = falso
+                }
+            }
+        }
+        scheduler_tick_irq()
+    }
+}
+
+funzione task_fine() {
+    scheduler_task_fine()
+}
+
+funzione task_busy() {
+    x: u64 = u64(0)
+    mentre stop_busy == falso {
+        x = x + u64(1)
+        giri_busy = x
+    }
+    se x != giri_busy o x == u64(0) {
+        ok = falso
+    }
+}
+
+funzione task_testimone() {
+    mentre giri_busy == u64(0) {
+        scheduler_cedi()
+    }
+    prima: u64 = giri_busy
+    sonda_handler = vero
+    scheduler_dormi(u64(20))
+    se giri_busy <= prima {
+        ok = falso
+    }
+    # sonda cli: a IF=0 niente tick ne preemption, flag preservato
+    p0: u64 = scheduler_preemption()
+    t0: u64 = scheduler_tick()
+    pericoloso {
+        disabilita_interrupt()
+        i: u64 = u64(0)
+        mentre i < u64(300000) {
+            i = i + u64(1)
+        }
+        se scheduler_preemption() != p0 o scheduler_tick() != t0 {
+            ok = falso
+        }
+        abilita_interrupt()
+    }
+    stop_busy = vero
+}
+
+funzione task_mutex() {
+    i: u64 = u64(0)
+    mentre i < u64(200) {
+        se mutex_acquisisci(mutex_addr) == falso {
+            ok = falso
+            restituisci
+        }
+        v: u64 = contatore
+        obiettivo: u64 = scheduler_tick() + u64(1)
+        mentre scheduler_tick() < obiettivo { }
+        contatore = v + u64(1)
+        se mutex_rilascia(mutex_addr) == falso {
+            ok = falso
+            restituisci
+        }
+        i = i + u64(1)
+    }
+}
+
+funzione task_race() {
+    i: u64 = u64(0)
+    mentre i < u64(50) {
+        v: u64 = contatore_race
+        obiettivo: u64 = scheduler_tick() + u64(4)
+        mentre scheduler_tick() < obiettivo { }
+        contatore_race = v + u64(1)
+        i = i + u64(1)
+    }
+}
+
+funzione task_dormiente() {
+    inizio: u64 = scheduler_tick()
+    scheduler_dormi(u64(50))
+    se scheduler_tick() - inizio >= u64(50) {
+        dormi_ok = vero
+    }
+}
+
+funzione task_osservatore() {
+    mentre scheduler_stato(u64(1)) != u64(3) {
+        scheduler_cedi()
+    }
+    osservato_dormiente = vero
+    scheduler_dormi(u64(80))
+    # dormiente finito da un pezzo: mai risvegliato ne rieseguito
+    se scheduler_stato(u64(1)) == u64(5) e dormi_ok {
+        finito_ok = vero
+    }
+}
+
+funzione crea(slot: u64, ingresso: usize) {
+    se scheduler_crea_task(slot, ingresso) == falso {
+        ok = falso
+    }
+}
+
+funzione avvio() {
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        mutex_addr = inizio_heap() + usize(1024)
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(65536), usize(16384), usize(16384), u64(4)) == falso {
+            ok = falso
+        }
+        se scheduler_quanto_imposta(u64(2)) == falso o scheduler_quanto_imposta(u64(0)) {
+            ok = falso
+        }
+        se pit_inizializza(u64(1193)) != u64(0) {
+            ok = falso
+        }
+        # sonde contesto task: niente frame, niente switch IRQ, niente
+        # rilascio mutex altrui, slot invalidi rifiutati
+        se frame_interrotto() != usize(0) {
+            ok = falso
+        }
+        se cambia_stack_interrotto(usize(4096)) {
+            ok = falso
+        }
+    }
+    se mutex_inizializza(mutex_addr) == falso o mutex_rilascia(mutex_addr) {
+        ok = falso
+    }
+    pericoloso {
+        crea(u64(1), indirizzo_funzione(task_busy))
+        crea(u64(2), indirizzo_funzione(task_testimone))
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_busy)) {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(9), indirizzo_funzione(task_busy)) {
+            ok = falso
+        }
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    scheduler_attendi()
+    se giri_busy == u64(0) o scheduler_preemption() == u64(0) o sonda_fatta == falso {
+        ok = falso
+    }
+    scrivi_parola('B', 'U', 'S', 'Y')
+    scrivi_parola(' ', 'g', 'i', 'r')
+    scrivi_parola('i', ' ', u8(0), u8(0))
+    scrivi_u64(giri_busy)
+    scrivi_parola(' ', 'p', 'r', 'e')
+    scrivi_parola('e', 'm', 'p', 't')
+    scrivi_parola('i', 'o', 'n', ' ')
+    scrivi_u64(scheduler_preemption())
+    scrivi_byte('\n')
+    pericoloso {
+        crea(u64(1), indirizzo_funzione(task_mutex))
+        crea(u64(2), indirizzo_funzione(task_mutex))
+    }
+    scheduler_attendi()
+    se contatore != u64(400) o mutex_attese_totali() == u64(0) {
+        ok = falso
+    }
+    scrivi_parola('M', 'U', 'T', 'E')
+    scrivi_parola('X', ' ', u8(0), u8(0))
+    scrivi_u64(contatore)
+    scrivi_parola(' ', 'a', 't', 't')
+    scrivi_parola('e', 's', 'e', ' ')
+    scrivi_u64(mutex_attese_totali())
+    scrivi_byte('\n')
+    pericoloso {
+        crea(u64(1), indirizzo_funzione(task_race))
+        crea(u64(2), indirizzo_funzione(task_race))
+    }
+    scheduler_attendi()
+    se contatore_race == u64(0) o contatore_race >= u64(100) {
+        ok = falso
+    }
+    scrivi_parola('R', 'A', 'C', 'E')
+    scrivi_byte(' ')
+    scrivi_u64(contatore_race)
+    scrivi_byte('\n')
+    pericoloso {
+        crea(u64(1), indirizzo_funzione(task_dormiente))
+        crea(u64(2), indirizzo_funzione(task_osservatore))
+    }
+    scheduler_attendi()
+    se dormi_ok == falso o osservato_dormiente == falso o finito_ok == falso {
+        ok = falso
+    }
+    scrivi_parola('D', 'O', 'R', 'M')
+    scrivi_parola('I', '-', 'O', 'K')
+    scrivi_byte('\n')
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se ok {
+        scrivi_parola('P', 'R', 'E', 'E')
+        scrivi_parola('M', 'P', 'T', 'I')
+        scrivi_parola('O', 'N', '-', 'O')
+        scrivi_parola('K', '\n', u8(0), u8(0))
+    } altrimenti {
+        scrivi_parola('P', 'R', 'E', 'E')
+        scrivi_parola('M', 'P', 'T', 'I')
+        scrivi_parola('O', 'N', '-', 'F')
+        scrivi_parola('A', 'I', 'L', u8(0))
+        scrivi_byte('\n')
+    }
+}

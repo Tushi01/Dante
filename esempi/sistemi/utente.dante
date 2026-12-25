@@ -1,0 +1,239 @@
+# Dante Systems M8: kernel di prova ring3/syscall/isolamento.
+# Carica il programma utente dal modulo Multiboot (-initrd,
+# binario --target x86_64-utente) come processo slot 2, con un
+# task kernel sopravvissuto slot 1 che dopo la terminazione
+# (esci o fault) verifica CR3 kernel ripristinato, rsp0 proprio
+# e stampa SHELL-VIVA: isolamento provato, non dichiarato.
+importa "dante-os/seriale.dante"
+importa "dante-os/ramfs.dante"
+importa "dante-os/memoria.dante"
+importa "dante-os/pit.dante"
+importa "dante-os/disco.dante"
+importa "dante-os/fat32.dante"
+importa "dante-os/vfs.dante"
+importa "dante-os/scheduler.dante"
+importa "dante-os/processo.dante"
+
+ok: booleano = vero
+finito: booleano = falso
+liberi_prima: u64 = u64(0)
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        scheduler_tick_irq()
+    } altrimenti se vettore == u64(128) {
+        processo_gestisci_syscall()
+    }
+}
+
+funzione gestore_eccezione(vettore: u64, codice: u64) {
+    se processo_fault(vettore, codice) == falso {
+        # fault kernel: panic dichiarato, mai ritorno sul fault
+        stampa4('P', 'A', 'N', 'I')
+        stampa4('C', '-', u8(0), u8(0))
+        seriale_scrivi_u64(vettore)
+        seriale_scrivi_byte('-')
+        seriale_scrivi_u64(codice)
+        seriale_scrivi_byte('\n')
+        pericoloso {
+            disabilita_interrupt()
+            mentre vero { }
+        }
+    }
+}
+
+funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        seriale_scrivi_byte(a)
+    }
+    se b != u8(0) {
+        seriale_scrivi_byte(b)
+    }
+    se c != u8(0) {
+        seriale_scrivi_byte(c)
+    }
+    se d != u8(0) {
+        seriale_scrivi_byte(d)
+    }
+}
+
+funzione task_sopravvissuto() {
+    mentre processo_stato(u64(2)) == u64(1) {
+        scheduler_dormi(u64(5))
+    }
+    stampa4('U', 'T', 'E', 'N')
+    stampa4('T', 'E', '-', 'E')
+    stampa4('S', 'C', 'I', '-')
+    seriale_scrivi_u64(processo_codice(u64(2)))
+    seriale_scrivi_byte('\n')
+    stampa4('S', 'H', 'E', 'L')
+    stampa4('L', '-', 'V', 'I')
+    stampa4('V', 'A', '\n', u8(0))
+    pericoloso {
+        se leggi_cr3() == u64(memoria_radice()) {
+            stampa4('C', 'R', '3', '-')
+            stampa4('O', 'K', '\n', u8(0))
+        } altrimenti {
+            ok = falso
+        }
+        se leggi_rsp0() == u64(inizio_heap() + usize(86016)) {
+            stampa4('R', 'S', 'P', '0')
+            stampa4('-', 'O', 'K', '\n')
+        } altrimenti {
+            ok = falso
+        }
+    }
+    se processo_libera(u64(2)) == falso {
+        ok = falso
+    }
+    se frame_liberi() == liberi_prima {
+        stampa4('F', 'R', 'A', 'M')
+        stampa4('E', '-', 'O', 'K')
+        stampa4('\n', u8(0), u8(0), u8(0))
+    } altrimenti {
+        ok = falso
+    }
+    finito = vero
+}
+
+funzione task_fine() {
+    scheduler_task_fine()
+}
+
+funzione avvio() {
+    vfs_inizializza()
+    nota: u64 = ramfs_nome('n', 'o', 't', 'a')
+    se ramfs_crea(nota) == falso {
+        ok = falso
+    }
+    contenuto: u64 = u64(0)
+    # "RAMFS-UTENTE\n" byte per byte nel file nota
+    se ramfs_scrivi(nota, contenuto, 'R') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'A') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'M') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'F') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'S') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, '-') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'U') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'T') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'E') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'N') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'T') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, 'E') == falso {
+        ok = falso
+    }
+    contenuto = contenuto + u64(1)
+    se ramfs_scrivi(nota, contenuto, '\n') == falso {
+        ok = falso
+    }
+    se seriale_inizializza() != u64(0) {
+        ok = falso
+    }
+    pericoloso {
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(69632), usize(20480), usize(16384), u64(2)) == falso {
+            ok = falso
+        }
+        se scheduler_quanto_imposta(u64(2)) == falso {
+            ok = falso
+        }
+        carica_idt()
+        se memoria_inizializza() == falso {
+            ok = falso
+        }
+        scheduler_imposta_cr3_kernel(leggi_cr3())
+        scheduler_stack_idle(guardia_stack() + usize(69632))
+        se scollega_guardia(inizio_heap() + usize(65536)) == falso {
+            ok = falso
+        }
+        se scollega_guardia(inizio_heap() + usize(86016)) == falso {
+            ok = falso
+        }
+        rimappa_pic()
+        se pit_inizializza(u64(11932)) != u64(0) {
+            ok = falso
+        }
+        smaschera_irq(u8(0))
+        se processo_inizializza(inizio_heap() + usize(233984)) == falso {
+            ok = falso
+        }
+    }
+    # sonda: gestore syscall da task kernel (frame invalido) rifiuta
+    se processo_gestisci_syscall() == falso {
+        stampa4('S', 'O', 'N', 'D')
+        stampa4('A', '-', 'F', 'R')
+        stampa4('A', 'M', 'E', '-')
+        stampa4('O', 'K', '\n', u8(0))
+    } altrimenti {
+        ok = falso
+    }
+    # sonda: syscall int 0x80 da task kernel rifiutata -6
+    sonda_kernel: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
+    se sonda_kernel + u64(6) == u64(0) {
+        stampa4('S', 'O', 'N', 'D')
+        stampa4('A', '-', 'K', 'E')
+        stampa4('R', 'N', 'E', 'L')
+        stampa4('-', 'O', 'K', '\n')
+    } altrimenti {
+        ok = falso
+    }
+    processo_riserva_modulo()
+    liberi_prima = frame_liberi()
+    pericoloso {
+        se processo_modulo_presente() == falso {
+            ok = falso
+        }
+        se processo_crea(u64(2), inizio_heap() + usize(90112)) == falso {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_sopravvissuto)) == falso {
+            ok = falso
+        }
+        abilita_interrupt()
+    }
+    scheduler_attendi()
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se ok e finito {
+        stampa4('U', 'T', 'E', 'N')
+        stampa4('T', 'E', '-', 'O')
+        stampa4('K', '\n', u8(0), u8(0))
+    } altrimenti {
+        stampa4('U', 'T', 'E', 'N')
+        stampa4('T', 'E', '-', 'F')
+        stampa4('A', 'I', 'L', '\n')
+    }
+}

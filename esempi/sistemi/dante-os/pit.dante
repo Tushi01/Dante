@@ -1,0 +1,23 @@
+# Dante OS M6: driver timer PIT 8254 canale 0 (modulo Dante).
+# Estratto da principale.dante (prima programmato inline in avvio)
+# per l'interfaccia driver comune (docs/DRIVER.md):
+# pit_inizializza(divisore) -> u64, 0 ok, 2 divisore fuori 1..65536,
+# 5 da handler. Modo 3 (onda quadra), IRQ0: il conteggio tick resta
+# del kernel (gestore_interrupt), il driver programma solo l'hardware.
+# Idempotente a parita di divisore in senso pratico: riprogrammare
+# riavvia il conteggio del canale, dichiarato.
+pubblica funzione pit_inizializza(divisore: u64) -> u64 {
+    se divisore == u64(0) o divisore > u64(65536) {
+        restituisci u64(2)
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci u64(5)
+        }
+        # 0x36: canale 0, lobyte/hibyte, modo 3, binario
+        scrivi_porta_u8(u16(67), u8(54))
+        scrivi_porta_u8(u16(64), u8(divisore))
+        scrivi_porta_u8(u16(64), u8(divisore >> u64(8)))
+    }
+    restituisci u64(0)
+}

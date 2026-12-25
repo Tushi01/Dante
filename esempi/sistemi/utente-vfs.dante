@@ -1,0 +1,112 @@
+# Programma utente M9 (ring3): syscall 6 leggi_percorso su VFS.
+# Legge /disco/SHELL.TXT (scritto dalla shell al boot precedente,
+# persistenza FAT32) e lo stampa; sonde: percorso assente = -7,
+# puntatore kernel = -2. Compila con --target x86_64-utente.
+funzione stampa_da(offset: u64, lung: u64) {
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()) + offset, lung, u64(0))
+}
+
+funzione avvio() {
+    # percorso "/disco/SHELL.TXT" null-terminato nel buffer utente
+    scrivi_byte_utente(u64(0), '/')
+    scrivi_byte_utente(u64(1), 'd')
+    scrivi_byte_utente(u64(2), 'i')
+    scrivi_byte_utente(u64(3), 's')
+    scrivi_byte_utente(u64(4), 'c')
+    scrivi_byte_utente(u64(5), 'o')
+    scrivi_byte_utente(u64(6), '/')
+    scrivi_byte_utente(u64(7), 'S')
+    scrivi_byte_utente(u64(8), 'H')
+    scrivi_byte_utente(u64(9), 'E')
+    scrivi_byte_utente(u64(10), 'L')
+    scrivi_byte_utente(u64(11), 'L')
+    scrivi_byte_utente(u64(12), '.')
+    scrivi_byte_utente(u64(13), 'T')
+    scrivi_byte_utente(u64(14), 'X')
+    scrivi_byte_utente(u64(15), 'T')
+    scrivi_byte_utente(u64(16), u8(0))
+    letti: u64 = syscall_utente(u64(6), u64(memoria_utente()), u64(memoria_utente()) + u64(32), u64(64))
+    se letti > u64(64) {
+        scrivi_byte_utente(u64(32), 'V')
+        scrivi_byte_utente(u64(33), 'F')
+        scrivi_byte_utente(u64(34), 'S')
+        scrivi_byte_utente(u64(35), '-')
+        scrivi_byte_utente(u64(36), 'F')
+        scrivi_byte_utente(u64(37), 'A')
+        scrivi_byte_utente(u64(38), 'I')
+        scrivi_byte_utente(u64(39), 'L')
+        scrivi_byte_utente(u64(40), '\n')
+        stampa_da(u64(32), u64(9))
+        risultato_u: u64 = syscall_utente(u64(3), u64(1), u64(0), u64(0))
+        restituisci
+    }
+    stampa_da(u64(32), letti)
+    scrivi_byte_utente(u64(32), '\n')
+    stampa_da(u64(32), u64(1))
+    # sonda percorso assente: -7
+    scrivi_byte_utente(u64(7), 'N')
+    scrivi_byte_utente(u64(8), 'O')
+    scrivi_byte_utente(u64(9), 'P')
+    scrivi_byte_utente(u64(10), 'E')
+    scrivi_byte_utente(u64(11), '.')
+    scrivi_byte_utente(u64(12), 'T')
+    scrivi_byte_utente(u64(13), 'X')
+    scrivi_byte_utente(u64(14), 'T')
+    scrivi_byte_utente(u64(15), u8(0))
+    codice: u64 = syscall_utente(u64(6), u64(memoria_utente()), u64(memoria_utente()) + u64(32), u64(64))
+    se codice + u64(7) == u64(0) {
+        scrivi_byte_utente(u64(32), 'V')
+        scrivi_byte_utente(u64(33), 'F')
+        scrivi_byte_utente(u64(34), 'S')
+        scrivi_byte_utente(u64(35), '-')
+        scrivi_byte_utente(u64(36), 'E')
+        scrivi_byte_utente(u64(37), 'R')
+        scrivi_byte_utente(u64(38), 'R')
+        scrivi_byte_utente(u64(39), 'O')
+        scrivi_byte_utente(u64(40), 'R')
+        scrivi_byte_utente(u64(41), 'E')
+        scrivi_byte_utente(u64(42), '-')
+        scrivi_byte_utente(u64(43), '7')
+        scrivi_byte_utente(u64(44), '\n')
+        stampa_da(u64(32), u64(13))
+    }
+    # sonda puntatore kernel come percorso: -2, kernel sopravvive
+    codice2: u64 = syscall_utente(u64(6), u64(1048576), u64(memoria_utente()) + u64(32), u64(64))
+    se codice2 + u64(2) == u64(0) {
+        scrivi_byte_utente(u64(32), 'V')
+        scrivi_byte_utente(u64(33), 'F')
+        scrivi_byte_utente(u64(34), 'S')
+        scrivi_byte_utente(u64(35), '-')
+        scrivi_byte_utente(u64(36), 'P')
+        scrivi_byte_utente(u64(37), 'T')
+        scrivi_byte_utente(u64(38), 'R')
+        scrivi_byte_utente(u64(39), '-')
+        scrivi_byte_utente(u64(40), '2')
+        scrivi_byte_utente(u64(41), '\n')
+        stampa_da(u64(32), u64(10))
+    }
+    # sonda percorso senza terminatore nei 64 byte: -7
+    i: u64 = u64(0)
+    mentre i < u64(64) {
+        scrivi_byte_utente(i, 'A')
+        i = i + u64(1)
+    }
+    codice3: u64 = syscall_utente(u64(6), u64(memoria_utente()), u64(memoria_utente()) + u64(32), u64(16))
+    se codice3 + u64(7) == u64(0) {
+        scrivi_byte_utente(u64(32), 'V')
+        scrivi_byte_utente(u64(33), 'F')
+        scrivi_byte_utente(u64(34), 'S')
+        scrivi_byte_utente(u64(35), '-')
+        scrivi_byte_utente(u64(36), 'N')
+        scrivi_byte_utente(u64(37), 'O')
+        scrivi_byte_utente(u64(38), 'N')
+        scrivi_byte_utente(u64(39), 'U')
+        scrivi_byte_utente(u64(40), 'L')
+        scrivi_byte_utente(u64(41), 'L')
+        scrivi_byte_utente(u64(42), '-')
+        scrivi_byte_utente(u64(43), '7')
+        scrivi_byte_utente(u64(44), '\n')
+        stampa_da(u64(32), u64(13))
+    }
+    risultato_u: u64 = syscall_utente(u64(3), u64(0), u64(0), u64(0))
+}

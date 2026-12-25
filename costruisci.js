@@ -11,7 +11,7 @@ const MODULI = [
   'src/errori.js', 'src/diagnostica.js', 'src/lexer.js', 'src/parser.js',
   'src/progetto.js', 'src/moduli.js', 'src/tipi.js', 'src/interprete.js',
   'src/ir.js', 'src/backend-c.js', 'src/formatta.js', 'src/analizza.js',
-  'src/lsp.js', 'src/cli.js', 'src/index.js',
+  'src/lsp.js', 'src/sistemi.js', 'src/cli.js', 'src/index.js',
 ];
 
 // F-09: la lista MODULI deve coincidere con src/*.js: un modulo nuovo

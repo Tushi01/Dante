@@ -1,0 +1,226 @@
+# Dante Systems M6: PCI + block device ATA PIO, prova QEMU.
+# Enumerazione PCI reale (host bridge 8086:1237 e IDE 8086:7010 di
+# QEMU i440fx/piix3 asseriti), BAR letti, lettura settore 0 con magic
+# e pattern verificati byte per byte, scrittura settore 1 + flush +
+# rilettura, percorsi di errore (LBA fuori range, indici buffer).
+# Senza disco attaccato: DISCO-ASSENTE-4 dichiarato, mai hang.
+# Transcript con disco: PCI-<n> HOST-8086-1237 IDE-8086-7010-BAR4-<hex>
+# SETTORI-<n> DISCO-OK
+importa "dante-os/pci.dante"
+importa "dante-os/disco.dante"
+importa "dante-os/pit.dante"
+
+errori: u64 = u64(0)
+tick_irq: u64 = u64(0)
+vendor_irq: u32 = u32(0)
+
+funzione gestore_interrupt(vettore: u64) {
+    # revisione M6: lettura config da handler mentre il main scrive
+    # config: la coppia indirizzo+dati atomica (cli) deve impedire
+    # che uno dei due legga/scriva il registro dell'altro
+    se vettore == u64(32) {
+        tick_irq = tick_irq + u64(1)
+        vendor_irq = pci_leggi_config(u64(0), u64(0), u64(0), u64(0))
+    }
+}
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione stampa_testo4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        scrivi_byte(a)
+    }
+    se b != u8(0) {
+        scrivi_byte(b)
+    }
+    se c != u8(0) {
+        scrivi_byte(c)
+    }
+    se d != u8(0) {
+        scrivi_byte(d)
+    }
+}
+
+funzione stampa_numero(n: u64) {
+    se n >= u64(10) {
+        stampa_numero(n / u64(10))
+    }
+    scrivi_byte(u8(48) + u8(n % u64(10)))
+}
+
+funzione stampa_hex(valore: u64, cifre: u64) {
+    se cifre > u64(1) {
+        stampa_hex(valore >> u64(4), cifre - u64(1))
+    }
+    cifra: u64 = valore & u64(15)
+    se cifra < u64(10) {
+        scrivi_byte(u8(48) + u8(cifra))
+    } altrimenti {
+        scrivi_byte(u8(87) + u8(cifra))
+    }
+}
+
+funzione controlla(condizione: booleano) {
+    se condizione == falso {
+        errori = errori + u64(1)
+    }
+}
+
+funzione avvio() {
+    controlla(pci_inizializza() == u64(0))
+    controlla(pci_inizializza() == u64(0))
+    stampa_testo4('P', 'C', 'I', '-')
+    stampa_numero(pci_conta())
+    scrivi_byte('\n')
+    controlla(pci_conta() >= u64(3))
+    controlla(pci_troncati() == u64(0))
+    # host bridge QEMU i440fx: 00:00.0, 8086:1237, classe bridge 06/00
+    host: u64 = pci_trova(u64(32902), u64(4663))
+    controlla(host < pci_conta())
+    controlla(pci_campo(host, u64(0)) == u64(0))
+    controlla(pci_campo(host, u64(1)) == u64(0))
+    controlla(pci_campo(host, u64(2)) == u64(0))
+    controlla(pci_campo(host, u64(5)) >> u64(24) == u64(6))
+    stampa_testo4('H', 'O', 'S', 'T')
+    scrivi_byte('-')
+    stampa_hex(pci_campo(host, u64(3)), u64(4))
+    scrivi_byte('-')
+    stampa_hex(pci_campo(host, u64(4)), u64(4))
+    scrivi_byte('\n')
+    # IDE piix3: 8086:7010, classe mass storage 01, BAR4 IO bus-master
+    ide: u64 = pci_trova(u64(32902), u64(28688))
+    controlla(ide < pci_conta())
+    controlla(pci_campo(ide, u64(5)) >> u64(24) == u64(1))
+    bar4: u64 = pci_campo(ide, u64(10))
+    controlla(bar4 != u64(0))
+    controlla(bar4 & u64(1) == u64(1))
+    stampa_testo4('I', 'D', 'E', '-')
+    stampa_hex(pci_campo(ide, u64(3)), u64(4))
+    scrivi_byte('-')
+    stampa_hex(pci_campo(ide, u64(4)), u64(4))
+    stampa_testo4('-', 'B', 'A', 'R')
+    scrivi_byte('4')
+    scrivi_byte('-')
+    stampa_hex(bar4, u64(8))
+    scrivi_byte('\n')
+    # percorsi di errore PCI: argomenti fuori range mai accessi veri
+    controlla(pci_leggi_config(u64(256), u64(0), u64(0), u64(0)) == u32(4294967295))
+    controlla(pci_leggi_config(u64(0), u64(32), u64(0), u64(0)) == u32(4294967295))
+    controlla(pci_leggi_config(u64(0), u64(0), u64(0), u64(2)) == u32(4294967295))
+    controlla(pci_campo(pci_conta(), u64(0)) == ~u64(0))
+    controlla(pci_campo(u64(0), u64(12)) == ~u64(0))
+    controlla(pci_scrivi_config(u64(0), u64(0), u64(0), u64(256), u32(0)) == u64(2))
+    # riscrittura identica del registro command host: nessun effetto,
+    # prova il percorso di scrittura config con readback
+    command: u32 = pci_leggi_config(u64(0), u64(0), u64(0), u64(4))
+    controlla(pci_scrivi_config(u64(0), u64(0), u64(0), u64(4), command) == u64(0))
+    controlla(pci_leggi_config(u64(0), u64(0), u64(0), u64(4)) == command)
+    # disco: senza supporto attaccato errore dichiarato, non hang
+    risultato: u64 = disco_inizializza()
+    se risultato != u64(0) {
+        stampa_testo4('D', 'I', 'S', 'C')
+        stampa_testo4('O', '-', 'A', 'S')
+        stampa_testo4('S', 'E', 'N', 'T')
+        stampa_testo4('E', '-', u8(0), u8(0))
+        stampa_numero(risultato)
+        scrivi_byte('\n')
+        restituisci
+    }
+    controlla(disco_inizializza() == u64(0))
+    stampa_testo4('S', 'E', 'T', 'T')
+    stampa_testo4('O', 'R', 'I', '-')
+    stampa_numero(disco_settori())
+    scrivi_byte('\n')
+    controlla(disco_settori() >= u64(2))
+    # settore 0: magic DANTE-M6, pattern byte i = i % 251 da offset 16,
+    # firma 0x55 0xAA a 510/511 (immagine creata dal test)
+    controlla(disco_leggi(u64(0)) == u64(0))
+    controlla(disco_byte(u64(0)) == u64(68))
+    controlla(disco_byte(u64(1)) == u64(65))
+    controlla(disco_byte(u64(2)) == u64(78))
+    controlla(disco_byte(u64(3)) == u64(84))
+    controlla(disco_byte(u64(4)) == u64(69))
+    controlla(disco_byte(u64(5)) == u64(45))
+    controlla(disco_byte(u64(6)) == u64(77))
+    controlla(disco_byte(u64(7)) == u64(54))
+    i: u64 = u64(16)
+    mentre i < u64(510) {
+        controlla(disco_byte(i) == i % u64(251))
+        i = i + u64(1)
+    }
+    controlla(disco_byte(u64(510)) == u64(85))
+    controlla(disco_byte(u64(511)) == u64(170))
+    # scrittura settore 1: SCRITTO! + pattern inverso, flush, rilettura
+    # dopo aver sporcato il buffer con il settore 0
+    j: u64 = u64(0)
+    mentre j < u64(512) {
+        controlla(disco_imposta_byte(j, u64(255) - j % u64(256)) == u64(0))
+        j = j + u64(1)
+    }
+    controlla(disco_imposta_byte(u64(0), u64(83)) == u64(0))
+    controlla(disco_imposta_byte(u64(1), u64(67)) == u64(0))
+    controlla(disco_imposta_byte(u64(2), u64(82)) == u64(0))
+    controlla(disco_imposta_byte(u64(3), u64(73)) == u64(0))
+    controlla(disco_imposta_byte(u64(4), u64(84)) == u64(0))
+    controlla(disco_imposta_byte(u64(5), u64(84)) == u64(0))
+    controlla(disco_imposta_byte(u64(6), u64(79)) == u64(0))
+    controlla(disco_imposta_byte(u64(7), u64(33)) == u64(0))
+    controlla(disco_scrivi(u64(1)) == u64(0))
+    controlla(disco_leggi(u64(0)) == u64(0))
+    controlla(disco_leggi(u64(1)) == u64(0))
+    controlla(disco_byte(u64(0)) == u64(83))
+    controlla(disco_byte(u64(7)) == u64(33))
+    k: u64 = u64(8)
+    mentre k < u64(512) {
+        controlla(disco_byte(k) == u64(255) - k % u64(256))
+        k = k + u64(1)
+    }
+    # percorsi di errore disco
+    controlla(disco_leggi(disco_settori()) == u64(2))
+    controlla(disco_scrivi(disco_settori()) == u64(2))
+    controlla(disco_leggi(u64(268435456)) == u64(2))
+    controlla(disco_byte(u64(512)) == u64(256))
+    controlla(disco_imposta_byte(u64(512), u64(0)) == u64(2))
+    controlla(disco_imposta_byte(u64(0), u64(256)) == u64(2))
+    # race config/IRQ: PIT 1 kHz, handler legge vendor host mentre il
+    # main riscrive command e rilegge vendor in loop stretto
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        controlla(pit_inizializza(u64(1193)) == u64(0))
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    giri: u64 = u64(0)
+    mentre tick_irq < u64(5) e giri < u64(10000000) {
+        controlla(pci_scrivi_config(u64(0), u64(0), u64(0), u64(4), command) == u64(0))
+        controlla(pci_leggi_config(u64(0), u64(0), u64(0), u64(0)) == u32(305627270))
+        giri = giri + u64(1)
+    }
+    pericoloso {
+        disabilita_interrupt()
+    }
+    controlla(tick_irq >= u64(5))
+    controlla(vendor_irq == u32(305627270))
+    se errori == u64(0) {
+        stampa_testo4('D', 'I', 'S', 'C')
+        stampa_testo4('O', '-', 'O', 'K')
+        scrivi_byte('\n')
+    } altrimenti {
+        stampa_testo4('D', 'I', 'S', 'C')
+        stampa_testo4('O', '-', 'E', 'R')
+        stampa_testo4('R', '-', u8(0), u8(0))
+        stampa_numero(errori)
+        scrivi_byte('\n')
+    }
+}

@@ -1,0 +1,40 @@
+# Programma utente M8 (ring3): solo ABI syscall sicura, niente
+# pericoloso. Scrive nel buffer utente, syscall scrivi/tick/
+# alloca/leggi_file/esci. Compila con --target x86_64-utente.
+funzione stampa(lung: u64) {
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()), lung, u64(0))
+}
+
+funzione avvio() {
+    scrivi_byte_utente(u64(0), 'U')
+    scrivi_byte_utente(u64(1), 'T')
+    scrivi_byte_utente(u64(2), 'E')
+    scrivi_byte_utente(u64(3), 'N')
+    scrivi_byte_utente(u64(4), 'T')
+    scrivi_byte_utente(u64(5), 'E')
+    scrivi_byte_utente(u64(6), '-')
+    scrivi_byte_utente(u64(7), 'C')
+    scrivi_byte_utente(u64(8), 'I')
+    scrivi_byte_utente(u64(9), 'A')
+    scrivi_byte_utente(u64(10), 'O')
+    scrivi_byte_utente(u64(11), '\n')
+    stampa(u64(12))
+    tick1: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
+    tick2: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
+    se tick2 >= tick1 {
+        scrivi_byte_utente(u64(0), 'T')
+        scrivi_byte_utente(u64(1), 'I')
+        scrivi_byte_utente(u64(2), 'C')
+        scrivi_byte_utente(u64(3), 'K')
+        scrivi_byte_utente(u64(4), '-')
+        scrivi_byte_utente(u64(5), 'O')
+        scrivi_byte_utente(u64(6), 'K')
+        scrivi_byte_utente(u64(7), '\n')
+        stampa(u64(8))
+    }
+    pagina: u64 = syscall_utente(u64(4), u64(1), u64(0), u64(0))
+    # leggi_file "nota" (nome impacchettato ramfs) nella pagina
+    letti: u64 = syscall_utente(u64(5), u64(1635020654), pagina, u64(64))
+    scritti: u64 = syscall_utente(u64(1), pagina, letti, u64(0))
+    risultato_u: u64 = syscall_utente(u64(3), u64(7), u64(0), u64(0))
+}

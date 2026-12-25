@@ -1,0 +1,248 @@
+# Dante Systems M9: VFS + FAT32 persistente, prova QEMU.
+# Immagine FAT32 creata dal test host (formatter dichiarato in
+# test/sistemi.js, mtools/mkfs.fat assenti). Fasi sullo stesso
+# programma: boot1 monta, sonde (nomi invalidi, sottocartella,
+# file multi-cluster 5000 byte, cancellazione e riuso slot),
+# scrive PERSIST.TXT 3000 byte pattern (i*7+3)%251 e stampa
+# FAT32-OK; boot2 sulla stessa immagine rilegge PERSIST.TXT e
+# stampa FAT32-PERSISTE-OK solo se contenuto esatto. Immagini
+# ostili preparate dal test: LOOP.TXT (catena FAT in loop) o
+# FUORI.TXT (cluster fuori range) devono dare codice 7 senza
+# corruzione (FAT32-OSTILE-7); BPB corrotto/disco assente:
+# FAT32-ERRORE-<codice>. Nomi 8.3 impacchettati (base 8 + spazi,
+# estensione 3 + spazi): PERSIST/TXT, SUB, DATI/BIN, TEMP/TXT,
+# NUOVO/TXT, LOOP/TXT, FUORI/TXT, CON/TXT.
+importa "dante-os/vfs.dante"
+
+errori: u64 = u64(0)
+
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        scrivi_byte(a)
+    }
+    se b != u8(0) {
+        scrivi_byte(b)
+    }
+    se c != u8(0) {
+        scrivi_byte(c)
+    }
+    se d != u8(0) {
+        scrivi_byte(d)
+    }
+}
+
+funzione stampa_numero(n: u64) {
+    se n >= u64(10) {
+        stampa_numero(n / u64(10))
+    }
+    scrivi_byte(u8(48) + u8(n % u64(10)))
+}
+
+funzione controlla(condizione: booleano) {
+    se condizione == falso {
+        errori = errori + u64(1)
+    }
+}
+
+funzione pattern(i: u64) -> u64 {
+    restituisci (i * u64(7) + u64(3)) % u64(251)
+}
+
+funzione verifica_persist() -> booleano {
+    se vfs_apri(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636)) != u64(0) {
+        restituisci falso
+    }
+    ok: booleano = vfs_dimensione_aperta() == u64(3000)
+    i: u64 = u64(0)
+    mentre i < u64(3000) {
+        se vfs_leggi_byte(i) != pattern(i) {
+            ok = falso
+        }
+        i = i + u64(1)
+    }
+    se vfs_leggi_byte(u64(3000)) != u64(256) {
+        ok = falso
+    }
+    vfs_chiudi()
+    restituisci ok
+}
+
+funzione avvio() {
+    vfs_inizializza()
+    # ramfs dietro VFS: crea/scrivi/leggi/cancella montaggio 0
+    controlla(vfs_monta(u64(0)) == u64(0))
+    controlla(vfs_crea(u64(0), u64(0), u64(1635020654), u64(0)) == u64(0))
+    controlla(vfs_crea(u64(0), u64(0), u64(1635020654), u64(0)) == u64(4))
+    controlla(vfs_apri(u64(0), u64(0), u64(1635020654), u64(0)) == u64(0))
+    controlla(vfs_scrivi_byte(u64(0), u64(67)) == u64(0))
+    controlla(vfs_scrivi_byte(u64(3), u64(79)) == u64(0))
+    controlla(vfs_leggi_byte(u64(1)) == u64(0))
+    controlla(vfs_dimensione_aperta() == u64(4))
+    controlla(vfs_chiudi() == u64(0))
+    controlla(vfs_cancella(u64(0), u64(0), u64(1635020654), u64(0)) == u64(0))
+    controlla(vfs_cerca_campo(u64(0), u64(0), u64(1635020654), u64(0), u64(2)) == ~u64(0))
+    controlla(vfs_ultimo_errore() == u64(3))
+    codice: u64 = vfs_monta(u64(1))
+    se codice != u64(0) {
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'E', 'R')
+        stampa4('R', 'O', 'R', 'E')
+        scrivi_byte('-')
+        stampa_numero(codice)
+        scrivi_byte('\n')
+        restituisci
+    }
+    controlla(vfs_monta(u64(1)) == u64(0))
+    # immagini ostili: catena in loop / cluster fuori range
+    se vfs_cerca_campo(u64(1), u64(0), fat32_nome8(u64(1347374924), u64(538976288)), u64(5527636), u64(3)) != ~u64(0) {
+        controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1347374924), u64(538976288)), u64(5527636)) == u64(7))
+        controlla(vfs_cancella(u64(1), u64(0), fat32_nome8(u64(1347374924), u64(538976288)), u64(5527636)) == u64(7))
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'O', 'S')
+        stampa4('T', 'I', 'L', 'E')
+        scrivi_byte('-')
+        stampa_numero(errori)
+        scrivi_byte('\n')
+        restituisci
+    }
+    se vfs_cerca_campo(u64(1), u64(0), fat32_nome8(u64(1380930886), u64(538976329)), u64(5527636), u64(3)) != ~u64(0) {
+        controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1380930886), u64(538976329)), u64(5527636)) == u64(7))
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'O', 'S')
+        stampa4('T', 'I', 'L', 'E')
+        scrivi_byte('-')
+        stampa_numero(errori)
+        scrivi_byte('\n')
+        restituisci
+    }
+    # immagine piena preparata dal test: allocazione = errore 5
+    se vfs_cerca_campo(u64(1), u64(0), fat32_nome8(u64(1313163600), u64(538976335)), u64(5527636), u64(3)) != ~u64(0) {
+        controlla(vfs_crea(u64(1), u64(0), fat32_nome8(u64(1347241300), u64(538976288)), u64(5527636)) == u64(0) o vfs_ultimo_errore() == u64(4))
+        se vfs_apri(u64(1), u64(0), fat32_nome8(u64(1347241300), u64(538976288)), u64(5527636)) == u64(0) {
+            controlla(vfs_scrivi_byte(u64(0), u64(88)) == u64(5))
+            vfs_chiudi()
+        }
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'P', 'I')
+        stampa4('E', 'N', 'O', '-')
+        stampa_numero(errori)
+        scrivi_byte('\n')
+        restituisci
+    }
+    # boot2: PERSIST.TXT gia presente, verifica esatta e basta
+    se vfs_cerca_campo(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636), u64(2)) != ~u64(0) {
+        controlla(verifica_persist())
+        controlla(vfs_cerca_campo(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636), u64(4)) == u64(23585))
+        se errori == u64(0) {
+            stampa4('F', 'A', 'T', '3')
+            stampa4('2', '-', 'P', 'E')
+            stampa4('R', 'S', 'I', 'S')
+            stampa4('T', 'E', '-', 'O')
+            stampa4('K', '\n', u8(0), u8(0))
+        } altrimenti {
+            stampa4('F', 'A', 'T', '3')
+            stampa4('2', '-', 'F', 'A')
+            stampa4('I', 'L', '-', u8(0))
+            stampa_numero(errori)
+            scrivi_byte('\n')
+        }
+        restituisci
+    }
+    # boot1 sonde: nomi invalidi (riservato, minuscolo impacchettato)
+    controlla(vfs_crea(u64(1), u64(0), fat32_nome8(u64(542003011), u64(538976288)), u64(5527636)) == u64(2))
+    controlla(fat32_nome_valido(fat32_nome8(u64(542003011), u64(538976288)), u64(5527636)) == falso)
+    controlla(fat32_nome_valido(u64(32), u64(5527636)) == falso)
+    controlla(fat32_nome_valido(u64(97) | u64(32) << u64(8) | u64(32) << u64(16) | u64(32) << u64(24) | u64(32) << u64(32) | u64(32) << u64(40) | u64(32) << u64(48) | u64(32) << u64(56), u64(5527636)) == falso)
+    controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636)) == u64(3))
+    # sottocartella + file grande multi-cluster dentro
+    controlla(vfs_crea_cartella(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376)) == u64(0))
+    controlla(vfs_crea_cartella(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376)) == u64(4))
+    sub: u64 = vfs_cartella_cluster(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376))
+    controlla(sub != ~u64(0) e sub >= u64(2))
+    controlla(vfs_cancella(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376)) == u64(0))
+    controlla(vfs_crea_cartella(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376)) == u64(0))
+    sub = vfs_cartella_cluster(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376))
+    controlla(vfs_crea(u64(1), sub, fat32_nome8(u64(1230258500), u64(538976288)), u64(5130562)) == u64(0))
+    controlla(vfs_cancella(u64(1), u64(0), fat32_nome8(u64(541218131), u64(538976288)), u64(2105376)) == u64(8))
+    controlla(vfs_apri(u64(1), sub, fat32_nome8(u64(1230258500), u64(538976288)), u64(5130562)) == u64(0))
+    i: u64 = u64(0)
+    mentre i < u64(5000) {
+        controlla(vfs_scrivi_byte(i, i % u64(251)) == u64(0))
+        i = i + u64(1)
+    }
+    controlla(vfs_sincronizza() == u64(0))
+    controlla(vfs_dimensione_aperta() == u64(5000))
+    i = u64(0)
+    mentre i < u64(5000) {
+        controlla(vfs_leggi_byte(i) == i % u64(251))
+        i = i + u64(1)
+    }
+    controlla(vfs_chiudi() == u64(0))
+    controlla(vfs_conta(u64(1), sub) == u64(1))
+    controlla(vfs_voce_campo(u64(1), sub, u64(0), u64(2)) == u64(5000))
+    controlla(vfs_voce_campo(u64(1), sub, u64(0), u64(3)) == u64(0))
+    # cancellazione e riuso slot/cluster
+    controlla(vfs_crea(u64(1), u64(0), fat32_nome8(u64(1347241300), u64(538976288)), u64(5527636)) == u64(0))
+    controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1347241300), u64(538976288)), u64(5527636)) == u64(0))
+    controlla(vfs_scrivi_byte(u64(0), u64(88)) == u64(0))
+    controlla(vfs_chiudi() == u64(0))
+    controlla(vfs_cancella(u64(1), u64(0), fat32_nome8(u64(1347241300), u64(538976288)), u64(5527636)) == u64(0))
+    controlla(vfs_crea(u64(1), u64(0), fat32_nome8(u64(1448039758), u64(538976335)), u64(5527636)) == u64(0))
+    controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1448039758), u64(538976335)), u64(5527636)) == u64(0))
+    controlla(vfs_dimensione_aperta() == u64(0))
+    controlla(vfs_scrivi_byte(u64(0), u64(89)) == u64(0))
+    # buco azzerato: offset 10, byte 1..9 devono leggere 0
+    controlla(vfs_scrivi_byte(u64(10), u64(90)) == u64(0))
+    controlla(vfs_dimensione_aperta() == u64(11))
+    controlla(vfs_leggi_byte(u64(5)) == u64(0))
+    controlla(vfs_chiudi() == u64(0))
+    # estensione directory: 20 file in SUB oltre le 16 voci/cluster
+    n: u64 = u64(0)
+    mentre n < u64(20) {
+        nome_n: u64 = u64(70) | u64(48) + n / u64(10) << u64(8) | u64(48) + n % u64(10) << u64(16) | u64(32) << u64(24) | u64(32) << u64(32) | u64(32) << u64(40) | u64(32) << u64(48) | u64(32) << u64(56)
+        controlla(vfs_crea(u64(1), sub, nome_n, u64(5527636)) == u64(0))
+        n = n + u64(1)
+    }
+    controlla(vfs_conta(u64(1), sub) == u64(21))
+    n = u64(0)
+    mentre n < u64(20) {
+        nome_n: u64 = u64(70) | u64(48) + n / u64(10) << u64(8) | u64(48) + n % u64(10) << u64(16) | u64(32) << u64(24) | u64(32) << u64(32) | u64(32) << u64(40) | u64(32) << u64(48) | u64(32) << u64(56)
+        controlla(vfs_cancella(u64(1), sub, nome_n, u64(5527636)) == u64(0))
+        n = n + u64(1)
+    }
+    controlla(vfs_conta(u64(1), sub) == u64(1))
+    # PERSIST.TXT: contenuto esatto verificato a boot2 e da host
+    controlla(vfs_crea(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636)) == u64(0))
+    controlla(vfs_apri(u64(1), u64(0), fat32_nome8(u64(1397900624), u64(542397257)), u64(5527636)) == u64(0))
+    i = u64(0)
+    mentre i < u64(3000) {
+        controlla(vfs_scrivi_byte(i, pattern(i)) == u64(0))
+        i = i + u64(1)
+    }
+    controlla(vfs_chiudi() == u64(0))
+    controlla(verifica_persist())
+    controlla(vfs_conta(u64(1), u64(0)) == u64(3))
+    se errori == u64(0) {
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'O', 'K')
+        scrivi_byte('\n')
+    } altrimenti {
+        stampa4('F', 'A', 'T', '3')
+        stampa4('2', '-', 'F', 'A')
+        stampa4('I', 'L', '-', u8(0))
+        stampa_numero(errori)
+        scrivi_byte('\n')
+    }
+}

@@ -8,9 +8,9 @@ policy in questo file nella stessa modifica, o non si fa.
 ## Versioni
 
 - La versione del linguaggio/strumenti è quella di `dante versione`
-  (`Dante 1.1.0`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
+  (`Dante 1.3.0`) e sta in `src/cli.js` (`VERSIONE`/`VERSIONE_NUMERICA`),
   allineata a `package.json` e alla versione specifica in
-  `SPECIFICA.md` (v1.1); `test/stabilita.js` verifica l'allineamento.
+  `SPECIFICA.md` (v1.2); `test/stabilita.js` verifica l'allineamento.
 - **Pre-1.0 (storia)**: le minori `0.X` potevano contenere cambiamenti
   incompatibili documentati qui sotto. Le patch erano solo correzioni.
 - **Da 1.0 (ora)**: `MAJOR` per cambiamenti incompatibili, `MINOR` per
@@ -57,7 +57,7 @@ L'elenco congelato e completo è in `docs/API.md`. In sintesi:
 
 - **Primitive interne `_nome` usate da codice utente** (avviso linter
   `deprecato` con il wrapper pubblico `std/` suggerito, Milestone D
-  non rilasciata): non sono mai state API pubblica; continuano a
+  1.2.0): non sono mai state API pubblica; continuano a
   funzionare dentro la major 1, la rimozione/restrizione è solo in
   una major successiva.
 - **Nomi solo transitivi** da dipendenze piatte indirette (avviso

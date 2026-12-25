@@ -1,0 +1,25 @@
+# Programma utente M10 due: come programma-uno ma attende 10
+# tick ed esci(22): lanciati insieme da shell, due finisce prima
+# di uno (concorrenza reale, scheduler preemptive, AS separati).
+# packed da due u32: letterali 64-bit pieni rifiutati (>2^53)
+funzione stampa_packed(basso: u32, alto: u32, lung: u64) {
+    valore: u64 = u64(basso) | u64(alto) << u64(32)
+    i: u64 = u64(0)
+    mentre i < lung {
+        scrivi_byte_utente(i, u8(valore >> i * u64(8) & u64(255)))
+        i = i + u64(1)
+    }
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()), lung, u64(0))
+}
+
+funzione avvio() {
+    # "PROGRAMMA-DUE\n" impacchettato little-endian in due u64
+    stampa_packed(u32(1196380752), u32(1296908626), u64(8))
+    stampa_packed(u32(1430531393), u32(2629), u64(6))
+    inizio: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
+    mentre syscall_utente(u64(2), u64(0), u64(0), u64(0)) < inizio + u64(10) { }
+    # "DUE-FINE\n"
+    stampa_packed(u32(759518532), u32(1162758470), u64(8))
+    stampa_packed(u32(10), u32(0), u64(1))
+    risultato_u: u64 = syscall_utente(u64(3), u64(22), u64(0), u64(0))
+}

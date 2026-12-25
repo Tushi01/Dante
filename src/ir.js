@@ -169,7 +169,10 @@ class GeneratoreFunzione {
     }
     return this.costante(null, tipo, span);
   }
-  ambitoDi(nome) { return this.principale ? 'globale' : 'locale'; }
+  ambitoDi(nome, istr) {
+    if (this.principale || (istr && istr.globaleSystems)) return 'globale';
+    return 'locale';
+  }
 
   blocco(istruzioni) {
     for (const istr of istruzioni) {
@@ -199,10 +202,10 @@ class GeneratoreFunzione {
         let valore = this.espressione(istr.valore);
         if (istr.operatore !== '=') {
           const attuale = this.leggi(istr.nome, istr.tipoVista || istr.tipoVariabile, span);
-          valore = this.binaria(istr.operatore[0], attuale, valore, istr);
+          valore = this.binaria(istr.operatore.slice(0, -1), attuale, valore, istr);
         }
         valore = this.converti(valore, istr.tipoVariabile, span);
-        this.scriviSlot(istr.nome, this.ambitoDi(istr.nome), valore, span);
+        this.scriviSlot(istr.nome, this.ambitoDi(istr.nome, istr), valore, span);
         break;
       }
       case 'scegli': this.scegli(istr); break;
@@ -375,7 +378,7 @@ class GeneratoreFunzione {
       const ricarica = this.proteggi(attuale ? [oggetto, attuale] : [oggetto], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_campo', {
         campo: dest.campo, indiceCampo: dest.indiceCampo, nomeTipo: dest.nomeTipoStruttura,
@@ -398,7 +401,7 @@ class GeneratoreFunzione {
           : [oggetto, chiave], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, chiaveOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_chiave', {
         operandi: [oggettoOra.temp, chiaveOra.temp, valore.temp],
@@ -421,7 +424,7 @@ class GeneratoreFunzione {
           : [oggetto, indice], istr.valore, span);
       let valore = this.espressione(istr.valore);
       const [oggettoOra, indiceOra, attualeOra] = ricarica();
-      if (attualeOra) valore = this.binaria(istr.operatore[0], attualeOra, valore, istr);
+      if (attualeOra) valore = this.binaria(istr.operatore.slice(0, -1), attualeOra, valore, istr);
       valore = this.converti(valore, tipoDest, span);
       imposta = () => this.emetti('imposta_indice', {
         operandi: [oggettoOra.temp, indiceOra.temp, valore.temp],
@@ -794,7 +797,42 @@ function abbassaProgramma(istruzioni) {
 }
 
 function generaIR(sorgente, nomeFile, opzioni = {}) {
-  const programma = abbassaProgramma(controllaTipi(sorgente, nomeFile, opzioni));
+  const istruzioni = controllaTipi(sorgente, nomeFile, opzioni);
+  // systems non passa dall'IR hosted: rifiuto chiaro, mai crash
+  const cercaSystems = (v, visti = new Set()) => {
+    if (!v || typeof v !== 'object' || visti.has(v)) return null;
+    visti.add(v);
+    if (v.tipo === 'pericoloso' || v.tipo === 'conversione_puntatore' ||
+        v.conversioneBassa || v.tipoArgomento ||
+        ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
+  'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
+  'disabilita_interrupt', 'rimappa_pic',
+  'smaschera_irq', 'maschera_irq', 'info_multiboot',
+  'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
+  'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
+  'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
+  'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
+  'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(v.nome) ||
+        (typeof v.tipoInferito === 'string' &&
+          /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|puntatore\[)/.test(v.tipoInferito)))
+      return v;
+    for (const figlio of Object.values(v)) {
+      if (Array.isArray(figlio)) {
+        for (const e of figlio) { const r = cercaSystems(e, visti); if (r) return r; }
+      } else { const r = cercaSystems(figlio, visti); if (r) return r; }
+    }
+    return null;
+  };
+  const nodoSystems = cercaSystems(istruzioni);
+  if (nodoSystems)
+    throw new ErroreDante(
+      'questo programma usa Dante Systems (tipi fissi, puntatori, pericoloso o intrinseci): compila con dante costruisci --target x86_64-none, il profilo hosted non lo supporta',
+      nodoSystems.span);
+  const programma = abbassaProgramma(istruzioni);
   verificaIR(programma);
   return programma;
 }

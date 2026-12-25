@@ -8,6 +8,8 @@ const PAROLE_CHIAVE = new Set([
   'e', 'o', 'non', 'salta', 'fermati',
   // 0.6: moduli, strutture, enumerazioni, pattern matching, errori esito
   'importa', 'pubblica', 'struttura', 'enumerazione', 'scegli', 'caso', 'prova',
+  // systems (sperimentale): blocco unsafe esplicito
+  'pericoloso',
 ]);
 
 function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
@@ -102,6 +104,38 @@ function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
       token.push({ tipo: 'TESTO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
+    if (c === "'") {
+      // letterale carattere systems: 'A' vale il suo codice u8 (ASCII)
+      avanzaCarattere();
+      let valore;
+      if (sorgente[i] === '\\') {
+        const veri = { n: 10, r: 13, t: 9, '\\': 92, "'": 39, '0': 0 };
+        if (!(sorgente[i + 1] in veri))
+          throw new ErroreDante('escape non riconosciuto in un carattere: usa \\n, \\r, \\t, \\\\, \\\' oppure \\0', spanDa(r0, c0, i0));
+        valore = veri[sorgente[i + 1]];
+        avanzaCarattere(); avanzaCarattere();
+      } else {
+        valore = sorgente.codePointAt(i);
+        if (valore === undefined || valore > 127 || sorgente[i] === '\n')
+          throw new ErroreDante("carattere non valido: scrivi un carattere ASCII tra apici, esempio 'A'", spanDa(r0, c0, i0));
+        avanzaCarattere();
+      }
+      if (sorgente[i] !== "'")
+        throw new ErroreDante("carattere non chiuso: manca l'apice finale, esempio 'A'", spanDa(r0, c0, i0));
+      avanzaCarattere();
+      token.push({ tipo: 'CARATTERE', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
+    if (c === '0' && (sorgente[i + 1] === 'x' || sorgente[i + 1] === 'X')) {
+      avanzaCarattere(); avanzaCarattere();
+      const inizio = i;
+      while (i < sorgente.length && /[0-9a-fA-F]/.test(sorgente[i])) avanzaCarattere();
+      if (i === inizio)
+        throw new ErroreDante('numero esadecimale non valido: dopo 0x servono cifre, esempio 0x3F8', spanDa(r0, c0, i0));
+      const valore = parseInt(sorgente.slice(inizio, i), 16);
+      token.push({ tipo: 'NUMERO', valore, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
     if (/[0-9]/.test(c)) {
       // letterale numero: cifre, con parte decimale opzionale (12 oppure 12.5)
       while (i < sorgente.length && /[0-9]/.test(sorgente[i])) avanzaCarattere();
@@ -138,13 +172,19 @@ function tokenizzaInterna(sorgente, nomeFile, opzioni = {}) {
       });
       continue;
     }
+    const tre = sorgente.slice(i, i + 3);
+    if (tre === '<<=' || tre === '>>=') {
+      avanzaCarattere(); avanzaCarattere(); avanzaCarattere();
+      token.push({ tipo: tre, valore: tre, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
+      continue;
+    }
     const due = sorgente.slice(i, i + 2);
-    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/=', '%='].includes(due)) {
+    if (due === '->' || ['==', '!=', '>=', '<=', '+=', '-=', '*=', '/=', '%=', '<<', '>>', '&=', '|=', '^='].includes(due)) {
       avanzaCarattere(); avanzaCarattere();
       token.push({ tipo: due, valore: due, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;
     }
-    if ('+-*/%=<>(),:[]{};.'.includes(c)) {
+    if ('+-*/%=<>(),:[]{};.&|^~'.includes(c)) {
       avanzaCarattere();
       token.push({ tipo: c, valore: c, riga: r0, colonna: c0, span: spanDa(r0, c0, i0) });
       continue;

@@ -19,9 +19,13 @@ const {
   trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
 } = require('./progetto.js');
 const { avviaLSP } = require('./lsp.js');
+const {
+  generaIRSystems, generaCFreestanding, BOOT_ASM, LINKER_SCRIPT,
+  WRAPPER_ASM, WRAPPER_LINKER, verificaUtente, UTENTE_ASM, UTENTE_LINKER,
+} = require('./sistemi.js');
 
-const VERSIONE = 'Dante 1.2.0';
-const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.3.0';
+const VERSIONE_NUMERICA = '1.3.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:
@@ -31,7 +35,7 @@ Uso:
                                                flag Dante: argomenti() di
                                                std/processo.dante)
   dante controlla [programma.dante] [--json]   sintassi + tipi (+ diagnostica JSON)
-  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile]
+  dante costruisci [programma.dante] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none] [--mappa]
                                                compila in nativo via C;
                                                --debug: -g -O0 e righe Dante in gdb;
                                                rifiuta di sovrascrivere il sorgente
@@ -304,6 +308,8 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
       console.error(`Errore: non riesco ad avviare il compilatore C "${compilatore}": ${risultato.error.message}. Il sorgente C generato è in ${fileC}`);
     process.exit(1);
   }
+  if (risultato.status === 0 && risultato.stderr && risultato.stderr.trim())
+    console.error(`Avviso: il compilatore C ha segnalato:\n${risultato.stderr.trimEnd()}`);
   if (risultato.status !== 0) {
     console.error(`Errore: compilazione C fallita (codice ${risultato.status}). Il sorgente C generato è in ${fileC}`);
     if (risultato.stderr) console.error(risultato.stderr.trimEnd());
@@ -312,6 +318,233 @@ function compilaNativo(fs, file, sorgente, eseguibileArg, opzioni = {}) {
   }
   console.log(`Compilato: ${eseguibile} (sorgente C: ${fileC})` +
     (opzioni.debug ? ' [debug: simboli -g, righe Dante con #line]' : ''));
+}
+
+// Profilo freestanding systems: ELF64 x86-64 senza libc/runtime +
+// immagine di boot Multiboot1 per QEMU (<uscita>.boot.elf).
+// F1 Systems 2.0: gli ancillari freestanding (.boot.S/.ld/.o/
+// .payload.bin/.wrapper.*/.boot.elf) hanno la stessa protezione D-03
+// dell'eseguibile: mai sovrascrivere sorgente (anche via symlink),
+// symlink, non-file o file preziosi. Un ancillare testuale esistente
+// è riusabile solo se identico a quello generato; un ancillare
+// binario solo in ricostruzione (fileC generato da Dante presente).
+function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
+  const path = require('path');
+  const canonico = (percorso) => {
+    let assoluto = path.resolve(percorso);
+    try { assoluto = fs.realpathSync(assoluto); } catch { /* non esiste */ }
+    return process.platform === 'win32' ? assoluto.toLowerCase() : assoluto;
+  };
+  const sorgente = canonico(file);
+  let cGenerato = false;
+  try {
+    const fd = fs.openSync(fileC, 'r');
+    const buf = Buffer.alloc(200);
+    const letti = fs.readSync(fd, buf, 0, 200, 0);
+    fs.closeSync(fd);
+    cGenerato = buf.slice(0, letti).toString('utf8')
+      .includes('Generato dal compilatore Dante');
+  } catch { cGenerato = false; }
+  for (const { percorso, contenuto } of ancillari) {
+    if (canonico(percorso) === sorgente) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere il sorgente ${file} tramite il file ancillare ${percorso}: scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    let st = null;
+    try { st = fs.lstatSync(percorso); } catch { st = null; }
+    if (!st) continue;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      console.error(
+        `Errore: rifiuto di scrivere su ${percorso}: è ${st.isSymbolicLink() ? 'un collegamento simbolico' : 'già esistente e non è un file'}; rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+    if (contenuto !== null) {
+      let attuale = null;
+      try { attuale = fs.readFileSync(percorso, 'utf8'); } catch { attuale = null; }
+      if (attuale !== contenuto) {
+        console.error(
+          `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è il file ancillare generato da Dante; spostalo tu o scegli un altro nome con --uscita`);
+        process.exit(2);
+      }
+    } else if (!cGenerato) {
+      console.error(
+        `Errore: rifiuto di sovrascrivere ${percorso}: esiste già e non è un precedente ancillare Dante (manca ${fileC} generato); rimuovilo tu o scegli un altro nome con --uscita`);
+      process.exit(2);
+    }
+  }
+}
+
+// M11: symtab ELF64 -> righe "indirizzo nome" ordinate (deterministico).
+// Solo simboli definiti con nome; niente indirizzi inventati: se la
+// symtab manca, errore esplicito invece di una mappa vuota silenziosa.
+function mappaSimboliElf(buf) {
+  if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46 || buf[4] !== 2)
+    throw new Error('mappa simboli: ELF64 atteso');
+  const offSezioni = Number(buf.readBigUInt64LE(40));
+  const dimVoce = buf.readUInt16LE(58), numSezioni = buf.readUInt16LE(60);
+  const sezione = (i) => offSezioni + i * dimVoce;
+  let righe = null;
+  for (let i = 0; i < numSezioni; i++) {
+    const s = sezione(i);
+    if (buf.readUInt32LE(s + 4) !== 2) continue; // SHT_SYMTAB
+    const off = Number(buf.readBigUInt64LE(s + 24));
+    const dim = Number(buf.readBigUInt64LE(s + 32));
+    const link = buf.readUInt32LE(s + 40);
+    const dimSimbolo = Number(buf.readBigUInt64LE(s + 56)) || 24;
+    const str = sezione(link);
+    const offStr = Number(buf.readBigUInt64LE(str + 24));
+    const dimStr = Number(buf.readBigUInt64LE(str + 32));
+    righe = [];
+    for (let o = off; o + dimSimbolo <= off + dim; o += dimSimbolo) {
+      const nomeOff = buf.readUInt32LE(o);
+      const shndx = buf.readUInt16LE(o + 6);
+      const valore = buf.readBigUInt64LE(o + 8);
+      if (!nomeOff || shndx === 0 || nomeOff >= dimStr) continue;
+      if ((buf[o + 4] & 15) === 4) continue; // STT_FILE: non e un simbolo codice/dati
+      let fine = offStr + nomeOff;
+      while (fine < offStr + dimStr && buf[fine]) fine++;
+      const nome = buf.toString('utf8', offStr + nomeOff, fine);
+      if (nome) righe.push([valore, nome]);
+    }
+  }
+  if (!righe || !righe.length)
+    throw new Error('mappa simboli: symtab ELF assente o vuota');
+  righe.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1
+    : a[1] < b[1] ? -1 : 1);
+  return righe.map(([v, n]) =>
+    v.toString(16).padStart(16, '0') + ' ' + n).join('\n') + '\n';
+}
+
+function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
+  const path = require('path');
+  const { spawnSync } = require('child_process');
+  const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
+  const fileC = eseguibile + '.c';
+  verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
+  const utente = !!(opzioni && opzioni.utente);
+  const ir = generaIRSystems(sorgente, file);
+  if (utente) verificaUtente(ir);
+  const dir = path.dirname(path.resolve(eseguibile));
+  const base = path.basename(eseguibile);
+  const bootS = path.join(dir, base + '.boot.S');
+  const linker = path.join(dir, base + '.ld');
+  const oggetto = path.join(dir, base + '.o');
+  const bootOggetto = path.join(dir, base + '.boot.o');
+  const payload = path.join(dir, base + '.payload.bin');
+  const wrapperS = path.join(dir, base + '.wrapper.S');
+  const wrapperLd = path.join(dir, base + '.wrapper.ld');
+  const wrapperO = path.join(dir, base + '.wrapper.o');
+  const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
+  const mappa = (opzioni && opzioni.mappa) ? eseguibile + '.map' : null;
+  const simboli = eseguibile + '.simboli'; // M11: mappa nome->indirizzo da symtab ELF
+  const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
+    process.exit(2);
+  }
+  const binUtente = eseguibile + '.bin';
+  verificaAncillariFreestanding(fs, file, [
+    { percorso: bootS, contenuto: utente ? UTENTE_ASM : BOOT_ASM },
+    { percorso: linker, contenuto: utente ? UTENTE_LINKER : LINKER_SCRIPT },
+    { percorso: oggetto, contenuto: null },
+    { percorso: bootOggetto, contenuto: null },
+    ...(utente
+      ? [{ percorso: binUtente, contenuto: null }]
+      : [{ percorso: payload, contenuto: null },
+         { percorso: wrapperS, contenuto: wrapperSTesto },
+         { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
+         { percorso: wrapperO, contenuto: null },
+         { percorso: bootElf, contenuto: null }]),
+    ...(mappa ? [{ percorso: mappa, contenuto: null }] : []),
+    { percorso: simboli, contenuto: null },
+  ], fileC);
+  fs.writeFileSync(fileC, generaCFreestanding(ir));
+  fs.writeFileSync(bootS, utente ? UTENTE_ASM : BOOT_ASM);
+  fs.writeFileSync(linker, utente ? UTENTE_LINKER : LINKER_SCRIPT);
+  if (!utente) {
+    fs.writeFileSync(wrapperS, wrapperSTesto);
+    fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  }
+  const esegui = (cmd, args, cwd) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
+    if (r.error || r.status !== 0) {
+      console.error(`Errore: comando freestanding fallito: ${cmd} ${args.join(' ')}`);
+      if (r.stderr) console.error(r.stderr.trimEnd());
+      if (r.error) console.error(r.error.message);
+      process.exit(1);
+    }
+    // F14: warning del compilatore visibili anche a successo
+    if (r.stderr && r.stderr.trim())
+      console.error(`Avviso: ${cmd} ha segnalato:\n${r.stderr.trimEnd()}`);
+    return r;
+  };
+  const strumentoOk = (nome) => {
+    const r = spawnSync(nome, ['--version'], { encoding: 'utf8' });
+    return !r.error && r.status === 0;
+  };
+  const haClang = strumentoOk('clang');
+  if (!haClang && !strumentoOk('gcc')) {
+    console.error('Errore: compilatore C freestanding non trovato (provati: clang, gcc): installa clang o gcc per --target x86_64-none');
+    process.exit(1);
+  }
+  for (const strumento of ['ld', 'objcopy']) {
+    if (!strumentoOk(strumento)) {
+      console.error(`Errore: strumento ${strumento} non trovato: installa binutils per --target x86_64-none`);
+      process.exit(1);
+    }
+  }
+  const cc64 = haClang
+    ? ['clang', ['--target=x86_64-none-elf']]
+    : ['gcc', ['-m64']];
+  // F15: puntatori raw/volatile: niente assunzioni strict-aliasing
+  // né cancellazione controlli null da parte del compilatore C
+  // M3 determinismo: niente .ident/date, percorsi sorgente normalizzati,
+  // --build-id=none sotto: due build dello stesso sorgente sono
+  // byte-identiche (test permanente in test/sistemi.js).
+  const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
+    '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
+    // M11: frame pointer kernel: stack trace panic best-effort
+    // (docs/DEBUG.md); utente escluso, 2 pagine RX strette
+    ...(utente ? [] : ['-fno-omit-frame-pointer']),
+    '-fno-delete-null-pointer-checks', '-fno-ident', '-Wdate-time',
+    `-ffile-prefix-map=${dir}=/dante`, `-ffile-prefix-map=${process.cwd()}=/dante`,
+    '-std=c11', '-O2', '-Wall', '-Wextra'];
+  esegui(cc64[0], [...cc64[1], ...flag,
+    ...(utente ? ['-Wno-unused-function'] : []), '-c', fileC, '-o', oggetto]);
+  esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only',
+    '-fno-ident', `-ffile-prefix-map=${dir}=/dante`, '-c', bootS, '-o', bootOggetto]);
+  // --fatal-warnings: un segmento RWX (warning ld) e un errore, non un avviso
+  esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
+    '--fatal-warnings', ...(mappa ? ['-Map', mappa] : []),
+    '-o', eseguibile, bootOggetto, oggetto]);
+  // M11: mappa simboli generata in build dalla symtab ELF (niente
+  // dipendenza da nm in build; test la verifica contro nm/readelf).
+  fs.writeFileSync(simboli, mappaSimboliElf(fs.readFileSync(eseguibile)));
+  if (utente) {
+    // M8: binario piatto caricato dal kernel come modulo Multiboot:
+    // 2 pagine codice RX + pagina dati RW, mai oltre 12 KiB
+    esegui('objcopy', ['-O', 'binary', eseguibile, binUtente]);
+    if (fs.statSync(binUtente).size > 12288) {
+      console.error('Errore: programma utente oltre 12 KiB (codice 2 pagine + dati): limite dichiarato del loader M8');
+      process.exit(1);
+    }
+    console.log(`Compilato utente x86_64-utente: ${eseguibile} (binario piatto: ${binUtente}, sorgente C: ${fileC}, simboli: ${simboli})`);
+    return;
+  }
+  esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
+  if (fs.statSync(payload).size > 0x300000) {
+    console.error('Errore: payload freestanding oltre 3 MiB: il wrapper Multiboot1 lo sovrascriverebbe; limite dichiarato, serve un bootloader vero');
+    process.exit(1);
+  }
+  const cc32 = haClang
+    ? ['clang', ['--target=i386-none-elf']]
+    : ['gcc', ['-m32']];
+  esegui(cc32[0], [...cc32[1], '-ffreestanding', '-fno-pic', '-c', wrapperS, '-o', wrapperO], dir);
+  esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
+    '--fatal-warnings', '-o', bootElf, wrapperO]);
+  console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC}` +
+    `, simboli: ${simboli}` + (mappa ? `, mappa linker: ${mappa}` : '') + ')');
 }
 
 function erroreUso(messaggio) {
@@ -333,12 +566,19 @@ function leggiArgomenti(argv) {
   const flag = {};
   const flagPresenti = [];
   const posizionali = [];
-  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica'];
+  const booleane = ['--json', '--traccia', '--debug', '--scrivi', '--verifica', '--mappa'];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (booleane.includes(arg)) {
       flag[arg.slice(2)] = true;
       if (!flagPresenti.includes(arg)) flagPresenti.push(arg);
+    } else if (arg === '--target') {
+      if (flag.target !== undefined)
+        erroreUso('--target è stato dato due volte');
+      if (!argv[i + 1] || argv[i + 1].startsWith('-'))
+        erroreUso('--target vuole il nome del target, esempio --target x86_64-none');
+      flag.target = argv[++i];
+      flagPresenti.push('--target');
     } else if (arg === '--uscita' || arg === '-o') {
       if (flag.uscita !== undefined)
         erroreUso('--uscita è stata data due volte: scegli un solo nome per l\'eseguibile');
@@ -385,7 +625,11 @@ function avviaCLI(argv) {
       console.error('Errore: ' + e.message);
       process.exit(1);
     }
-    throw e;
+    // F14: errori imprevisti in italiano pulito, mai stack trace
+    // grezzo (DANTE_DEBUG=1 lo mostra per chi sviluppa Dante)
+    if (process.env.DANTE_DEBUG) throw e;
+    console.error(`Errore: problema imprevisto (${(e && e.code) || 'interno'}): ${e && e.message ? e.message : e}. Se persiste, segnalalo con il programma che lo provoca (DANTE_DEBUG=1 mostra i dettagli).`);
+    process.exit(1);
   }
 }
 
@@ -443,7 +687,7 @@ function avviaCLIInterna(argv) {
     analizza: ['--json'],
     formatta: ['--scrivi', '--verifica'],
     ir: [],
-    costruisci: ['--debug', '--uscita'],
+    costruisci: ['--debug', '--uscita', '--target', '--mappa'],
   };
   let comando, file, eseguibileArg;
   if (compat[primo] || SOTTOCOMANDI.includes(primo)) {
@@ -535,7 +779,21 @@ function avviaCLIInterna(argv) {
     } else if (comando === 'costruisci') {
       const uscita = flag.uscita || eseguibileArg ||
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
-      compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      // M3: x86_64-freestanding e alias dichiarato di x86_64-none
+      if (flag.target === 'x86_64-freestanding') flag.target = 'x86_64-none';
+      if (flag.target !== undefined && flag.target !== 'x86_64-none' &&
+          flag.target !== 'x86_64-utente')
+        erroreUso(`target non supportato: "${flag.target}" (supportati: x86_64-none, alias x86_64-freestanding, x86_64-utente ring3; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+      if (flag.target === 'x86_64-none' || flag.target === 'x86_64-utente') {
+        if (flag.debug)
+          erroreUso(`--debug non è supportato col target ${flag.target}: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker`);
+        compilaFreestanding(fs, file, sorgente, uscita,
+          { mappa: !!flag.mappa, utente: flag.target === 'x86_64-utente' });
+      } else {
+        if (flag.mappa)
+          erroreUso('--mappa è solo per il target freestanding: aggiungi --target x86_64-none');
+        compilaNativo(fs, file, sorgente, uscita, { debug: flag.debug });
+      }
     } else { // esegui
       eseguiDante(sorgente, {
         nomeFile: file,

@@ -1,0 +1,1069 @@
+# Dante OS M9: filesystem FAT32 persistente su disco ATA PIO
+# (disco.dante), logica interamente in Dante. Nomi 8.3 soltanto
+# (LFN assente dichiarato: le voci LFN esistenti vengono saltate in
+# lettura, mai create), timestamp fisso dichiarato 2026-01-01
+# 00:00:00 (niente RTC), dimensione file max 4 MiB dichiarata, un
+# solo file aperto alla volta dichiarato. Cache di un settore in
+# heap a inizio_heap+201216 (dopo buffer disco 200704..201216,
+# prima della guard stack utente 217088): scritture su FAT
+# specchiate sulla seconda FAT a ogni flush, FSInfo marcato
+# "sconosciuto" alla sincronizzazione dopo una mutazione.
+# Errori come valori u64 (condivisi col VFS, docs/VFS.md):
+# 0 ok, 1 non montato, 2 nome/argomento invalido, 3 non trovato,
+# 4 esiste gia, 5 disco assente/codice IO/pieno, 6 da handler,
+# 7 volume corrotto (BPB/catena), 8 non supportato/non vuoto.
+# BPB validato in modo stretto al mount; catene FAT percorse con
+# limite passi = numero cluster (loop = codice 7, mai hang) e
+# cluster fuori range rifiutati prima di ogni uso. La cancellazione
+# valida l'intera catena prima di liberare: su corruzione nessuna
+# mutazione parziale della FAT.
+importa "disco.dante"
+
+base_cache: usize = usize(0)
+cache_lba: u64 = u64(0)
+cache_valida: booleano = falso
+cache_sporca: booleano = falso
+montato_fat: booleano = falso
+settori_per_cluster: u64 = u64(0)
+inizio_fat: u64 = u64(0)
+settori_fat: u64 = u64(0)
+numero_fat: u64 = u64(0)
+inizio_dati_fat: u64 = u64(0)
+cluster_totali: u64 = u64(0)
+cluster_radice: u64 = u64(0)
+settori_totali_vol: u64 = u64(0)
+prossimo_libero: u64 = u64(2)
+mutazioni: booleano = falso
+ultimo_errore_fat: u64 = u64(0)
+fat_valore: u64 = u64(0)
+# esito scansione directory (trova_voce/voce_indice/trova_libera)
+trovata_lba: u64 = u64(0)
+trovata_offset: u64 = u64(0)
+trovata_nome1: u64 = u64(0)
+trovata_nome2: u64 = u64(0)
+trovata_dimensione: u64 = u64(0)
+trovata_cluster: u64 = u64(0)
+trovata_tipo: u64 = u64(0)
+trovata_data: u64 = u64(0)
+# file aperto (uno solo, dichiarato)
+aperto_fat: booleano = falso
+aperto_voce_lba: u64 = u64(0)
+aperto_voce_offset: u64 = u64(0)
+aperto_primo: u64 = u64(0)
+aperto_ultimo: u64 = u64(0)
+aperto_dimensione: u64 = u64(0)
+aperto_catena: u64 = u64(0)
+aperto_cluster_corrente: u64 = u64(0)
+aperto_indice_corrente: u64 = u64(0)
+aperto_sporco: booleano = falso
+consenso_syscall: booleano = falso
+
+funzione in_handler_fat() -> booleano {
+    pericoloso {
+        restituisci in_handler()
+    }
+    restituisci falso
+}
+
+funzione cache_byte(indice: u64) -> u64 {
+    pericoloso {
+        restituisci u64(leggi_volatile(puntatore[u8](base_cache + usize(indice))))
+    }
+    restituisci u64(0)
+}
+
+funzione cache_imposta(indice: u64, valore: u64) {
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_cache + usize(indice)), u8(valore))
+    }
+    cache_sporca = vero
+}
+
+funzione cache_u16(indice: u64) -> u64 {
+    restituisci cache_byte(indice) | cache_byte(indice + u64(1)) << u64(8)
+}
+
+funzione cache_u32(indice: u64) -> u64 {
+    restituisci cache_u16(indice) | cache_u16(indice + u64(2)) << u64(16)
+}
+
+funzione cache_scrivi_u16(indice: u64, valore: u64) {
+    cache_imposta(indice, valore & u64(255))
+    cache_imposta(indice + u64(1), valore >> u64(8) & u64(255))
+}
+
+funzione cache_scrivi_u32(indice: u64, valore: u64) {
+    cache_scrivi_u16(indice, valore & u64(65535))
+    cache_scrivi_u16(indice + u64(2), valore >> u64(16) & u64(65535))
+}
+
+funzione cache_svuota() -> u64 {
+    se cache_valida == falso o cache_sporca == falso {
+        restituisci u64(0)
+    }
+    i: u64 = u64(0)
+    mentre i < u64(512) {
+        se disco_imposta_byte(i, cache_byte(i)) != u64(0) {
+            restituisci u64(5)
+        }
+        i = i + u64(1)
+    }
+    se disco_scrivi(cache_lba) != u64(0) {
+        restituisci u64(5)
+    }
+    # specchio seconda FAT: stesso contenuto, settore corrispondente
+    se numero_fat > u64(1) e cache_lba >= inizio_fat e cache_lba < inizio_fat + settori_fat {
+        se disco_scrivi(cache_lba + settori_fat) != u64(0) {
+            restituisci u64(5)
+        }
+    }
+    cache_sporca = falso
+    restituisci u64(0)
+}
+
+funzione cache_carica(lba: u64) -> u64 {
+    se cache_valida e cache_lba == lba {
+        restituisci u64(0)
+    }
+    codice: u64 = cache_svuota()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se disco_leggi(lba) != u64(0) {
+        cache_valida = falso
+        restituisci u64(5)
+    }
+    i: u64 = u64(0)
+    mentre i < u64(512) {
+        pericoloso {
+            scrivi_volatile(puntatore[u8](base_cache + usize(i)), u8(disco_byte(i)))
+        }
+        i = i + u64(1)
+    }
+    cache_lba = lba
+    cache_valida = vero
+    cache_sporca = falso
+    restituisci u64(0)
+}
+
+funzione cluster_valido(cluster: u64) -> booleano {
+    restituisci cluster >= u64(2) e cluster < cluster_totali + u64(2)
+}
+
+funzione lba_cluster(cluster: u64) -> u64 {
+    restituisci inizio_dati_fat + (cluster - u64(2)) * settori_per_cluster
+}
+
+funzione fat_leggi(cluster: u64) -> u64 {
+    # risultato in fat_valore (28 bit); codice 7 se fuori range
+    se cluster_valido(cluster) == falso {
+        restituisci u64(7)
+    }
+    codice: u64 = cache_carica(inizio_fat + cluster / u64(128))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    fat_valore = cache_u32(cluster % u64(128) * u64(4)) & u64(268435455)
+    restituisci u64(0)
+}
+
+funzione fat_scrivi(cluster: u64, valore: u64) -> u64 {
+    se cluster_valido(cluster) == falso {
+        restituisci u64(7)
+    }
+    codice: u64 = cache_carica(inizio_fat + cluster / u64(128))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    offset: u64 = cluster % u64(128) * u64(4)
+    # preserva i 4 bit alti riservati della voce esistente
+    alti: u64 = cache_u32(offset) & u64(4026531840)
+    cache_scrivi_u32(offset, alti | valore & u64(268435455))
+    mutazioni = vero
+    restituisci u64(0)
+}
+
+funzione potenza_di_due(valore: u64) -> booleano {
+    restituisci valore != u64(0) e valore & valore - u64(1) == u64(0)
+}
+
+pubblica funzione fat32_montato() -> booleano {
+    restituisci montato_fat
+}
+
+pubblica funzione fat32_ultimo_errore() -> u64 {
+    restituisci ultimo_errore_fat
+}
+
+pubblica funzione fat32_cluster_radice() -> u64 {
+    restituisci cluster_radice
+}
+
+pubblica funzione fat32_monta() -> u64 {
+    se montato_fat {
+        restituisci u64(0)
+    }
+    se in_handler_fat() {
+        restituisci u64(6)
+    }
+    pericoloso {
+        base_cache = inizio_heap() + usize(201216)
+        se base_cache + usize(512) > inizio_heap() + usize(217088) o base_cache + usize(512) > fine_heap() {
+            restituisci u64(5)
+        }
+    }
+    se disco_inizializza() != u64(0) {
+        # disco assente/ATAPI/codice: IO dichiarato, mai hang
+        restituisci u64(5)
+    }
+    cache_valida = falso
+    cache_sporca = falso
+    codice: u64 = cache_carica(u64(0))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    # BPB FAT32 validato stretto: ogni campo ostile = codice 7
+    salto: u64 = cache_byte(u64(0))
+    se salto != u64(235) e salto != u64(233) o cache_byte(u64(510)) != u64(85) o cache_byte(u64(511)) != u64(170) {
+        restituisci u64(7)
+    }
+    se cache_u16(u64(11)) != u64(512) {
+        restituisci u64(7)
+    }
+    spc: u64 = cache_byte(u64(13))
+    se potenza_di_due(spc) == falso o spc > u64(128) {
+        restituisci u64(7)
+    }
+    riservati: u64 = cache_u16(u64(14))
+    nfats: u64 = cache_byte(u64(16))
+    se riservati == u64(0) o nfats == u64(0) o nfats > u64(4) {
+        restituisci u64(7)
+    }
+    se cache_u16(u64(17)) != u64(0) o cache_u16(u64(22)) != u64(0) {
+        # root entries / FAT size 16: non e FAT32
+        restituisci u64(7)
+    }
+    media: u64 = cache_byte(u64(21))
+    se media != u64(240) e media < u64(248) {
+        restituisci u64(7)
+    }
+    totale: u64 = cache_u32(u64(32))
+    se totale == u64(0) {
+        totale = cache_u16(u64(19))
+    }
+    fatsz: u64 = cache_u32(u64(36))
+    radice: u64 = cache_u32(u64(44))
+    se totale == u64(0) o fatsz == u64(0) o totale > disco_settori() {
+        restituisci u64(7)
+    }
+    se cache_byte(u64(66)) != u64(41) {
+        restituisci u64(7)
+    }
+    # stringa "FAT32   " a offset 82
+    se cache_byte(u64(82)) != u64(70) o cache_byte(u64(83)) != u64(65) o cache_byte(u64(84)) != u64(84) o cache_byte(u64(85)) != u64(51) o cache_byte(u64(86)) != u64(50) o cache_byte(u64(87)) != u64(32) o cache_byte(u64(88)) != u64(32) o cache_byte(u64(89)) != u64(32) {
+        restituisci u64(7)
+    }
+    inizio_fat = riservati
+    settori_fat = fatsz
+    numero_fat = nfats
+    inizio_dati_fat = riservati + nfats * fatsz
+    se inizio_dati_fat >= totale {
+        restituisci u64(7)
+    }
+    settori_per_cluster = spc
+    cluster_totali = (totale - inizio_dati_fat) / spc
+    se cluster_totali == u64(0) o radice < u64(2) o radice >= cluster_totali + u64(2) {
+        restituisci u64(7)
+    }
+    se fatsz * u64(128) < cluster_totali + u64(2) {
+        # la FAT non copre tutti i cluster: volume corrotto
+        restituisci u64(7)
+    }
+    cluster_radice = radice
+    settori_totali_vol = totale
+    prossimo_libero = u64(2)
+    mutazioni = falso
+    aperto_fat = falso
+    montato_fat = vero
+    restituisci u64(0)
+}
+
+funzione carattere_nome(c: u64) -> booleano {
+    se c >= u64(65) e c <= u64(90) {
+        restituisci vero
+    }
+    se c >= u64(48) e c <= u64(57) {
+        restituisci vero
+    }
+    restituisci c == u64(36) o c == u64(37) o c == u64(45) o c == u64(95) o c == u64(64) o c == u64(126) o c == u64(33) o c == u64(40) o c == u64(41) o c == u64(123) o c == u64(125) o c == u64(94) o c == u64(35) o c == u64(38)
+}
+
+funzione parte_valida(parte: u64, lung: u64, prima: booleano) -> booleano {
+    # caratteri validi poi solo spazi di riempimento; prima parte
+    # non puo iniziare con spazio
+    riempimento: booleano = falso
+    i: u64 = u64(0)
+    mentre i < lung {
+        c: u64 = parte >> i * u64(8) & u64(255)
+        se c == u64(32) {
+            se prima e i == u64(0) {
+                restituisci falso
+            }
+            riempimento = vero
+        } altrimenti se riempimento o carattere_nome(c) == falso {
+            restituisci falso
+        }
+        i = i + u64(1)
+    }
+    restituisci vero
+}
+
+funzione nome_riservato(nome1: u64) -> booleano {
+    # CON/PRN/AUX/NUL/COM1-9/LPT1-9 seguiti da soli spazi
+    prefisso: u64 = nome1 & u64(16777215)
+    se nome1 >> u64(24) == u64(137977929760) {
+        restituisci prefisso == u64(5132099) o prefisso == u64(5132880) o prefisso == u64(5788993) o prefisso == u64(5002574)
+    }
+    cifra: u64 = nome1 >> u64(24) & u64(255)
+    se nome1 >> u64(32) != u64(538976288) o cifra < u64(49) o cifra > u64(57) {
+        restituisci falso
+    }
+    restituisci prefisso == u64(5066563) o prefisso == u64(5525580)
+}
+
+funzione voce_e_punto(nome1: u64, nome2: u64) -> booleano {
+    se nome2 != u64(2105376) {
+        restituisci falso
+    }
+    restituisci nome1 == fat32_nome8(u64(538976302), u64(538976288)) o nome1 == fat32_nome8(u64(538979886), u64(538976288))
+}
+
+pubblica funzione fat32_nome8(basso: u64, alto: u64) -> u64 {
+    # nome base 8.3 impacchettato da due meta 32 bit: i letterali
+    # u64 oltre 2^53 non sono scrivibili in Dante (docs/LIMITI.md)
+    restituisci basso & u64(4294967295) | (alto & u64(4294967295)) << u64(32)
+}
+
+pubblica funzione fat32_nome_valido(nome1: u64, nome2: u64) -> booleano {
+    restituisci parte_valida(nome1, u64(8), vero) e parte_valida(nome2, u64(3), falso) e nome_riservato(nome1) == falso
+}
+
+funzione leggi_voce_cache(offset: u64) {
+    trovata_nome1 = cache_u32(offset) | cache_u32(offset + u64(4)) << u64(32)
+    trovata_nome2 = cache_byte(offset + u64(8)) | cache_byte(offset + u64(9)) << u64(8) | cache_byte(offset + u64(10)) << u64(16)
+    attributo: u64 = cache_byte(offset + u64(11))
+    se attributo & u64(16) != u64(0) {
+        trovata_tipo = u64(1)
+    } altrimenti {
+        trovata_tipo = u64(0)
+    }
+    trovata_data = cache_u16(offset + u64(16))
+    trovata_cluster = cache_u16(offset + u64(20)) << u64(16) | cache_u16(offset + u64(26))
+    trovata_dimensione = cache_u32(offset + u64(28))
+}
+
+funzione scansione(cartella: u64, modo: u64, nome1: u64, nome2: u64, indice_cercato: u64) -> u64 {
+    # modo 0 cerca nome, 1 voce per indice, 2 conta, 3 slot libero.
+    # Esito in trovata_*; conta in trovata_dimensione. Loop di
+    # catena o cluster fuori range = 7, fine directory = 3.
+    se montato_fat == falso {
+        restituisci u64(1)
+    }
+    cluster: u64 = cartella
+    se cluster == u64(0) {
+        cluster = cluster_radice
+    }
+    se cluster_valido(cluster) == falso {
+        restituisci u64(7)
+    }
+    conta: u64 = u64(0)
+    passi: u64 = u64(0)
+    mentre vero {
+        settore: u64 = u64(0)
+        mentre settore < settori_per_cluster {
+            lba: u64 = lba_cluster(cluster) + settore
+            codice: u64 = cache_carica(lba)
+            se codice != u64(0) {
+                restituisci codice
+            }
+            voce: u64 = u64(0)
+            mentre voce < u64(16) {
+                offset: u64 = voce * u64(32)
+                primo: u64 = cache_byte(offset)
+                se primo == u64(0) {
+                    se modo == u64(3) {
+                        trovata_lba = lba
+                        trovata_offset = offset
+                        restituisci u64(0)
+                    }
+                    se modo == u64(2) {
+                        trovata_dimensione = conta
+                        restituisci u64(0)
+                    }
+                    restituisci u64(3)
+                }
+                se primo == u64(229) {
+                    se modo == u64(3) {
+                        trovata_lba = lba
+                        trovata_offset = offset
+                        restituisci u64(0)
+                    }
+                } altrimenti {
+                    attributo: u64 = cache_byte(offset + u64(11))
+                    se attributo & u64(63) == u64(15) o attributo & u64(8) != u64(0) {
+                        # voce LFN o etichetta volume: saltata, mai creata
+                    } altrimenti {
+                        leggi_voce_cache(offset)
+                        se voce_e_punto(trovata_nome1, trovata_nome2) == falso {
+                            se modo == u64(0) e trovata_nome1 == nome1 e trovata_nome2 == nome2 {
+                                trovata_lba = lba
+                                trovata_offset = offset
+                                restituisci u64(0)
+                            }
+                            se modo == u64(1) e conta == indice_cercato {
+                                trovata_lba = lba
+                                trovata_offset = offset
+                                restituisci u64(0)
+                            }
+                            conta = conta + u64(1)
+                        }
+                    }
+                }
+                voce = voce + u64(1)
+            }
+            settore = settore + u64(1)
+        }
+        passi = passi + u64(1)
+        se passi > cluster_totali {
+            restituisci u64(7)
+        }
+        codice2: u64 = fat_leggi(cluster)
+        se codice2 != u64(0) {
+            restituisci codice2
+        }
+        se fat_valore >= u64(268435448) {
+            # fine catena: directory piena o ricerca finita
+            se modo == u64(2) {
+                trovata_dimensione = conta
+                restituisci u64(0)
+            }
+            se modo == u64(3) {
+                # estendi la directory di un cluster azzerato
+                nuovo: u64 = alloca_cluster()
+                se nuovo == u64(0) {
+                    restituisci u64(5)
+                }
+                codice3: u64 = fat_scrivi(cluster, nuovo)
+                se codice3 != u64(0) {
+                    restituisci codice3
+                }
+                trovata_lba = lba_cluster(nuovo)
+                trovata_offset = u64(0)
+                restituisci u64(0)
+            }
+            restituisci u64(3)
+        }
+        se cluster_valido(fat_valore) == falso {
+            restituisci u64(7)
+        }
+        cluster = fat_valore
+    }
+    restituisci u64(7)
+}
+
+funzione alloca_cluster() -> u64 {
+    # cluster libero marcato EOC e azzerato; 0 = pieno/codice
+    # (ultimo_errore_fat distingue 5 pieno da 7 corrotto/IO)
+    tentativo: u64 = u64(0)
+    cluster: u64 = prossimo_libero
+    mentre tentativo < cluster_totali {
+        se cluster_valido(cluster) == falso {
+            cluster = u64(2)
+        }
+        codice: u64 = fat_leggi(cluster)
+        se codice != u64(0) {
+            ultimo_errore_fat = codice
+            restituisci u64(0)
+        }
+        se fat_valore == u64(0) {
+            se fat_scrivi(cluster, u64(268435455)) != u64(0) {
+                ultimo_errore_fat = u64(5)
+                restituisci u64(0)
+            }
+            settore: u64 = u64(0)
+            mentre settore < settori_per_cluster {
+                se cache_carica(lba_cluster(cluster) + settore) != u64(0) {
+                    ultimo_errore_fat = u64(5)
+                    restituisci u64(0)
+                }
+                i: u64 = u64(0)
+                mentre i < u64(512) {
+                    cache_imposta(i, u64(0))
+                    i = i + u64(1)
+                }
+                settore = settore + u64(1)
+            }
+            prossimo_libero = cluster + u64(1)
+            restituisci cluster
+        }
+        cluster = cluster + u64(1)
+        tentativo = tentativo + u64(1)
+    }
+    ultimo_errore_fat = u64(5)
+    restituisci u64(0)
+}
+
+funzione valida_catena(primo: u64) -> u64 {
+    # conta in trovata_dimensione; 0 ok (primo 0 = catena vuota),
+    # 7 loop/fuori range/bad cluster. Nessuna mutazione.
+    trovata_dimensione = u64(0)
+    se primo == u64(0) {
+        restituisci u64(0)
+    }
+    cluster: u64 = primo
+    mentre vero {
+        se cluster_valido(cluster) == falso {
+            restituisci u64(7)
+        }
+        trovata_dimensione = trovata_dimensione + u64(1)
+        se trovata_dimensione > cluster_totali {
+            restituisci u64(7)
+        }
+        codice: u64 = fat_leggi(cluster)
+        se codice != u64(0) {
+            restituisci codice
+        }
+        se fat_valore >= u64(268435448) {
+            restituisci u64(0)
+        }
+        cluster = fat_valore
+    }
+    restituisci u64(7)
+}
+
+funzione libera_catena(primo: u64) -> u64 {
+    # valida prima: su corruzione la FAT resta intatta
+    codice: u64 = valida_catena(primo)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    cluster: u64 = primo
+    mentre cluster != u64(0) {
+        se fat_leggi(cluster) != u64(0) {
+            restituisci u64(5)
+        }
+        prossimo: u64 = fat_valore
+        se fat_scrivi(cluster, u64(0)) != u64(0) {
+            restituisci u64(5)
+        }
+        se prossimo >= u64(268435448) {
+            restituisci u64(0)
+        }
+        cluster = prossimo
+    }
+    restituisci u64(0)
+}
+
+funzione scrivi_voce(lba: u64, offset: u64, nome1: u64, nome2: u64, attributo: u64, cluster: u64, dimensione: u64) -> u64 {
+    codice: u64 = cache_carica(lba)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    cache_scrivi_u32(offset, nome1 & u64(4294967295))
+    cache_scrivi_u32(offset + u64(4), nome1 >> u64(32))
+    cache_imposta(offset + u64(8), nome2 & u64(255))
+    cache_imposta(offset + u64(9), nome2 >> u64(8) & u64(255))
+    cache_imposta(offset + u64(10), nome2 >> u64(16) & u64(255))
+    cache_imposta(offset + u64(11), attributo)
+    cache_imposta(offset + u64(12), u64(0))
+    cache_imposta(offset + u64(13), u64(0))
+    # timestamp fisso dichiarato: 2026-01-01 00:00:00, niente RTC
+    cache_scrivi_u16(offset + u64(14), u64(0))
+    cache_scrivi_u16(offset + u64(16), u64(23585))
+    cache_scrivi_u16(offset + u64(18), u64(23585))
+    cache_scrivi_u16(offset + u64(20), cluster >> u64(16) & u64(65535))
+    cache_scrivi_u16(offset + u64(22), u64(0))
+    cache_scrivi_u16(offset + u64(24), u64(23585))
+    cache_scrivi_u16(offset + u64(26), cluster & u64(65535))
+    cache_scrivi_u32(offset + u64(28), dimensione)
+    mutazioni = vero
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_consenti_syscall(consenti: booleano) {
+    # La syscall int 0x80 gira in contesto handler con IF=0 (gate
+    # interrupt): nessun IRQ puo rientrare, quindi il processo
+    # dichiara il contesto e la guardia handler non si applica.
+    # Da IRQ veri (timer/tastiera/seriale) resta errore 6.
+    consenso_syscall = consenti
+}
+
+funzione guardia() -> u64 {
+    se montato_fat == falso {
+        restituisci u64(1)
+    }
+    se in_handler_fat() e consenso_syscall == falso {
+        restituisci u64(6)
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_conta(cartella: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        ultimo_errore_fat = codice
+        restituisci u64(0)
+    }
+    codice = scansione(cartella, u64(2), u64(0), u64(0), u64(0))
+    ultimo_errore_fat = codice
+    se codice != u64(0) {
+        restituisci u64(0)
+    }
+    restituisci trovata_dimensione
+}
+
+pubblica funzione fat32_voce_campo(cartella: u64, indice: u64, campo: u64) -> u64 {
+    # campo: 0 nome1, 1 nome2, 2 dimensione, 3 tipo (0 file 1
+    # cartella), 4 data grezza, 5 cluster. Errore: ~0 e
+    # fat32_ultimo_errore.
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        ultimo_errore_fat = codice
+        restituisci ~u64(0)
+    }
+    codice = scansione(cartella, u64(1), u64(0), u64(0), indice)
+    ultimo_errore_fat = codice
+    se codice != u64(0) {
+        restituisci ~u64(0)
+    }
+    se campo == u64(0) {
+        restituisci trovata_nome1
+    }
+    se campo == u64(1) {
+        restituisci trovata_nome2
+    }
+    se campo == u64(2) {
+        restituisci trovata_dimensione
+    }
+    se campo == u64(3) {
+        restituisci trovata_tipo
+    }
+    se campo == u64(4) {
+        restituisci trovata_data
+    }
+    se campo == u64(5) {
+        restituisci trovata_cluster
+    }
+    ultimo_errore_fat = u64(2)
+    restituisci ~u64(0)
+}
+
+pubblica funzione fat32_cerca_campo(cartella: u64, nome1: u64, nome2: u64, campo: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        ultimo_errore_fat = codice
+        restituisci ~u64(0)
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        ultimo_errore_fat = u64(2)
+        restituisci ~u64(0)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    ultimo_errore_fat = codice
+    se codice != u64(0) {
+        restituisci ~u64(0)
+    }
+    se campo == u64(2) {
+        restituisci trovata_dimensione
+    }
+    se campo == u64(3) {
+        restituisci trovata_tipo
+    }
+    se campo == u64(4) {
+        restituisci trovata_data
+    }
+    se campo == u64(5) {
+        restituisci trovata_cluster
+    }
+    ultimo_errore_fat = u64(2)
+    restituisci ~u64(0)
+}
+
+pubblica funzione fat32_crea(cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    se codice == u64(0) {
+        restituisci u64(4)
+    }
+    se codice != u64(3) {
+        restituisci codice
+    }
+    codice = scansione(cartella, u64(3), u64(0), u64(0), u64(0))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    restituisci scrivi_voce(trovata_lba, trovata_offset, nome1, nome2, u64(32), u64(0), u64(0))
+}
+
+pubblica funzione fat32_crea_cartella(cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    se codice == u64(0) {
+        restituisci u64(4)
+    }
+    se codice != u64(3) {
+        restituisci codice
+    }
+    nuovo: u64 = alloca_cluster()
+    se nuovo == u64(0) {
+        restituisci ultimo_errore_fat
+    }
+    # voci . e .. (padre radice = cluster 0 da specifica)
+    genitore: u64 = cartella
+    se genitore == cluster_radice {
+        genitore = u64(0)
+    }
+    codice = scrivi_voce(lba_cluster(nuovo), u64(0), fat32_nome8(u64(538976302), u64(538976288)), u64(2105376), u64(16), nuovo, u64(0))
+    se codice == u64(0) {
+        codice = scrivi_voce(lba_cluster(nuovo), u64(32), fat32_nome8(u64(538979886), u64(538976288)), u64(2105376), u64(16), genitore, u64(0))
+    }
+    se codice != u64(0) {
+        libera_catena(nuovo)
+        restituisci codice
+    }
+    codice = scansione(cartella, u64(3), u64(0), u64(0), u64(0))
+    se codice == u64(0) {
+        codice = scrivi_voce(trovata_lba, trovata_offset, nome1, nome2, u64(16), nuovo, u64(0))
+    }
+    se codice != u64(0) {
+        libera_catena(nuovo)
+        restituisci codice
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_cancella(cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    lba: u64 = trovata_lba
+    offset: u64 = trovata_offset
+    cluster: u64 = trovata_cluster
+    se trovata_tipo == u64(1) {
+        # cartella: solo se vuota (voci . e .. escluse dal conteggio)
+        se cluster_valido(cluster) == falso {
+            restituisci u64(7)
+        }
+        se fat32_conta(cluster) != u64(0) o ultimo_errore_fat != u64(0) {
+            se ultimo_errore_fat != u64(0) {
+                restituisci ultimo_errore_fat
+            }
+            restituisci u64(8)
+        }
+    }
+    se aperto_fat e aperto_voce_lba == lba e aperto_voce_offset == offset {
+        aperto_fat = falso
+        aperto_sporco = falso
+    }
+    codice = libera_catena(cluster)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    codice = cache_carica(lba)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    cache_imposta(offset, u64(229))
+    mutazioni = vero
+    restituisci fat32_sincronizza()
+}
+
+pubblica funzione fat32_tronca(cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se trovata_tipo == u64(1) {
+        restituisci u64(8)
+    }
+    lba: u64 = trovata_lba
+    offset: u64 = trovata_offset
+    codice = libera_catena(trovata_cluster)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    codice = cache_carica(lba)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    cache_scrivi_u16(offset + u64(20), u64(0))
+    cache_scrivi_u16(offset + u64(26), u64(0))
+    cache_scrivi_u32(offset + u64(28), u64(0))
+    mutazioni = vero
+    se aperto_fat e aperto_voce_lba == lba e aperto_voce_offset == offset {
+        aperto_fat = falso
+        aperto_sporco = falso
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_apri(cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se aperto_fat {
+        restituisci u64(8)
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    codice = scansione(cartella, u64(0), nome1, nome2, u64(0))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se trovata_tipo == u64(1) {
+        restituisci u64(8)
+    }
+    se trovata_dimensione > u64(4194304) {
+        restituisci u64(7)
+    }
+    lba: u64 = trovata_lba
+    offset: u64 = trovata_offset
+    primo: u64 = trovata_cluster
+    dimensione: u64 = trovata_dimensione
+    codice = valida_catena(primo)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    catena: u64 = trovata_dimensione
+    se dimensione > catena * settori_per_cluster * u64(512) {
+        # dimensione oltre la catena: voce corrotta, niente letture
+        # fuori dal file
+        restituisci u64(7)
+    }
+    aperto_voce_lba = lba
+    aperto_voce_offset = offset
+    aperto_primo = primo
+    aperto_dimensione = dimensione
+    aperto_catena = catena
+    aperto_ultimo = primo
+    aperto_cluster_corrente = primo
+    aperto_indice_corrente = u64(0)
+    aperto_sporco = falso
+    # ultimo cluster della catena (per estensioni)
+    cluster: u64 = primo
+    passi: u64 = u64(0)
+    mentre cluster != u64(0) e passi < catena {
+        aperto_ultimo = cluster
+        se fat_leggi(cluster) != u64(0) {
+            restituisci u64(5)
+        }
+        se fat_valore >= u64(268435448) {
+            cluster = u64(0)
+        } altrimenti {
+            cluster = fat_valore
+        }
+        passi = passi + u64(1)
+    }
+    aperto_fat = vero
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_dimensione_aperta() -> u64 {
+    se aperto_fat == falso {
+        restituisci u64(0)
+    }
+    restituisci aperto_dimensione
+}
+
+funzione vai_a_cluster(indice: u64) -> u64 {
+    # posiziona aperto_cluster_corrente sull'indice di catena
+    se indice < aperto_indice_corrente {
+        aperto_cluster_corrente = aperto_primo
+        aperto_indice_corrente = u64(0)
+    }
+    se cluster_valido(aperto_cluster_corrente) == falso {
+        restituisci u64(7)
+    }
+    mentre aperto_indice_corrente < indice {
+        codice: u64 = fat_leggi(aperto_cluster_corrente)
+        se codice != u64(0) {
+            restituisci codice
+        }
+        se cluster_valido(fat_valore) == falso {
+            restituisci u64(7)
+        }
+        aperto_cluster_corrente = fat_valore
+        aperto_indice_corrente = aperto_indice_corrente + u64(1)
+    }
+    restituisci u64(0)
+}
+
+funzione estendi_fino_a(indice: u64) -> u64 {
+    # assicura che la catena copra l'indice di cluster richiesto
+    mentre aperto_catena <= indice {
+        nuovo: u64 = alloca_cluster()
+        se nuovo == u64(0) {
+            restituisci ultimo_errore_fat
+        }
+        se aperto_catena == u64(0) {
+            aperto_primo = nuovo
+            aperto_cluster_corrente = nuovo
+            aperto_indice_corrente = u64(0)
+        } altrimenti {
+            codice: u64 = fat_scrivi(aperto_ultimo, nuovo)
+            se codice != u64(0) {
+                restituisci codice
+            }
+        }
+        aperto_ultimo = nuovo
+        aperto_catena = aperto_catena + u64(1)
+        aperto_sporco = vero
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_leggi_byte(offset: u64) -> u64 {
+    # byte 0..255; 256 = fuori dimensione/non aperto/codice
+    se aperto_fat == falso o in_handler_fat() e consenso_syscall == falso o offset >= aperto_dimensione {
+        restituisci u64(256)
+    }
+    byte_cluster: u64 = settori_per_cluster * u64(512)
+    codice: u64 = vai_a_cluster(offset / byte_cluster)
+    se codice != u64(0) {
+        ultimo_errore_fat = codice
+        restituisci u64(256)
+    }
+    dentro: u64 = offset % byte_cluster
+    codice = cache_carica(lba_cluster(aperto_cluster_corrente) + dentro / u64(512))
+    se codice != u64(0) {
+        ultimo_errore_fat = codice
+        restituisci u64(256)
+    }
+    restituisci cache_byte(dentro % u64(512))
+}
+
+funzione scrivi_byte_interno(offset: u64, valore: u64) -> u64 {
+    byte_cluster: u64 = settori_per_cluster * u64(512)
+    codice: u64 = estendi_fino_a(offset / byte_cluster)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    codice = vai_a_cluster(offset / byte_cluster)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    dentro: u64 = offset % byte_cluster
+    codice = cache_carica(lba_cluster(aperto_cluster_corrente) + dentro / u64(512))
+    se codice != u64(0) {
+        restituisci codice
+    }
+    cache_imposta(dentro % u64(512), valore)
+    aperto_sporco = vero
+    mutazioni = vero
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_scrivi_byte(offset: u64, valore: u64) -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se aperto_fat == falso {
+        restituisci u64(1)
+    }
+    se valore > u64(255) o offset >= u64(4194304) {
+        restituisci u64(2)
+    }
+    # buco tra fine attuale e offset: azzerato esplicitamente, mai
+    # residui di file cancellati riusati
+    se offset > aperto_dimensione {
+        i: u64 = aperto_dimensione
+        mentre i < offset {
+            codice = scrivi_byte_interno(i, u64(0))
+            se codice != u64(0) {
+                restituisci codice
+            }
+            i = i + u64(1)
+        }
+    }
+    codice = scrivi_byte_interno(offset, valore)
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se offset >= aperto_dimensione {
+        aperto_dimensione = offset + u64(1)
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_sincronizza() -> u64 {
+    codice: u64 = guardia()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se aperto_fat e aperto_sporco {
+        codice = cache_carica(aperto_voce_lba)
+        se codice != u64(0) {
+            restituisci codice
+        }
+        cache_scrivi_u16(aperto_voce_offset + u64(20), aperto_primo >> u64(16) & u64(65535))
+        cache_scrivi_u16(aperto_voce_offset + u64(26), aperto_primo & u64(65535))
+        cache_scrivi_u32(aperto_voce_offset + u64(28), aperto_dimensione)
+        aperto_sporco = falso
+    }
+    codice = cache_svuota()
+    se codice != u64(0) {
+        restituisci codice
+    }
+    se mutazioni {
+        # FSInfo: conteggio liberi "sconosciuto" dichiarato invece
+        # di un numero stantio; firme verificate prima di scrivere
+        codice = cache_carica(u64(1))
+        se codice == u64(0) e cache_u32(u64(0)) == u64(1096897106) e cache_u32(u64(484)) == u64(1631679090) {
+            cache_scrivi_u32(u64(488), u64(4294967295))
+            cache_scrivi_u32(u64(492), u64(4294967295))
+            codice = cache_svuota()
+            se codice != u64(0) {
+                restituisci codice
+            }
+        }
+        mutazioni = falso
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione fat32_chiudi() -> u64 {
+    codice: u64 = fat32_sincronizza()
+    aperto_fat = falso
+    aperto_sporco = falso
+    restituisci codice
+}

@@ -107,3 +107,38 @@ fino al carattere i-esimo): un ciclo utente `mentre i < lunghezza(t)
 testo usare `per carattere in testo`, che è lineare. La
 concatenazione in ciclo resta quadratica (vedi sopra): per testi
 grandi `unisci`.
+
+## Dante Systems M12 (2026-12-25)
+
+Benchmark riproducibile: `node test/benchmark-sistemi.js
+[--ripetizioni N]` (fuori dalla suite obbligatoria). Metodo:
+mediana di 3 ripetizioni, tempi host wall-clock, QEMU 8.2.2 TCG
+senza KVM, seriale stdio/socket, timestamp per riga per le fasi
+kernel (`esempi/sistemi/benchmark.dante`), checksum FAT32
+verificato. Ambiente: VM condivisa AMD EPYC 9D25 (4 vCPU),
+Node v24.22.1, clang 23.1.8. I tempi piccoli oscillano su VM
+condivisa: ordini di grandezza, non decimali. Nessuna
+ottimizzazione e stata fatta in M12 sulla base di queste misure
+(stabilizzazione: prima misura, poi eventuale ottimizzazione
+motivata in una milestone successiva).
+
+| caso | mediana | nota |
+|---|---:|---|
+| build kernel seriale | 361,6 ms | ELF 28952 byte, boot 21048 byte |
+| build kernel Dante OS | 2171,3 ms | ELF 154832 byte, boot 127564 byte |
+| build kernel stress | 1423,8 ms | ELF 101248 byte, boot 78408 byte |
+| boot Dante OS a prompt (+esci) | 452,6 ms | limite superiore: processo python e avvio QEMU inclusi |
+| syscall flood 200k tick + 1000 scrivi | 224,5 ms | boot incluso: <= 1,12 us/syscall limite superiore |
+| context switch cedi x100000 | 57,0 ms | 150003 switch contati (idle incluso): 0,38 us/switch |
+| frame alloca+libera x20000 | 2,2 ms | 0,11 us/ciclo |
+| lettura FAT32 4x512 KiB byte per byte VFS | 614,7 ms | 3,25 MiB/s, checksum esatto |
+| stress M12 totale | 1687,5 ms | 8 task, frame, FAT32 512 KiB + 200 file |
+
+Preemption: quanto configurabile in tick PIT (Dante OS 2 tick a
+100 Hz, stress 1 tick a 1000 Hz); la prova M12 asserisce
+preemption >= 40 con 8 task busy che avanzano tutti, il costo
+per switch e quello cooperativo sopra (stesso frame/switch).
+Lettura FAT32 byte-per-byte via VFS e il percorso reale della
+shell/syscall: 3,25 MiB/s in TCG e il limite dichiarato attuale,
+un percorso a blocchi sarebbe un'ottimizzazione da misurare
+prima/dopo, non fatta in M12.

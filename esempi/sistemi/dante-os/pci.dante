@@ -1,0 +1,181 @@
+# Dante OS M6: enumerazione PCI (modulo Dante, freestanding).
+# Config space meccanismo 1: porte 0xCF8 (indirizzo) e 0xCFC (dati),
+# solo dentro pericoloso. Scan completo bus 0..255, slot 0..31,
+# funzione 0 e funzioni 1..7 se header type multifunzione (bit 7).
+# Tabella in heap a inizio_heap+197632 (dopo ramfs 128 KiB+66560):
+# 32 voci da 96 byte (bus, slot, funzione, vendor, device, classe,
+# BAR0..BAR5 come u64), confine verificato contro fine_heap e contro
+# la bitmap allocatore a inizio_heap+262144. Oltre 32 dispositivi:
+# contati in pci_troncati(), mai overflow della tabella.
+# Interfaccia driver (docs/DRIVER.md): pci_inizializza() -> u64
+# codice errore (0 ok, 1 partizione heap non valida, 5 da handler),
+# idempotente (seconda chiamata non rescansiona). Polling sincrono,
+# nessun IRQ, IF mai toccato: chiamante unico, mai da handler.
+base_pci: usize = usize(0)
+conta_pci: u64 = u64(0)
+troncati_pci: u64 = u64(0)
+pronto_pci: booleano = falso
+
+funzione in_handler_pci() -> booleano {
+    pericoloso {
+        restituisci in_handler()
+    }
+    restituisci falso
+}
+
+funzione indirizzo_config(bus: u64, slot: u64, funz: u64, offset: u64) -> u32 {
+    # bit31 enable | bus<<16 | slot<<11 | funz<<8 | offset&0xFC
+    restituisci u32(2147483648) | u32(bus) << u32(16) | u32(slot) << u32(11) | u32(funz) << u32(8) | u32(offset & u64(252))
+}
+
+pubblica funzione pci_leggi_config(bus: u64, slot: u64, funz: u64, offset: u64) -> u32 {
+    # argomenti fuori range o offset non multiplo di 4: 0xFFFFFFFF,
+    # stesso valore di uno slot assente, mai accesso fuori config space
+    se bus > u64(255) o slot > u64(31) o funz > u64(7) o offset > u64(252) o offset % u64(4) != u64(0) {
+        restituisci u32(4294967295)
+    }
+    pericoloso {
+        # coppia indirizzo+dati atomica rispetto a IRQ: senza cli un
+        # handler che leggesse config cambierebbe 0xCF8 tra le due
+        # porte e la lettura/scrittura colpirebbe un altro registro.
+        # In handler IF e gia 0 (interrupt gate): ripristino fedele.
+        prima: booleano = leggi_flag_interrupt()
+        disabilita_interrupt()
+        scrivi_porta_u32(u16(3320), indirizzo_config(bus, slot, funz, offset))
+        valore: u32 = leggi_porta_u32(u16(3324))
+        se prima {
+            abilita_interrupt()
+        }
+        restituisci valore
+    }
+    restituisci u32(4294967295)
+}
+
+pubblica funzione pci_scrivi_config(bus: u64, slot: u64, funz: u64, offset: u64, valore: u32) -> u64 {
+    # 0 ok, 2 argomento fuori range, 5 da handler (config space è
+    # una risorsa globale: una scrittura da IRQ correrebbe con lo scan)
+    se in_handler_pci() {
+        restituisci u64(5)
+    }
+    se bus > u64(255) o slot > u64(31) o funz > u64(7) o offset > u64(252) o offset % u64(4) != u64(0) {
+        restituisci u64(2)
+    }
+    pericoloso {
+        prima: booleano = leggi_flag_interrupt()
+        disabilita_interrupt()
+        scrivi_porta_u32(u16(3320), indirizzo_config(bus, slot, funz, offset))
+        scrivi_porta_u32(u16(3324), valore)
+        se prima {
+            abilita_interrupt()
+        }
+    }
+    restituisci u64(0)
+}
+
+funzione scrivi_campo_pci(indice: u64, campo: u64, valore: u64) {
+    pericoloso {
+        scrivi_volatile(puntatore[u64](base_pci + usize(indice) * usize(96) + usize(campo) * usize(8)), valore)
+    }
+}
+
+funzione registra(bus: u64, slot: u64, funz: u64, vendor_device: u32) {
+    se conta_pci >= u64(32) {
+        troncati_pci = troncati_pci + u64(1)
+        restituisci
+    }
+    indice: u64 = conta_pci
+    scrivi_campo_pci(indice, u64(0), bus)
+    scrivi_campo_pci(indice, u64(1), slot)
+    scrivi_campo_pci(indice, u64(2), funz)
+    scrivi_campo_pci(indice, u64(3), u64(vendor_device & u32(65535)))
+    scrivi_campo_pci(indice, u64(4), u64(vendor_device >> u32(16)))
+    # classe: dword offset 8 (rev, prog-if, subclass, class)
+    scrivi_campo_pci(indice, u64(5), u64(pci_leggi_config(bus, slot, funz, u64(8))))
+    # BAR0..BAR5: offset 0x10..0x24, letti come sono (nessuna
+    # scrittura di sizing: non si disturba il dispositivo)
+    bar: u64 = u64(0)
+    mentre bar < u64(6) {
+        scrivi_campo_pci(indice, u64(6) + bar, u64(pci_leggi_config(bus, slot, funz, u64(16) + bar * u64(4))))
+        bar = bar + u64(1)
+    }
+    conta_pci = conta_pci + u64(1)
+}
+
+funzione scansiona_funzione(bus: u64, slot: u64, funz: u64) -> u32 {
+    # restituisce header type (offset 0x0C, byte 2) o 0xFFFFFFFF se assente
+    vendor_device: u32 = pci_leggi_config(bus, slot, funz, u64(0))
+    se vendor_device & u32(65535) == u32(65535) {
+        restituisci u32(4294967295)
+    }
+    registra(bus, slot, funz, vendor_device)
+    restituisci pci_leggi_config(bus, slot, funz, u64(12)) >> u32(16) & u32(255)
+}
+
+pubblica funzione pci_inizializza() -> u64 {
+    se pronto_pci {
+        restituisci u64(0)
+    }
+    se in_handler_pci() {
+        restituisci u64(5)
+    }
+    pericoloso {
+        base_pci = inizio_heap() + usize(197632)
+        se base_pci + usize(3072) > inizio_heap() + usize(262144) o base_pci + usize(3072) > fine_heap() {
+            restituisci u64(1)
+        }
+    }
+    conta_pci = u64(0)
+    troncati_pci = u64(0)
+    bus: u64 = u64(0)
+    mentre bus < u64(256) {
+        slot: u64 = u64(0)
+        mentre slot < u64(32) {
+            header: u32 = scansiona_funzione(bus, slot, u64(0))
+            se header != u32(4294967295) e header & u32(128) != u32(0) {
+                funz: u64 = u64(1)
+                mentre funz < u64(8) {
+                    scansiona_funzione(bus, slot, funz)
+                    funz = funz + u64(1)
+                }
+            }
+            slot = slot + u64(1)
+        }
+        bus = bus + u64(1)
+    }
+    pronto_pci = vero
+    restituisci u64(0)
+}
+
+pubblica funzione pci_conta() -> u64 {
+    restituisci conta_pci
+}
+
+pubblica funzione pci_troncati() -> u64 {
+    restituisci troncati_pci
+}
+
+pubblica funzione pci_campo(indice: u64, campo: u64) -> u64 {
+    # campo: 0 bus, 1 slot, 2 funzione, 3 vendor, 4 device, 5 classe
+    # (dword offset 8), 6..11 BAR0..BAR5. Indice/campo fuori range o
+    # driver non inizializzato: 0xFFFFFFFFFFFFFFFF (mai un valore
+    # plausibile: vendor/device/BAR sono u32, bus/slot/funzione piccoli)
+    se pronto_pci == falso o indice >= conta_pci o campo > u64(11) {
+        restituisci ~u64(0)
+    }
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u64](base_pci + usize(indice) * usize(96) + usize(campo) * usize(8)))
+    }
+    restituisci ~u64(0)
+}
+
+pubblica funzione pci_trova(vendor: u64, device: u64) -> u64 {
+    # indice del primo dispositivo vendor:device, o pci_conta() se assente
+    indice: u64 = u64(0)
+    mentre indice < conta_pci {
+        se pci_campo(indice, u64(3)) == vendor e pci_campo(indice, u64(4)) == device {
+            restituisci indice
+        }
+        indice = indice + u64(1)
+    }
+    restituisci conta_pci
+}

@@ -28,17 +28,17 @@ function eseguiStabilita() {
   passati = 0;
   saltati = 0;
 
-  prova('stabilita: versioni allineate a 1.2.0', () => {
-    assert.strictEqual(VERSIONE, 'Dante 1.2.0');
-    assert.strictEqual(VERSIONE_NUMERICA, '1.2.0');
-    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.2.0');
+  prova('stabilita: versioni allineate a 1.3.0', () => {
+    assert.strictEqual(VERSIONE, 'Dante 1.3.0');
+    assert.strictEqual(VERSIONE_NUMERICA, '1.3.0');
+    assert.strictEqual(JSON.parse(leggi('package.json')).version, '1.3.0');
     assert.ok(leggi('SPECIFICA.md').startsWith('# Specifica di Dante (v1.1)'),
       'SPECIFICA.md deve dichiarare v1.1');
-    assert.ok(leggi('CHANGELOG.md').includes('## [1.2.0]'),
-      'CHANGELOG.md deve avere la sezione 1.2.0');
+    assert.ok(leggi('CHANGELOG.md').includes('## [1.3.0]'),
+      'CHANGELOG.md deve avere la sezione 1.3.0');
     const bin = spawnSync('node', [path.join(RADICE, 'bin', 'dante.js'), 'versione'],
       { encoding: 'utf8' });
-    assert.strictEqual(bin.stdout.trim(), 'Dante 1.2.0');
+    assert.strictEqual(bin.stdout.trim(), 'Dante 1.3.0');
   });
 
   prova('stabilita: API congelate documentate in docs/API.md', () => {
@@ -79,13 +79,13 @@ function eseguiStabilita() {
           crypto.createHash('sha256').update(contenuto).digest('hex'), impronta, nome);
       }
       const tar = zlib.gunzipSync(
-        fs.readFileSync(path.join(uscite[0], 'dante-1.2.0.tar.gz')));
+        fs.readFileSync(path.join(uscite[0], 'dante-1.3.0.tar.gz')));
       assert.ok(tar.includes('dante-1.0.3/dante.js'), 'tarball senza dante.js');
-      assert.ok(tar.includes('dante-1.2.0/libreria/testo.dante'),
+      assert.ok(tar.includes('dante-1.3.0/libreria/testo.dante'),
         'tarball senza libreria standard');
-      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.2.0.zip'));
+      const zip = fs.readFileSync(path.join(uscite[0], 'dante-1.3.0.zip'));
       assert.strictEqual(zip.readUInt32LE(0), 0x04034b50, 'zip: firma locale');
-      assert.ok(zip.includes('dante-1.2.0/installa.ps1'), 'zip senza installa.ps1');
+      assert.ok(zip.includes('dante-1.3.0/installa.ps1'), 'zip senza installa.ps1');
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -117,7 +117,7 @@ function eseguiStabilita() {
       assert.strictEqual(r.status, 0, r.stderr);
       const dante = path.join(prefisso, 'bin', 'dante');
       const versione = spawnSync(dante, ['versione'], { encoding: 'utf8' });
-      assert.strictEqual(versione.stdout.trim(), 'Dante 1.2.0');
+      assert.strictEqual(versione.stdout.trim(), 'Dante 1.3.0');
       const programma = path.join(dir, 'prova.dante');
       fs.writeFileSync(programma,
         'importa "std/testo.dante"\nscrivi maiuscolo("installato")\n');
@@ -129,8 +129,8 @@ function eseguiStabilita() {
 
   prova('stabilita F-04/F-10: manifest release esplicito, argomenti rigorosi', () => {
     const { ELENCO_RELEASE } = require('../rilascio.js');
-    assert.strictEqual(ELENCO_RELEASE.length, 121,
-      'la release ha 121 file (119 con progetti realistici: 100 + 17 file in esempi/progetti/ + test/progetti.js + test/fuzz.js; +2 perf: test/benchmark.js + docs/PERFORMANCE.md): aggiunte solo deliberate nel manifest');
+    assert.strictEqual(ELENCO_RELEASE.length, 171,
+      'la release ha 171 file (121 + 50 Dante Systems: src/sistemi.js, test/sistemi.js, test/benchmark-sistemi.js, 34 esempi sistemi, 13 doc systems): aggiunte solo deliberate nel manifest');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dante-manifest-'));
     try {
       const copia = path.join(dir, 'copia');

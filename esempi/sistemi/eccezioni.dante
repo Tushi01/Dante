@@ -1,0 +1,55 @@
+# Dante Systems M11a: IDT + eccezioni, handler in Dante.
+# Page fault deliberato (lettura a 2 GiB, fuori identity-map 1 GiB):
+# gestore_eccezione stampa vettore/codice/CR2 (intrinseco leggi_cr2)
+# su COM1 ed esce da QEMU.
+funzione scrivi_byte(valore: u8) {
+    pericoloso {
+        attesa: u64 = u64(0)
+        mentre leggi_porta_u8(u16(1021)) & u8(32) == u8(0) e attesa < u64(100000) {
+            attesa = attesa + u64(1)
+        }
+        se attesa < u64(100000) {
+            scrivi_porta_u8(u16(1016), valore)
+        }
+    }
+}
+
+funzione scrivi_numero(n: u64) {
+    se n >= u64(10) {
+        scrivi_numero(n / u64(10))
+    }
+    scrivi_byte(u8(48) + u8(n % u64(10)))
+}
+
+funzione gestore_eccezione(vettore: u64, codice: u64) {
+    scrivi_byte('E')
+    scrivi_byte('C')
+    scrivi_byte('C')
+    scrivi_byte('E')
+    scrivi_byte('Z')
+    scrivi_byte('I')
+    scrivi_byte('O')
+    scrivi_byte('N')
+    scrivi_byte('E')
+    scrivi_byte('-')
+    scrivi_numero(vettore)
+    scrivi_byte('-')
+    scrivi_numero(codice)
+    scrivi_byte('-')
+    pericoloso {
+        scrivi_numero(leggi_cr2())
+    }
+    scrivi_byte('\n')
+    pericoloso {
+        scrivi_porta_u32(u16(1281), u32(0))
+    }
+    mentre vero { }
+}
+
+funzione avvio() {
+    pericoloso {
+        carica_idt()
+        x: u8 = leggi_volatile(puntatore[u8](usize(2147483648)))
+        scrivi_porta_u8(u16(1016), x)
+    }
+}

@@ -7,6 +7,113 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
+## [1.3.0] - 2026-12-25 - Dante Systems
+Systems 2.0 M12: stabilizzazione finale. Fuzz deterministico
+seedato parser/tipi/IR (1500 mutazioni) e IR a mano ostile (3000:
+bug verificatore trovati e corretti con regressioni, mai crash
+JS/iniezione C), fuzz BPB FAT32 (16 QEMU) e flood shell seriale
+seedato; stress QEMU 8 task busy/mutex/cedi-dormi contatori
+esatti, allocatore frame 50x256, FAT32 512 KiB + 200 file, flood
+syscall ring3 200k tick + 1000 scrivi (esempi/sistemi/stress.dante,
+utente-flood.dante); benchmark riproducibile
+test/benchmark-sistemi.js (build/ELF/boot/syscall/cedi/frame/
+lettura FAT32, metodo+ambiente in docs/PERFORMANCE.md, nessuna
+ottimizzazione senza misura); audit finale 13 criteri M0-M12 in
+docs/SYSTEMS_AUDIT.md; versione Dante 1.3.0
+(Systems) rilasciata il 2026-12-25 con approvazione di Tushi;
+archivi di release riproducibili verificati. Hardware reale/CI
+QEMU/client gdb NOT TESTED dichiarati.
+Systems 2.0 M11: tooling/debug (docs/DEBUG.md): panic report
+stabile vettore/codice/CR2/RIP/RSP/RFLAGS/GPR/CS/SS/task/tick/
+simbolo ancora/traccia frame pointer validata (intrinseco
+campo_frame nome riservato nuovo), mappa .simboli generata in
+build da symtab ELF verificata contro nm/readelf, log kernel
+livelli+ring 32 con persi contati, contatori interrupt per
+vettore, tracing scheduler ultimo switch/per slot, shell
+log/irq/dump sicuro/simboli/diag, statistiche frame e leak
+check uccidi, stub GDB QEMU provato via RSP (client gdb NOT
+TESTED dichiarato: assente nell ambiente); sonde QEMU dump
+invalido/overflow log/panic in handler in test/sistemi.js
+(sistemi 59/0/0).
+Systems 2.0 M10: Dante OS modulare documentato (docs/DANTE_OS.md:
+kernel/driver/memoria/scheduler/processo/filesystem/shell/
+programmi), shell completa pulisci/info/memoria/processi/file/
+esegui/riavvia/spegni su sottosistemi veri (CPUID/CR, allocatore,
+scheduler, VFS), loader programmi utente DNTE da ramfs/FAT32 con
+2 slot ring3 concorrenti (programma-uno/due, codici 11/22),
+riavvio 8042 con persistenza FAT32 e spegnimento isa-debug-exit
+QEMU (ACPI NOT TESTED dichiarato); transcript/sonde avversarie
+QEMU in test/sistemi.js.
+Systems 2.0 M9: VFS in Dante (montaggi ram/disco, errori come
+valori, risoluzione percorsi condivisa shell/syscall), FAT32
+persistente su ATA PIO (BPB validato stretto, catene con limite
+anti-loop, directory radice+sottocartelle, nomi 8.3 senza LFN
+dichiarato, timestamp fisso dichiarato, cache settore con
+specchio seconda FAT), shell monta/cancella e percorsi
+/ram e /disco, syscall 6 leggi_percorso (estensione ABI v1,
+errore -7); prove QEMU boot1/boot2 stessa immagine con verifica
+host indipendente, sonde BPB ostile/catena loop/cluster fuori
+range/disco assente in test/sistemi.js (docs/VFS.md).
+Systems 2.0 M8: processi utente ring3 con address space separato
+per processo (kernel supervisor, codice RX, dati/stack RW+NX,
+guard), GDT utente DPL3, TSS rsp0 e CR3 applicati dallo scheduler
+a ogni switch, syscall int 0x80 con ABI documentata
+(docs/UTENTE.md: scrivi/tick/esci/alloca/leggi_file, errori
+negativi, validazione puntatori pagina per pagina), target
+--target x86_64-utente (intrinseci hardware rifiutati), loader da
+modulo Multiboot, fault ring3 con terminazione processo e shell
+sopravvissuta, Dante OS slot processo + comandi utente/uccidi;
+prove QEMU buono/ostile/stack/busy in test/sistemi.js.
+Systems 2.0 M7: scheduler preemptive da PIT IRQ0 (frame IRQ/
+cooperativo unificato 176 byte, intrinseci frame_interrotto/
+cambia_stack_interrotto nomi riservati nuovi, EOI prima dello
+switch, guard handler ridefinita), modulo scheduler Dante (stati
+pronto/esecuzione/dormiente/bloccato/finito, quanto configurabile,
+cedi/dormi compatibili), mutex con coda FIFO e trasferimento di
+proprieta, Dante OS con task busy che non cede mai e shell che
+risponde per preemption; prove QEMU busy/mutex 400 esatto/race
+senza lock/dormi/sonde avversarie in test/sistemi.js.
+Systems 2.0 M6: driver modulari Dante (interfaccia
+inizializza->codice errore in docs/DRIVER.md), PIT estratto in
+modulo, enumerazione PCI reale (config 0xCF8/0xCFC, BAR letti,
+coppia config atomica rispetto a IRQ), block device ATA PIO LBA28
+(IDENTIFY, lettura/scrittura settore+flush provate in QEMU su
+immagine file, assente/ATAPI dichiarati), intrinseci porta u16
+(nomi riservati nuovi, breaking minore dichiarato). virtio-blk e
+APIC rimandati con motivazione tecnica (docs/DRIVER.md), PIC resta.
+Systems 2.0 M3-M5: backend ELF W^X (segmenti RX/RW, alias
+x86_64-freestanding, --mappa, build deterministica), boot con
+guardia CPUID/long-mode (BOOT-NO-LM), flag Multiboot mappa, GDT
+documentata, panic con CR2/registri, intrinseci tipizzati
+CR/CPUID/NX/TLB/confini ELF (nomi riservati nuovi, breaking minore
+dichiarato), memoria virtuale in Dante (page table proprie,
+mappa/scollega/permessi W^X, demand RO/NX da handler, unmap+TLB,
+guard page boot/task, allocatore componibile in Dante OS).
+Systems 2.0 M0-M2 (audit `docs/SYSTEMS_AUDIT.md`): M1 sistemi in
+suite principale + job CI QEMU gate 0 SKIP (workflow locale, push
+dichiarato bloccato senza permesso workflows); M2 P0 protezione
+ancillari CLI e verificatore IR coerenza tipi, P1 dimensione
+struttura/puntatore, default/ombra, temporaneo __p, wrap
+interprete, negazione unsigned, globali costanti, warning/errori
+CLI, flag anti-aliasing; kernel base panic seriale, IST1/TSS,
+heap azzerato, layout assert, bitmap componibile, guardie
+handler, TX timeout/drain limitato, salta_lf, IRQ spurio.
+Profilo freestanding sperimentale x86_64-none: tipi fissi, puntatori
+raw, blocco `pericoloso`, intrinseci porta/volatile, IR systems
+verificata, emitter C senza libc, boot Multiboot1 in QEMU con seriale
+COM1 (test/sistemi.js). Breaking minore dichiarato: nomi dei tipi
+fissi/intrinseci e `pericoloso` riservati. M11: IDT/eccezioni,
+PIC/PIT/PS2, allocatore fisico Multiboot. M12: scheduler cooperativo (cambia_contesto,
+indirizzo_funzione riservati), task su stack separati, dormi su
+tick, output QEMU esatto in test/sistemi.js. M13: moduli Dante nel
+freestanding (nomi modulo codificati in C, globali systems di modulo
+riassegnabili), Dante OS modulare con driver seriale/tastiera e
+ramfs in RAM. M14: Dante OS composto con shell
+seriale IRQ (aiuto/elenco/crea/scrivi/leggi/tick/task/esci),
+scheduler+timer+tastiera+ramfs in un kernel, transcript QEMU
+esatta; globale systems riassegnata uguale in interprete/IR/
+freestanding (divergenza chiusa).
+
 ## [1.2.0] - 2026-12-24
 libreria standard JSON/CSV/testo/tempo; Milestone D: costanti, alias
 moduli, avvisi linter

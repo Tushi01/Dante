@@ -1,0 +1,301 @@
+# Dante OS M6: block device ATA PIO LBA28 (modulo Dante, freestanding).
+# Scelta dichiarata: ATA PIO sul canale primario legacy (porte
+# 0x1F0..0x1F7, master) invece di virtio-blk legacy: niente BAR/MMIO,
+# virtqueue o DMA da negoziare, polling deterministico, verificabile
+# in QEMU con piix3-ide. virtio resta lavoro futuro (docs/DRIVER.md).
+# Buffer settore di proprieta del driver in heap a inizio_heap+200704
+# (dopo tabella PCI 197632+3072), 512 byte, confine verificato contro
+# fine_heap e bitmap allocatore a inizio_heap+262144: nessun puntatore
+# del chiamante viene scritto.
+# Interfaccia driver (docs/DRIVER.md): disco_inizializza() -> u64,
+# idempotente; errori come codici u64: 0 ok, 1 non inizializzato o
+# partizione heap non valida, 2 argomento/LBA fuori range,
+# 3 timeout (attesa limitata, mai hang), 4 dispositivo assente o
+# errore ATA (ERR/DF, registro errore in disco_errore_ata()),
+# 5 chiamato da handler. Polling sincrono con nIEN (niente IRQ14),
+# IF mai toccato: chiamante unico, mai da handler. Solo master
+# primario, solo LBA28 (max 2^28 settori), un settore per chiamata.
+base_disco: usize = usize(0)
+settori_disco: u64 = u64(0)
+errore_ata: u64 = u64(0)
+pronto_disco: booleano = falso
+consenso_syscall_disco: booleano = falso
+
+pubblica funzione disco_consenti_syscall(consenti: booleano) {
+    # Syscall int 0x80: handler con IF=0, nessun rientro IRQ;
+    # il contesto dichiarato esenta dalla guardia handler (M9).
+    consenso_syscall_disco = consenti
+}
+
+funzione in_handler_disco() -> booleano {
+    se consenso_syscall_disco {
+        restituisci falso
+    }
+    pericoloso {
+        restituisci in_handler()
+    }
+    restituisci falso
+}
+
+funzione stato_disco() -> u8 {
+    pericoloso {
+        restituisci leggi_porta_u8(u16(503))
+    }
+    restituisci u8(0)
+}
+
+funzione ritardo_400ns() {
+    # 4 letture alternate status dopo selezione/comando (spec ATA)
+    pericoloso {
+        leggi_porta_u8(u16(1014))
+        leggi_porta_u8(u16(1014))
+        leggi_porta_u8(u16(1014))
+        leggi_porta_u8(u16(1014))
+    }
+}
+
+funzione aspetta_non_busy() -> u64 {
+    # 0 ok, 3 timeout, 4 assente (status 0x00/0xFF bus flottante)
+    attesa: u64 = u64(0)
+    mentre attesa < u64(1000000) {
+        reg_stato: u8 = stato_disco()
+        se reg_stato == u8(0) o reg_stato == u8(255) {
+            restituisci u64(4)
+        }
+        se reg_stato & u8(128) == u8(0) {
+            restituisci u64(0)
+        }
+        attesa = attesa + u64(1)
+    }
+    restituisci u64(3)
+}
+
+funzione aspetta_drq() -> u64 {
+    # 0 DRQ pronto, 3 timeout, 4 ERR/DF o assente
+    attesa: u64 = u64(0)
+    mentre attesa < u64(1000000) {
+        reg_stato: u8 = stato_disco()
+        se reg_stato == u8(0) o reg_stato == u8(255) {
+            restituisci u64(4)
+        }
+        se reg_stato & u8(128) == u8(0) {
+            se reg_stato & u8(33) != u8(0) {
+                pericoloso {
+                    errore_ata = u64(leggi_porta_u8(u16(497)))
+                }
+                restituisci u64(4)
+            }
+            se reg_stato & u8(8) != u8(0) {
+                restituisci u64(0)
+            }
+        }
+        attesa = attesa + u64(1)
+    }
+    restituisci u64(3)
+}
+
+funzione trasferisci_in() {
+    # 256 word dal data port al buffer del driver
+    pericoloso {
+        i: u64 = u64(0)
+        mentre i < u64(256) {
+            scrivi_volatile(puntatore[u16](base_disco + usize(i) * usize(2)), leggi_porta_u16(u16(496)))
+            i = i + u64(1)
+        }
+    }
+}
+
+funzione trasferisci_out() {
+    pericoloso {
+        i: u64 = u64(0)
+        mentre i < u64(256) {
+            scrivi_porta_u16(u16(496), leggi_volatile(puntatore[u16](base_disco + usize(i) * usize(2))))
+            i = i + u64(1)
+        }
+    }
+}
+
+funzione prepara_lba(lba: u64) {
+    pericoloso {
+        scrivi_porta_u8(u16(498), u8(1))
+        scrivi_porta_u8(u16(499), u8(lba))
+        scrivi_porta_u8(u16(500), u8(lba >> u64(8)))
+        scrivi_porta_u8(u16(501), u8(lba >> u64(16)))
+        scrivi_porta_u8(u16(502), u8(224) | u8(lba >> u64(24)))
+    }
+}
+
+pubblica funzione disco_inizializza() -> u64 {
+    se pronto_disco {
+        restituisci u64(0)
+    }
+    se in_handler_disco() {
+        restituisci u64(5)
+    }
+    pericoloso {
+        base_disco = inizio_heap() + usize(200704)
+        se base_disco + usize(512) > inizio_heap() + usize(262144) o base_disco + usize(512) > fine_heap() {
+            restituisci u64(1)
+        }
+        # nIEN: polling, IRQ14 mai generata dal dispositivo
+        scrivi_porta_u8(u16(1014), u8(2))
+        # seleziona master, modo LBA
+        scrivi_porta_u8(u16(502), u8(224))
+    }
+    ritardo_400ns()
+    risultato: u64 = aspetta_non_busy()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    # firma ATAPI: LBA mid/high != 0 dopo selezione = non ATA disco
+    pericoloso {
+        se leggi_porta_u8(u16(500)) != u8(0) o leggi_porta_u8(u16(501)) != u8(0) {
+            restituisci u64(4)
+        }
+        scrivi_porta_u8(u16(498), u8(0))
+        scrivi_porta_u8(u16(499), u8(0))
+        scrivi_porta_u8(u16(500), u8(0))
+        scrivi_porta_u8(u16(501), u8(0))
+        # IDENTIFY DEVICE
+        scrivi_porta_u8(u16(503), u8(236))
+    }
+    risultato = aspetta_drq()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    trasferisci_in()
+    # word 60..61: settori totali LBA28; 0 = dispositivo non valido
+    pericoloso {
+        settori_disco = u64(leggi_volatile(puntatore[u16](base_disco + usize(120)))) | u64(leggi_volatile(puntatore[u16](base_disco + usize(122)))) << u64(16)
+    }
+    se settori_disco == u64(0) {
+        restituisci u64(4)
+    }
+    pronto_disco = vero
+    restituisci u64(0)
+}
+
+pubblica funzione disco_settori() -> u64 {
+    restituisci settori_disco
+}
+
+pubblica funzione disco_errore_ata() -> u64 {
+    restituisci errore_ata
+}
+
+funzione valida_lba(lba: u64) -> u64 {
+    se pronto_disco == falso {
+        restituisci u64(1)
+    }
+    se in_handler_disco() {
+        restituisci u64(5)
+    }
+    se lba >= settori_disco o lba >= u64(268435456) {
+        restituisci u64(2)
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione disco_leggi(lba: u64) -> u64 {
+    # legge un settore nel buffer del driver (disco_byte per leggerlo)
+    risultato: u64 = valida_lba(lba)
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    risultato = aspetta_non_busy()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    prepara_lba(lba)
+    pericoloso {
+        # READ SECTORS
+        scrivi_porta_u8(u16(503), u8(32))
+    }
+    risultato = aspetta_drq()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    trasferisci_in()
+    restituisci u64(0)
+}
+
+pubblica funzione disco_scrivi(lba: u64) -> u64 {
+    # scrive il buffer del driver (disco_imposta_byte) sul settore,
+    # poi FLUSH CACHE: al ritorno il dato e sul supporto, non in cache
+    risultato: u64 = valida_lba(lba)
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    risultato = aspetta_non_busy()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    prepara_lba(lba)
+    pericoloso {
+        # WRITE SECTORS
+        scrivi_porta_u8(u16(503), u8(48))
+    }
+    risultato = aspetta_drq()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    trasferisci_out()
+    risultato = aspetta_non_busy()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    risultato = controllo_errore()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    pericoloso {
+        # FLUSH CACHE
+        scrivi_porta_u8(u16(503), u8(231))
+    }
+    risultato = aspetta_non_busy()
+    se risultato != u64(0) {
+        restituisci risultato
+    }
+    # revisione M6: FLUSH non supportato alza ERR con BSY=0, senza
+    # questo controllo la scrittura sembrerebbe riuscita in silenzio
+    restituisci controllo_errore()
+}
+
+funzione controllo_errore() -> u64 {
+    reg_stato: u8 = stato_disco()
+    se reg_stato & u8(33) != u8(0) {
+        pericoloso {
+            errore_ata = u64(leggi_porta_u8(u16(497)))
+        }
+        restituisci u64(4)
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione disco_byte(indice: u64) -> u64 {
+    # byte del buffer settore; indice fuori 0..511, non pronto o da
+    # handler (buffer in trasferimento: lettura strappata): 256
+    se pronto_disco == falso o indice >= u64(512) o in_handler_disco() {
+        restituisci u64(256)
+    }
+    pericoloso {
+        restituisci u64(leggi_volatile(puntatore[u8](base_disco + usize(indice))))
+    }
+    restituisci u64(256)
+}
+
+pubblica funzione disco_imposta_byte(indice: u64, valore: u64) -> u64 {
+    se pronto_disco == falso {
+        restituisci u64(1)
+    }
+    se in_handler_disco() {
+        restituisci u64(5)
+    }
+    se indice >= u64(512) o valore > u64(255) {
+        restituisci u64(2)
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_disco + usize(indice)), u8(valore))
+    }
+    restituisci u64(0)
+}

@@ -89,6 +89,10 @@ class Parser {
   istruzioneInterna() {
     const t = this.guarda();
     switch (t.tipo) {
+      case 'PERICOLOSO': {
+        this.avanza();
+        return this.nodo({ tipo: 'pericoloso', corpo: this.blocco() }, t);
+      }
       case 'SCRIVI': {
         this.avanza();
         const argomenti = [this.espressione()];
@@ -131,7 +135,7 @@ class Parser {
       case 'FUNZIONE': {
         this.avanza();
         const nome = this.aspetta('NOME', 'dopo "funzione" serve il nome').valore;
-        this.rifiutaGenerici(nome);
+    this.rifiutaGenerici(nome);
         this.aspetta('(', 'manca la parentesi aperta dopo il nome della funzione');
         const parametri = [];
         const leggiParametro = () => {
@@ -300,13 +304,14 @@ class Parser {
   // di struttura (p.eta = 21) o elemento (lista[0] = 9, diz["a"] = 1)
   espressioneOAssegna(t) {
     const expr = this.espressione();
-    if (['=', '+=', '-=', '*=', '/=', '%='].includes(this.guarda().tipo)) {
+    if (['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='].includes(this.guarda().tipo)) {
       const operatore = this.avanza().tipo;
       let radice = expr;
       while (radice.tipo === 'campo' || radice.tipo === 'indice')
         radice = radice.tipo === 'campo' ? radice.oggetto : radice.lista;
-      if (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome')
-        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...) o a un elemento (lista[0] = ...)', t.span);
+      const deref = expr.tipo === 'unaria' && expr.op === '*';
+      if (!deref && (!['nome', 'campo', 'indice'].includes(expr.tipo) || radice.tipo !== 'nome'))
+        throw new ErroreDante('puoi assegnare solo a una variabile, a un campo (p.eta = ...), a un elemento (lista[0] = ...) o, in un blocco pericoloso, a *puntatore', t.span);
       const valore = this.espressione();
       this.fineRiga();
       return this.nodo({
@@ -368,8 +373,15 @@ class Parser {
       return `forse ${this.tipo()}`;
     }
     if (this.accetta('NIENTE')) return 'niente';
-    const nome = this.aspetta('NOME',
+    const nomeGrezzo = this.aspetta('NOME',
       'serve un tipo: numero, testo, booleano, lista[...], dizionario[testo, numero], esito[numero], forse numero o il nome di una struttura/enumerazione').valore;
+    const nome = nomeGrezzo === 'bool' ? 'booleano' : nomeGrezzo;
+    if (nome === 'puntatore') {
+      this.aspetta('[', 'scrivi puntatore[u8], puntatore[u32]...');
+      const interno = this.tipo();
+      this.aspetta(']', 'manca la parentesi quadra chiusa nel tipo puntatore');
+      return `puntatore[${interno}]`;
+    }
     if (nome === 'lista' || nome === 'esito') {
       this.aspetta('[', nome === 'lista' ? 'scrivi lista[numero], lista[testo]...' : 'scrivi esito[numero], esito[testo]...');
       const interno = this.tipo();
@@ -413,8 +425,22 @@ class Parser {
     return sx;
   }
   confronto() {
-    let sx = this.addizione();
+    let sx = this.bitwise();
     while (['==', '!=', '>', '<', '>=', '<='].includes(this.guarda().tipo)) {
+      const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.addizione() }, op);
+    }
+    return sx;
+  }
+  bitwise() {
+    let sx = this.shift();
+    while (['&', '|', '^'].includes(this.guarda().tipo)) {
+      const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.shift() }, op);
+    }
+    return sx;
+  }
+  shift() {
+    let sx = this.addizione();
+    while (['<<', '>>'].includes(this.guarda().tipo)) {
       const op = this.avanza(); sx = this.nodo({ tipo: 'binaria', op: op.tipo, sx, dx: this.addizione() }, op);
     }
     return sx;
@@ -436,6 +462,8 @@ class Parser {
   unariaInterna() {
     const t = this.guarda();
     if (t.tipo === '-') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '-', expr: this.unaria() }, t); }
+    if (t.tipo === '*') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '*', expr: this.unaria() }, t); }
+    if (t.tipo === '~') { this.avanza(); return this.nodo({ tipo: 'unaria', op: '~', expr: this.unaria() }, t); }
     if (t.tipo === 'NON') { this.avanza(); return this.nodo({ tipo: 'unaria', op: 'non', expr: this.unaria() }, t); }
     if (t.tipo === 'PROVA') {
       this.avanza();
@@ -492,10 +520,35 @@ class Parser {
     const t = this.avanza();
     switch (t.tipo) {
       case 'NUMERO': case 'TESTO': return this.nodo({ tipo: 'letterale', valore: t.valore }, t);
+      case 'CARATTERE': return this.nodo({ tipo: 'letterale', valore: t.valore, carattere: true }, t);
       case 'VERO': return this.nodo({ tipo: 'letterale', valore: true }, t);
       case 'FALSO': return this.nodo({ tipo: 'letterale', valore: false }, t);
       case 'NIENTE': return this.nodo({ tipo: 'letterale', valore: null }, t);
-      case 'NOME': return this.nodo({ tipo: 'nome', nome: t.valore }, t);
+      case 'NOME': {
+        // dimensione_di(T)/allineamento_di(T): l'argomento è un tipo,
+        // anche puntatore[T] (F4: non è una conversione a puntatore)
+        if ((t.valore === 'dimensione_di' || t.valore === 'allineamento_di') &&
+            this.guarda().tipo === '(') {
+          this.avanza();
+          const tipoArg = this.tipo();
+          this.aspetta(')', 'manca la parentesi chiusa');
+          return this.nodo({ tipo: 'chiamata', nome: t.valore, oggetto: null,
+            variante: null,
+            argomenti: [this.nodo({ tipo: 'nome', nome: tipoArg }, t)],
+            argomentiNominati: [] }, t);
+        }
+        // puntatore[T](indirizzo): conversione esplicita systems
+        if (t.valore === 'puntatore' && this.guarda().tipo === '[') {
+          this.avanza();
+          const interno = this.tipo();
+          this.aspetta(']', 'manca la parentesi quadra chiusa in puntatore[...]');
+          this.aspetta('(', 'dopo puntatore[T] serve (indirizzo)');
+          const arg = this.espressione();
+          this.aspetta(')', 'manca la parentesi chiusa');
+          return this.nodo({ tipo: 'conversione_puntatore', tipoPuntatore: `puntatore[${interno}]`, expr: arg }, t);
+        }
+        return this.nodo({ tipo: 'nome', nome: t.valore }, t);
+      }
       case 'CHIEDI': {
         const domanda = this.guarda().tipo === 'TESTO' ? this.avanza().valore : '';
         return this.nodo({ tipo: 'chiedi', domanda }, t);
