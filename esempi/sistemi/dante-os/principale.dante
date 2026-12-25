@@ -1,19 +1,34 @@
-# Dante OS M14: kernel composto unico.
-# Scheduler cooperativo (slot 1 shell, slot 2 fondo) + timer PIT
+# Dante OS M11 (tooling/debug, docs/DEBUG.md) su base M10: kernel composto unico (M8 ring3 + M9 VFS/FAT32
+# + M10 shell completa/programmi da VFS, docs/DANTE_OS.md).
+# Scheduler PREEMPTIVE (slot 1 shell, 2 fondo dormiente, 3 busy che
+# non cede mai, 4 processo utente ring3 se modulo Multiboot
+# presente: la shell risponde lo stesso, quanto 2 tick) + PIT
 # 100 Hz (IRQ0) + tastiera PS/2 (IRQ1) + seriale COM1 RX a IRQ4 con
 # ring buffer + ramfs + shell su seriale. Input seriale reale: i
 # comandi arrivano da IRQ4, la shell li legge dal ring del driver.
-# Riga shell max 63 byte in heap (partizione 104 KiB + 256, dopo il
-# ring RX): oltre, errore e scarto fino a fine riga, mai overflow.
+# Riga shell max 63 byte in heap (dopo il ring RX): oltre, errore
+# e scarto fino a fine riga, mai overflow.
 # M5: memoria virtuale attiva allo boot (page table proprie, W^X,
 # guard page sotto stack boot e stack task, allocatore frame
 # componibile dal modulo memoria): overflow task = #PF sulla guard,
 # panic informato con CR2, non corruzione silenziosa.
-# Comandi: aiuto, elenco, crea NOME, scrivi NOME TESTO, leggi NOME,
-# tick, task, esci. Nomi ramfs 1-4 caratteri [a-z0-9].
+# Comandi: aiuto pulisci info memoria processi file/elenco
+# [PERCORSO], crea/scrivi/leggi/cancella/esegui PERCORSO, monta,
+# tick, task, utente, uccidi, riavvia, spegni, esci. Percorso:
+# nome nudo o /ram/NOME (ramfs 1-4 caratteri) o
+# /disco/[SUB/]FILE.EXT (FAT32 8.3, monta prima); crea
+# /disco/SUB/ crea una cartella (barra finale).
+# M10: esegui carica un programma utente DNTE da VFS in uno slot
+# ring3 libero (4 o 5, concorrenti, AS separati); info/memoria/
+# processi leggono intrinseci CPU/allocatore/scheduler veri;
+# riavvia = reset 8042 dopo sync VFS, spegni = sync + QEMU
+# isa-debug-exit (ACPI hardware reale NOT TESTED, dichiarato).
+# M8: utente = stato processo ring3, uccidi = terminazione da
+# shell (AS liberato); esci uccide anche i processi utente.
 # M6: driver modulari (docs/DRIVER.md) pit/pci/disco composti allo
-# boot con IF=0 e VM attiva; partizioni heap: tabella+stack 0..104
-# KiB, RX+riga 104..128 KiB, ramfs 128 KiB..197632, tabella PCI
+# boot con IF=0 e VM attiva; partizioni heap: tabella 0..64 KiB,
+# stack+guard 3 task 64..124 KiB, RX+riga 124..128 KiB, ramfs
+# 128 KiB..197632, tabella PCI
 # 197632..200704, buffer disco 200704..201216, bitmap 256 KiB.
 importa "seriale.dante"
 importa "tastiera.dante"
@@ -22,22 +37,194 @@ importa "memoria.dante"
 importa "pit.dante"
 importa "pci.dante"
 importa "disco.dante"
+importa "fat32.dante"
+importa "vfs.dante"
+importa "scheduler.dante"
+importa "processo.dante"
+importa "diagnostica.dante"
 
-tick: u64 = u64(0)
-corrente: u64 = u64(0)
-tabella: usize = usize(0)
 riga: usize = usize(0)
 ok: booleano = vero
 finito: booleano = falso
 battiti: u64 = u64(0)
+giri_busy: u64 = u64(0)
+panico_handler: booleano = falso
 
 funzione gestore_interrupt(vettore: u64) {
+    diagnostica_irq(vettore)
+    se vettore == u64(32) e panico_handler {
+        # sonda M11: fault kernel dentro handler IRQ0, il panic
+        # deve riportare task/tick/registri e fermarsi
+        panico_handler = falso
+        pericoloso {
+            x: u8 = leggi_volatile(puntatore[u8](usize(0)))
+            se x == u8(255) {
+                giri_busy = giri_busy + u64(1)
+            }
+        }
+    }
     se vettore == u64(32) {
-        tick = tick + u64(1)
+        scheduler_tick_irq()
     } altrimenti se vettore == u64(33) {
         tastiera_gestisci()
     } altrimenti se vettore == u64(36) {
         seriale_gestisci()
+    } altrimenti se vettore == u64(128) {
+        processo_gestisci_syscall()
+    }
+}
+
+funzione stampa_esadecimale(valore: u64) {
+    i: u64 = u64(16)
+    mentre i > u64(0) {
+        i = i - u64(1)
+        cifra: u64 = valore >> i * u64(4) & u64(15)
+        se cifra < u64(10) {
+            seriale_scrivi_byte(u8(48) + u8(cifra))
+        } altrimenti {
+            seriale_scrivi_byte(u8(87) + u8(cifra))
+        }
+    }
+}
+
+funzione stampa_nome_packed(valore: u64) {
+    i: u64 = u64(0)
+    mentre i < u64(8) {
+        c: u8 = u8(valore >> i * u64(8) & u64(255))
+        se c != u8(0) {
+            seriale_scrivi_byte(c)
+        }
+        i = i + u64(1)
+    }
+}
+
+funzione stampa_registro(basso: u32, alto: u32, lung: u64, indice: u64) {
+    # nome impacchettato con = finale, valore dal frame interrotto
+    stampa_packed(basso, alto, lung)
+    valore: u64 = u64(0)
+    pericoloso {
+        valore = campo_frame(indice)
+    }
+    stampa_esadecimale(valore)
+}
+
+funzione traccia_valida(indirizzo: u64) -> booleano {
+    # frame pointer accettato solo allineato, in dati/heap kernel
+    # mappato presente: mai dereferenziare un RBP ostile/corrotto
+    se indirizzo == u64(0) o indirizzo & u64(7) != u64(0) {
+        restituisci falso
+    }
+    dentro: booleano = falso
+    pericoloso {
+        dentro = indirizzo >= u64(inizio_dati()) e indirizzo + u64(16) <= u64(fine_dati())
+    }
+    se dentro == falso {
+        restituisci falso
+    }
+    restituisci pagina_presente(usize(indirizzo)) e pagina_presente(usize(indirizzo + u64(8)))
+}
+
+funzione gestore_eccezione(vettore: u64, codice: u64) {
+    diagnostica_irq(vettore)
+    se processo_fault(vettore, codice) {
+        diagnostica_log(u64(1), u64(7), vettore)
+    } altrimenti {
+        # M11 panic report stabile (docs/DEBUG.md): vettore/codice,
+        # CR2/RIP/RSP/RFLAGS, tutti i GPR, CS/SS, task, tick,
+        # simbolo ancora best-effort, traccia frame pointer validata
+        diagnostica_log(u64(2), u64(6), vettore)
+        pericoloso {
+            disabilita_interrupt()
+        }
+        stampa4('P', 'A', 'N', 'I')
+        stampa4('C', '-', u8(0), u8(0))
+        seriale_scrivi_u64(vettore)
+        seriale_scrivi_byte('-')
+        seriale_scrivi_u64(codice)
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x3d325243), u32(0x0), u64(4))
+        pericoloso {
+            stampa_esadecimale(leggi_cr2())
+        }
+        stampa_registro(u32(0x50495220), u32(0x3d), u64(5), u64(17))
+        stampa_registro(u32(0x50535220), u32(0x3d), u64(5), u64(20))
+        stampa_registro(u32(0x4c465220), u32(0x3d534741), u64(8), u64(19))
+        seriale_scrivi_byte('\n')
+        stampa_registro(u32(0x3d584152), u32(0x0), u64(4), u64(14))
+        stampa_registro(u32(0x58425220), u32(0x3d), u64(5), u64(13))
+        stampa_registro(u32(0x58435220), u32(0x3d), u64(5), u64(12))
+        stampa_registro(u32(0x58445220), u32(0x3d), u64(5), u64(11))
+        stampa_registro(u32(0x49535220), u32(0x3d), u64(5), u64(10))
+        stampa_registro(u32(0x49445220), u32(0x3d), u64(5), u64(9))
+        stampa_registro(u32(0x50425220), u32(0x3d), u64(5), u64(8))
+        seriale_scrivi_byte('\n')
+        stampa_registro(u32(0x3d3852), u32(0x0), u64(3), u64(7))
+        stampa_registro(u32(0x3d395220), u32(0x0), u64(4), u64(6))
+        stampa_registro(u32(0x30315220), u32(0x3d), u64(5), u64(5))
+        stampa_registro(u32(0x31315220), u32(0x3d), u64(5), u64(4))
+        stampa_registro(u32(0x32315220), u32(0x3d), u64(5), u64(3))
+        stampa_registro(u32(0x33315220), u32(0x3d), u64(5), u64(2))
+        stampa_registro(u32(0x34315220), u32(0x3d), u64(5), u64(1))
+        stampa_registro(u32(0x35315220), u32(0x3d), u64(5), u64(0))
+        stampa_registro(u32(0x3d534320), u32(0x0), u64(4), u64(18))
+        stampa_registro(u32(0x3d535320), u32(0x0), u64(4), u64(21))
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x6b736174), u32(0x20), u64(5))
+        seriale_scrivi_u64(scheduler_corrente())
+        stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+        seriale_scrivi_u64(scheduler_tick())
+        seriale_scrivi_byte('\n')
+        rip: u64 = u64(0)
+        rbp: u64 = u64(0)
+        pericoloso {
+            rip = campo_frame(u64(17))
+            rbp = campo_frame(u64(8))
+        }
+        stampa_packed(u32(0x626d6973), u32(0x206f6c6f), u64(8))
+        se diagnostica_risolvi(rip, u64(0)) == u64(0) {
+            stampa_packed(u32(0x6f6e6769), u32(0x6f74), u64(6))
+        } altrimenti {
+            stampa_nome_packed(diagnostica_risolvi(rip, u64(1)))
+            seriale_scrivi_byte('+')
+            seriale_scrivi_u64(diagnostica_risolvi(rip, u64(2)))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x63617274), u32(0x616963), u64(7))
+        trovati: u64 = u64(0)
+        passi: u64 = u64(0)
+        mentre passi < u64(8) e traccia_valida(rbp) {
+            ritorno: u64 = u64(0)
+            prossimo: u64 = u64(0)
+            pericoloso {
+                prossimo = leggi_volatile(puntatore[u64](usize(rbp)))
+                ritorno = leggi_volatile(puntatore[u64](usize(rbp + u64(8))))
+            }
+            in_testo: booleano = falso
+            pericoloso {
+                in_testo = ritorno >= u64(inizio_testo()) e ritorno < u64(fine_testo())
+            }
+            se in_testo == falso {
+                passi = u64(8)
+            } altrimenti {
+                seriale_scrivi_byte(' ')
+                stampa_esadecimale(ritorno)
+                trovati = trovati + u64(1)
+                se prossimo <= rbp {
+                    passi = u64(8)
+                } altrimenti {
+                    rbp = prossimo
+                    passi = passi + u64(1)
+                }
+            }
+        }
+        se trovati == u64(0) {
+            stampa_packed(u32(0x6f757620), u32(0xa6174), u64(7))
+        } altrimenti {
+            seriale_scrivi_byte('\n')
+        }
+        pericoloso {
+            mentre vero { }
+        }
     }
 }
 
@@ -74,59 +261,93 @@ funzione metti_byte_riga(indice: u64, valore: u8) {
     }
 }
 
-funzione e_aiuto(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(5) e byte_riga(inizio + u64(0)) == 'a' e byte_riga(inizio + u64(1)) == 'i' e byte_riga(inizio + u64(2)) == 'u' e byte_riga(inizio + u64(3)) == 't' e byte_riga(inizio + u64(4)) == 'o'
-}
-funzione e_elenco(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(6) e byte_riga(inizio + u64(0)) == 'e' e byte_riga(inizio + u64(1)) == 'l' e byte_riga(inizio + u64(2)) == 'e' e byte_riga(inizio + u64(3)) == 'n' e byte_riga(inizio + u64(4)) == 'c' e byte_riga(inizio + u64(5)) == 'o'
-}
-funzione e_crea(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 'c' e byte_riga(inizio + u64(1)) == 'r' e byte_riga(inizio + u64(2)) == 'e' e byte_riga(inizio + u64(3)) == 'a'
-}
-funzione e_scrivi(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(6) e byte_riga(inizio + u64(0)) == 's' e byte_riga(inizio + u64(1)) == 'c' e byte_riga(inizio + u64(2)) == 'r' e byte_riga(inizio + u64(3)) == 'i' e byte_riga(inizio + u64(4)) == 'v' e byte_riga(inizio + u64(5)) == 'i'
-}
-funzione e_leggi(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(5) e byte_riga(inizio + u64(0)) == 'l' e byte_riga(inizio + u64(1)) == 'e' e byte_riga(inizio + u64(2)) == 'g' e byte_riga(inizio + u64(3)) == 'g' e byte_riga(inizio + u64(4)) == 'i'
-}
-funzione e_tick(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 't' e byte_riga(inizio + u64(1)) == 'i' e byte_riga(inizio + u64(2)) == 'c' e byte_riga(inizio + u64(3)) == 'k'
-}
-funzione e_task(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 't' e byte_riga(inizio + u64(1)) == 'a' e byte_riga(inizio + u64(2)) == 's' e byte_riga(inizio + u64(3)) == 'k'
-}
-funzione e_esci(inizio: u64, lung: u64) -> booleano {
-    restituisci lung == u64(4) e byte_riga(inizio + u64(0)) == 'e' e byte_riga(inizio + u64(1)) == 's' e byte_riga(inizio + u64(2)) == 'c' e byte_riga(inizio + u64(3)) == 'i'
-}
-
-funzione nome_da_riga(inizio: u64, lung_riga: u64) -> u64 {
-    # token nome 1-4 caratteri [a-z0-9] impacchettato come ramfs_nome;
-    # 0 = non valido
-    se lung_riga < u64(1) o lung_riga > u64(4) {
-        restituisci u64(0)
+# M10: confronto parola generico (prima 12 funzioni e_* quasi
+# identiche): atteso impacchettato little-endian in due u32
+# (letterali 64-bit pieni >2^53 rifiutati dal compilatore).
+funzione confronta(inizio: u64, lung: u64, basso: u32, alto: u32, lung_attesa: u64) -> booleano {
+    se lung != lung_attesa {
+        restituisci falso
     }
-    nome: u64 = u64(0)
+    valore: u64 = u64(basso) | u64(alto) << u64(32)
     i: u64 = u64(0)
-    mentre i < lung_riga {
-        c: u8 = byte_riga(inizio + i)
-        se (c < 'a' o c > 'z') e (c < '0' o c > '9') {
-            restituisci u64(0)
+    mentre i < lung {
+        se byte_riga(inizio + i) != u8(valore >> i * u64(8) & u64(255)) {
+            restituisci falso
         }
-        nome = nome | u64(c) << i * u64(8)
         i = i + u64(1)
     }
-    restituisci nome
+    restituisci vero
 }
 
-funzione stampa_nome(nome: u64) {
+funzione stampa_packed(basso: u32, alto: u32, lung: u64) {
+    valore: u64 = u64(basso) | u64(alto) << u64(32)
     i: u64 = u64(0)
-    mentre i < u64(4) {
-        c: u8 = u8(nome >> i * u64(8) & u64(255))
-        se c != u8(0) {
+    mentre i < lung {
+        seriale_scrivi_byte(u8(valore >> i * u64(8) & u64(255)))
+        i = i + u64(1)
+    }
+}
+
+funzione stampa_token(inizio: u64, lung: u64) {
+    i: u64 = u64(0)
+    mentre i < lung {
+        seriale_scrivi_byte(byte_riga(inizio + i))
+        i = i + u64(1)
+    }
+}
+
+funzione risolvi_token(inizio: u64, lung: u64, ultimo_cartella: booleano) -> booleano {
+    i: u64 = u64(0)
+    mentre i < lung {
+        se vfs_percorso_imposta(i, u64(byte_riga(inizio + i))) == falso {
+            restituisci falso
+        }
+        i = i + u64(1)
+    }
+    restituisci vfs_risolvi_percorso(lung, ultimo_cartella) == u64(0)
+}
+
+funzione stampa_voce(montaggio: u64, nome1: u64, nome2: u64, tipo: u64) {
+    i: u64 = u64(0)
+    se montaggio == u64(0) {
+        mentre i < u64(4) {
+            c: u8 = u8(nome1 >> i * u64(8) & u64(255))
+            se c != u8(0) {
+                seriale_scrivi_byte(c)
+            }
+            i = i + u64(1)
+        }
+        restituisci
+    }
+    mentre i < u64(8) {
+        c: u8 = u8(nome1 >> i * u64(8) & u64(255))
+        se c != ' ' {
             seriale_scrivi_byte(c)
         }
         i = i + u64(1)
     }
+    se nome2 != u64(2105376) {
+        seriale_scrivi_byte('.')
+        i = u64(0)
+        mentre i < u64(3) {
+            c: u8 = u8(nome2 >> i * u64(8) & u64(255))
+            se c != ' ' {
+                seriale_scrivi_byte(c)
+            }
+            i = i + u64(1)
+        }
+    }
+    se tipo == u64(1) {
+        seriale_scrivi_byte('/')
+    }
+}
+
+funzione errore_semplice(p1: u8, p2: u8, p3: u8, p4: u8, p5: u8, p6: u8, p7: u8, p8: u8) {
+    stampa4('e', 'r', 'r', 'o')
+    stampa4('r', 'e', ':', ' ')
+    stampa4(p1, p2, p3, p4)
+    stampa4(p5, p6, p7, p8)
+    seriale_scrivi_byte('\n')
 }
 
 funzione errore_comando() {
@@ -156,6 +377,80 @@ funzione errore_argomenti() {
     stampa4('t', 'r', 'a', '\n')
 }
 
+
+funzione stampa_stato_task(stato: u64) {
+    se stato == u64(0) {
+        stampa_packed(u32(0x746f7576), u32(0x6f), u64(5))
+    } altrimenti se stato == u64(1) {
+        stampa_packed(u32(0x6e6f7270), u32(0x6f74), u64(6))
+    } altrimenti se stato == u64(2) {
+        stampa_packed(u32(0x63657365), u32(0x6f697a75), u64(8)); stampa_packed(u32(0x656e), u32(0x0), u64(2))
+    } altrimenti se stato == u64(3) {
+        stampa_packed(u32(0x6d726f64), u32(0x746e6569), u64(8)); stampa_packed(u32(0x65), u32(0x0), u64(1))
+    } altrimenti se stato == u64(4) {
+        stampa_packed(u32(0x636f6c62), u32(0x6f746163), u64(8))
+    } altrimenti {
+        stampa_packed(u32(0x696e6966), u32(0x6f74), u64(6))
+    }
+}
+
+funzione stampa_nome_slot(slot: u64) {
+    se slot == u64(0) {
+        stampa_packed(u32(0x656c6469), u32(0x0), u64(4))
+    } altrimenti se slot == u64(1) {
+        stampa_packed(u32(0x6c656873), u32(0x6c), u64(5))
+    } altrimenti se slot == u64(2) {
+        stampa_packed(u32(0x646e6f66), u32(0x6f), u64(5))
+    } altrimenti se slot == u64(3) {
+        stampa_packed(u32(0x79737562), u32(0x0), u64(4))
+    } altrimenti se slot == u64(4) {
+        stampa_packed(u32(0x6e657475), u32(0x6574), u64(6))
+    } altrimenti {
+        stampa_packed(u32(0x6e657475), u32(0x326574), u64(7))
+    }
+}
+
+funzione sistema_spegni() {
+    # sync VFS prima: se fallisce non spegnere (dati a rischio)
+    se vfs_sincronizza() != u64(0) {
+        errore_semplice('s', 'y', 'n', 'c', u8(0), u8(0), u8(0), u8(0))
+        restituisci
+    }
+    processo_uccidi(u64(4))
+    processo_uccidi(u64(5))
+    stampa_packed(u32(0x67657073), u32(0x656d696e), u64(8)); stampa_packed(u32(0xa6f746e), u32(0x0), u64(4))
+    pericoloso {
+        disabilita_interrupt()
+        # QEMU isa-debug-exit 0x501 valore 1 = exit 3 (prova
+        # distinta da esci=1); su hardware reale e un no-op e si
+        # resta in halt: spegnimento ACPI NOT TESTED dichiarato
+        scrivi_porta_u32(u16(1281), u32(1))
+        mentre vero { }
+    }
+}
+
+funzione sistema_riavvia() {
+    se vfs_sincronizza() != u64(0) {
+        errore_semplice('s', 'y', 'n', 'c', u8(0), u8(0), u8(0), u8(0))
+        restituisci
+    }
+    processo_uccidi(u64(4))
+    processo_uccidi(u64(5))
+    stampa_packed(u32(0x76616972), u32(0xa6f6976), u64(8))
+    pericoloso {
+        disabilita_interrupt()
+        # reset via controller tastiera 8042: aspetta buffer
+        # ingresso vuoto (bit1 porta 0x64, attesa limitata), poi
+        # comando 0xFE; QEMU riavvia davvero (banner+FS persistito)
+        attese: u64 = u64(0)
+        mentre attese < u64(100000) e leggi_porta_u8(u16(100)) & u8(2) != u8(0) {
+            attese = attese + u64(1)
+        }
+        scrivi_porta_u8(u16(100), u8(254))
+        mentre vero { }
+    }
+}
+
 funzione esegui_comando(lung_riga: u64) {
     inizio: u64 = salta_spazi(u64(0), lung_riga)
     parola: u64 = u64(0)
@@ -167,39 +462,161 @@ funzione esegui_comando(lung_riga: u64) {
     }
     fine_parola: u64 = inizio + parola
     senza_argomenti: booleano = salta_spazi(fine_parola, lung_riga) >= lung_riga
-    se e_aiuto(inizio, parola) {
+    se confronta(inizio, parola, u32(0x74756961), u32(0x6f), u64(5)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa4('c', 'o', 'm', 'a')
-        stampa4('n', 'd', 'i', ':')
-        stampa4(' ', 'a', 'i', 'u')
-        stampa4('t', 'o', ' ', 'e')
-        stampa4('l', 'e', 'n', 'c')
-        stampa4('o', ' ', 'c', 'r')
-        stampa4('e', 'a', ' ', 's')
-        stampa4('c', 'r', 'i', 'v')
-        stampa4('i', ' ', 'l', 'e')
-        stampa4('g', 'g', 'i', ' ')
-        stampa4('t', 'i', 'c', 'k')
-        stampa4(' ', 't', 'a', 's')
-        stampa4('k', ' ', 'e', 's')
-        stampa4('c', 'i', '\n', u8(0))
+        stampa_packed(u32(0x616d6f63), u32(0x3a69646e), u64(8))
+        stampa_packed(u32(0x75696120), u32(0x70206f74), u64(8))
+        stampa_packed(u32(0x73696c75), u32(0x69206963), u64(8))
+        stampa_packed(u32(0x206f666e), u32(0x6f6d656d), u64(8))
+        stampa_packed(u32(0x20616972), u32(0x636f7270), u64(8))
+        stampa_packed(u32(0x69737365), u32(0x6c696620), u64(8))
+        stampa_packed(u32(0x6c652065), u32(0x6f636e65), u64(8))
+        stampa_packed(u32(0x65726320), u32(0x63732061), u64(8))
+        stampa_packed(u32(0x69766972), u32(0x67656c20), u64(8))
+        stampa_packed(u32(0x63206967), u32(0x65636e61), u64(8))
+        stampa_packed(u32(0x20616c6c), u32(0x746e6f6d), u64(8))
+        stampa_packed(u32(0x73652061), u32(0x69756765), u64(8))
+        stampa_packed(u32(0x63697420), u32(0x6174206b), u64(8))
+        stampa_packed(u32(0x75206b73), u32(0x746e6574), u64(8))
+        stampa_packed(u32(0x63752065), u32(0x69646963), u64(8))
+        stampa_packed(u32(0x61697220), u32(0x61697676), u64(8))
+        stampa_packed(u32(0x65707320), u32(0x20696e67), u64(8))
+        stampa_packed(u32(0x69637365), u32(0x20), u64(5))
+        stampa_packed(u32(0x20676f6c), u32(0x20717269), u64(8)); stampa_packed(u32(0x706d7564), u32(0x6d697320), u64(8)); stampa_packed(u32(0x696c6f62), u32(0x61696420), u64(8)); stampa_packed(u32(0xa67), u32(0x0), u64(2))
         restituisci
     }
-    se e_tick(inizio, parola) {
+    se confronta(inizio, parola, u32(0x696c7570), u32(0x696373), u64(7)) {
+        # pulisci: sequenza ANSI vera sul terminale seriale
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        seriale_scrivi_byte(u8(27))
+        stampa4('[', '2', 'J', u8(27))
+        stampa4('[', 'H', u8(0), u8(0))
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x6f666e69), u32(0x0), u64(4)) {
+        # info: CPU/registri da intrinseci, contatori scheduler
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa_packed(u32(0x20757063), u32(0x2078616d), u64(8))
+        pericoloso {
+            seriale_scrivi_u64(u64(cpuid_eax(u32(0))))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x20307263), u32(0x0), u64(4))
+        pericoloso {
+            seriale_scrivi_u64(leggi_cr0())
+        }
+        stampa_packed(u32(0x33726320), u32(0x20), u64(5))
+        pericoloso {
+            seriale_scrivi_u64(leggi_cr3())
+        }
+        stampa_packed(u32(0x34726320), u32(0x20), u64(5))
+        pericoloso {
+            seriale_scrivi_u64(leggi_cr4())
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x6b636974), u32(0x20), u64(5))
+        seriale_scrivi_u64(scheduler_tick())
+        stampa_packed(u32(0x65727020), u32(0x74706d65), u64(8)); stampa_packed(u32(0x206e6f69), u32(0x0), u64(4))
+        seriale_scrivi_u64(scheduler_preemption())
+        stampa_packed(u32(0x69777320), u32(0x20686374), u64(8))
+        seriale_scrivi_u64(scheduler_switch())
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x6f6d656d), u32(0x616972), u64(7)) {
+        # memoria: allocatore fisico + VM del modulo memoria
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa_packed(u32(0x6d617266), u32(0x696c2065), u64(8)); stampa_packed(u32(0x69726562), u32(0x20), u64(5))
+        seriale_scrivi_u64(frame_liberi())
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x70616568), u32(0x74796220), u64(8)); stampa_packed(u32(0x2065), u32(0x0), u64(2))
+        pericoloso {
+            seriale_scrivi_u64(u64(fine_heap() - inizio_heap()))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x61206d76), u32(0x76697474), u64(8)); stampa_packed(u32(0x2061), u32(0x0), u64(2))
+        se memoria_attiva() {
+            seriale_scrivi_u64(u64(1))
+        } altrimenti {
+            seriale_scrivi_u64(u64(0))
+        }
+        stampa_packed(u32(0x20786e20), u32(0x0), u64(4))
+        se memoria_nx() {
+            seriale_scrivi_u64(u64(1))
+        } altrimenti {
+            seriale_scrivi_u64(u64(0))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x6d617266), u32(0x6f742065), u64(8)); stampa_packed(u32(0x696c6174), u32(0x20), u64(5))
+        seriale_scrivi_u64(memoria_statistica(u64(0)))
+        stampa_packed(u32(0x6c6c6120), u32(0x20636f), u64(7))
+        seriale_scrivi_u64(memoria_statistica(u64(1)))
+        stampa_packed(u32(0x62696c20), u32(0x20617265), u64(8))
+        seriale_scrivi_u64(memoria_statistica(u64(2)))
+        stampa_packed(u32(0x206e6920), u32(0x206f7375), u64(8))
+        seriale_scrivi_u64(memoria_statistica(u64(3)))
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x636f7270), u32(0x69737365), u64(8)) {
+        # processi: stato scheduler vero di ogni slot 0..5
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        slot: u64 = u64(0)
+        mentre slot <= u64(5) {
+            stampa_packed(u32(0x746f6c73), u32(0x20), u64(5))
+            seriale_scrivi_u64(slot)
+            seriale_scrivi_byte(' ')
+            stampa_nome_slot(slot)
+            seriale_scrivi_byte(' ')
+            stampa_stato_task(scheduler_stato(slot))
+            seriale_scrivi_byte('\n')
+            slot = slot + u64(1)
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x76616972), u32(0x616976), u64(7)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        sistema_riavvia()
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x67657073), u32(0x696e), u64(6)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        sistema_spegni()
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x6b636974), u32(0x0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
         stampa4('t', 'i', 'c', 'k')
         stampa4(' ', u8(0), u8(0), u8(0))
-        seriale_scrivi_u64(tick)
+        seriale_scrivi_u64(scheduler_tick())
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se e_task(inizio, parola) {
+    se confronta(inizio, parola, u32(0x6b736174), u32(0x0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -216,6 +633,17 @@ funzione esegui_comando(lung_riga: u64) {
         stampa4('t', 'i', ' ', u8(0))
         seriale_scrivi_u64(battiti)
         seriale_scrivi_byte('\n')
+        stampa4('t', 'a', 's', 'k')
+        stampa4(' ', 'b', 'u', 's')
+        stampa4('y', ' ', 'g', 'i')
+        stampa4('r', 'i', ' ', u8(0))
+        seriale_scrivi_u64(giri_busy)
+        seriale_scrivi_byte('\n')
+        stampa4('p', 'r', 'e', 'e')
+        stampa4('m', 'p', 't', 'i')
+        stampa4('o', 'n', ' ', u8(0))
+        seriale_scrivi_u64(scheduler_preemption())
+        seriale_scrivi_byte('\n')
         stampa4('t', 'a', 's', 't')
         stampa4('o', ' ', u8(0), u8(0))
         seriale_scrivi_u64(tastiera_ultimo())
@@ -226,36 +654,400 @@ funzione esegui_comando(lung_riga: u64) {
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se e_elenco(inizio, parola) {
+    se confronta(inizio, parola, u32(0x6e656c65), u32(0x6f63), u64(6)) o confronta(inizio, parola, u32(0x656c6966), u32(0x0), u64(4)) {
+        montaggio: u64 = u64(0)
+        cartella: u64 = u64(0)
         se senza_argomenti == falso {
-            errore_argomenti()
+            inizio_nome: u64 = salta_spazi(fine_parola, lung_riga)
+            fine_nome: u64 = inizio_nome
+            mentre fine_nome < lung_riga e byte_riga(fine_nome) != ' ' {
+                fine_nome = fine_nome + u64(1)
+            }
+            se salta_spazi(fine_nome, lung_riga) < lung_riga {
+                errore_argomenti()
+                restituisci
+            }
+            se risolvi_token(inizio_nome, fine_nome - inizio_nome, vero) == falso {
+                errore_semplice('e', 'l', 'e', 'n', 'c', 'o', u8(0), u8(0))
+                restituisci
+            }
+            montaggio = vfs_percorso_campo(u64(0))
+            cartella = vfs_percorso_campo(u64(5))
+        }
+        totale: u64 = vfs_conta(montaggio, cartella)
+        se vfs_ultimo_errore() != u64(0) {
+            errore_semplice('e', 'l', 'e', 'n', 'c', 'o', u8(0), u8(0))
             restituisci
         }
         i: u64 = u64(0)
-        mentre i < u64(16) {
-            nome: u64 = ramfs_voce_nome(i)
-            se nome != u64(0) {
-                stampa_nome(nome)
-                seriale_scrivi_byte(' ')
-                seriale_scrivi_u64(ramfs_voce_dimensione(i))
-                seriale_scrivi_byte('\n')
-            }
+        mentre i < totale {
+            nome1: u64 = vfs_voce_campo(montaggio, cartella, i, u64(0))
+            nome2: u64 = vfs_voce_campo(montaggio, cartella, i, u64(1))
+            dimensione: u64 = vfs_voce_campo(montaggio, cartella, i, u64(2))
+            tipo: u64 = vfs_voce_campo(montaggio, cartella, i, u64(3))
+            stampa_voce(montaggio, nome1, nome2, tipo)
+            seriale_scrivi_byte(' ')
+            seriale_scrivi_u64(dimensione)
+            seriale_scrivi_byte('\n')
             i = i + u64(1)
         }
         restituisci
     }
-    se e_esci(inizio, parola) {
+    se confronta(inizio, parola, u32(0x746e6f6d), u32(0x61), u64(5)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
+        codice_monta: u64 = vfs_monta(u64(1))
+        diagnostica_log(u64(0), u64(5), codice_monta)
+        se codice_monta == u64(0) {
+            stampa4('m', 'o', 'n', 't')
+            stampa4('a', 't', 'o', ' ')
+            stampa4('d', 'i', 's', 'c')
+            stampa4('o', '\n', u8(0), u8(0))
+        } altrimenti {
+            stampa4('e', 'r', 'r', 'o')
+            stampa4('r', 'e', ':', ' ')
+            stampa4('m', 'o', 'n', 't')
+            stampa4('a', ' ', u8(0), u8(0))
+            seriale_scrivi_u64(codice_monta)
+            seriale_scrivi_byte('\n')
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x6e657475), u32(0x6574), u64(6)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa4('u', 't', 'e', 'n')
+        stampa4('t', 'e', ' ', u8(0))
+        stato_u: u64 = processo_stato(u64(4))
+        se stato_u == u64(1) {
+            stampa4('a', 't', 't', 'i')
+            stampa4('v', 'o', '\n', u8(0))
+        } altrimenti se stato_u == u64(0) {
+            stampa4('a', 's', 's', 'e')
+            stampa4('n', 't', 'e', '\n')
+        } altrimenti {
+            stampa4('f', 'i', 'n', 'i')
+            stampa4('t', 'o', ' ', u8(0))
+            seriale_scrivi_u64(processo_codice(u64(4)))
+            seriale_scrivi_byte('\n')
+        }
+        se processo_stato(u64(5)) != u64(0) {
+            stampa_packed(u32(0x6e657475), u32(0x20326574), u64(8))
+            se processo_stato(u64(5)) == u64(1) {
+                stampa4('a', 't', 't', 'i')
+                stampa4('v', 'o', '\n', u8(0))
+            } altrimenti {
+                stampa4('f', 'i', 'n', 'i')
+                stampa4('t', 'o', ' ', u8(0))
+                seriale_scrivi_u64(processo_codice(u64(5)))
+                seriale_scrivi_byte('\n')
+            }
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x69636375), u32(0x6964), u64(6)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        frame_prima: u64 = frame_liberi()
+        posseduti: u64 = processo_frame(u64(4)) + processo_frame(u64(5))
+        ucciso4: booleano = processo_uccidi(u64(4))
+        ucciso5: booleano = processo_uccidi(u64(5))
+        se ucciso4 o ucciso5 {
+            diagnostica_log(u64(0), u64(4), posseduti)
+            stampa4('u', 'c', 'c', 'i')
+            stampa4('s', 'o', '\n', u8(0))
+            stampa_packed(u32(0x6b61656c), u32(0x20), u64(5))
+            liberati: u64 = u64(0)
+            se frame_liberi() > frame_prima {
+                liberati = frame_liberi() - frame_prima
+            }
+            se posseduti > liberati {
+                seriale_scrivi_u64(posseduti - liberati)
+            } altrimenti {
+                seriale_scrivi_u64(u64(0))
+            }
+            seriale_scrivi_byte('\n')
+        } altrimenti {
+            stampa4('e', 'r', 'r', 'o')
+            stampa4('r', 'e', ':', ' ')
+            stampa4('u', 'c', 'c', 'i')
+            stampa4('d', 'i', '\n', u8(0))
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x69637365), u32(0x0), u64(4)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        processo_uccidi(u64(4))
+        processo_uccidi(u64(5))
         stampa4('f', 'i', 'n', 'e')
         stampa4('\n', u8(0), u8(0), u8(0))
         finito = vero
         restituisci
     }
-    # comandi con nome: crea/scrivi/leggi NOME [TESTO]
-    se e_crea(inizio, parola) == falso e e_scrivi(inizio, parola) == falso e e_leggi(inizio, parola) == falso {
+
+    se confronta(inizio, parola, u32(0x676f6c), u32(0x0), u64(3)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa_packed(u32(0x20676f6c), u32(0x61746f74), u64(8)); stampa_packed(u32(0x20656c), u32(0x0), u64(3))
+        seriale_scrivi_u64(diagnostica_log_totale())
+        stampa_packed(u32(0x72657020), u32(0x206973), u64(7))
+        seriale_scrivi_u64(diagnostica_log_persi())
+        seriale_scrivi_byte('\n')
+        i: u64 = u64(0)
+        mentre i < diagnostica_log_conteggio() {
+            stampa_packed(u32(0x6576696c), u32(0x206f6c6c), u64(8))
+            seriale_scrivi_u64(diagnostica_log_campo(i, u64(0)))
+            stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+            seriale_scrivi_u64(diagnostica_log_campo(i, u64(1)))
+            stampa_packed(u32(0x646f6320), u32(0x20656369), u64(8))
+            seriale_scrivi_u64(diagnostica_log_campo(i, u64(2)))
+            stampa_packed(u32(0x6c617620), u32(0x2065726f), u64(8))
+            seriale_scrivi_u64(diagnostica_log_campo(i, u64(3)))
+            seriale_scrivi_byte('\n')
+            i = i + u64(1)
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x717269), u32(0x0), u64(3)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        v: u64 = u64(0)
+        mentre v <= u64(128) {
+            se v < u64(48) o v == u64(128) {
+                se diagnostica_irq_conteggio(v) > u64(0) {
+                    stampa_packed(u32(0x20717269), u32(0x0), u64(4))
+                    seriale_scrivi_u64(v)
+                    seriale_scrivi_byte(' ')
+                    seriale_scrivi_u64(diagnostica_irq_conteggio(v))
+                    seriale_scrivi_byte('\n')
+                }
+            }
+            v = v + u64(1)
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x626d6973), u32(0x696c6f), u64(7)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa_packed(u32(0x74736574), u32(0x206f), u64(6))
+        pericoloso {
+            stampa_esadecimale(u64(inizio_testo()))
+            seriale_scrivi_byte(' ')
+            stampa_esadecimale(u64(fine_testo()))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x69746164), u32(0x20), u64(5))
+        pericoloso {
+            stampa_esadecimale(u64(inizio_dati()))
+            seriale_scrivi_byte(' ')
+            stampa_esadecimale(u64(fine_dati()))
+        }
+        seriale_scrivi_byte('\n')
+        i: u64 = u64(0)
+        mentre i < diagnostica_ancore() {
+            stampa_packed(u32(0x6f636e61), u32(0x206172), u64(7))
+            stampa_nome_packed(diagnostica_ancora_campo(i, u64(1)))
+            seriale_scrivi_byte(' ')
+            stampa_esadecimale(diagnostica_ancora_campo(i, u64(0)))
+            seriale_scrivi_byte('\n')
+            i = i + u64(1)
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x67616964), u32(0x0), u64(4)) {
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        stampa_packed(u32(0x67616964), u32(0x74736f6e), u64(8)); stampa_packed(u32(0xa616369), u32(0x0), u64(4))
+        stampa_packed(u32(0x6d617266), u32(0x6f742065), u64(8)); stampa_packed(u32(0x696c6174), u32(0x20), u64(5))
+        seriale_scrivi_u64(memoria_statistica(u64(0)))
+        stampa_packed(u32(0x62696c20), u32(0x20697265), u64(8))
+        seriale_scrivi_u64(frame_liberi())
+        stampa_packed(u32(0x6c6c6120), u32(0x20636f), u64(7))
+        seriale_scrivi_u64(memoria_statistica(u64(1)))
+        stampa_packed(u32(0x62696c20), u32(0x20617265), u64(8))
+        seriale_scrivi_u64(memoria_statistica(u64(2)))
+        stampa_packed(u32(0x206e6920), u32(0x206f7375), u64(8))
+        seriale_scrivi_u64(memoria_statistica(u64(3)))
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x70616568), u32(0x74796220), u64(8)); stampa_packed(u32(0x2065), u32(0x0), u64(2))
+        pericoloso {
+            seriale_scrivi_u64(u64(fine_heap() - inizio_heap()))
+        }
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x69746c75), u32(0x73206f6d), u64(8)); stampa_packed(u32(0x63746977), u32(0x2068), u64(6))
+        seriale_scrivi_u64(scheduler_ultimo(u64(0)))
+        seriale_scrivi_byte(' ')
+        seriale_scrivi_u64(scheduler_ultimo(u64(1)))
+        stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+        seriale_scrivi_u64(scheduler_ultimo(u64(2)))
+        stampa_packed(u32(0x70697420), u32(0x206f), u64(6))
+        seriale_scrivi_u64(scheduler_ultimo(u64(3)))
+        seriale_scrivi_byte('\n')
+        slot: u64 = u64(0)
+        mentre slot <= u64(5) {
+            stampa_packed(u32(0x74697773), u32(0x206863), u64(7))
+            seriale_scrivi_u64(slot)
+            seriale_scrivi_byte(' ')
+            seriale_scrivi_u64(scheduler_switch_slot(slot))
+            seriale_scrivi_byte('\n')
+            slot = slot + u64(1)
+        }
+        stampa_packed(u32(0x6d617266), u32(0x74752065), u64(8)); stampa_packed(u32(0x65746e65), u32(0x20), u64(5))
+        seriale_scrivi_u64(processo_frame(u64(4)))
+        seriale_scrivi_byte(' ')
+        seriale_scrivi_u64(processo_frame(u64(5)))
+        seriale_scrivi_byte('\n')
+        stampa_packed(u32(0x20676f6c), u32(0x61746f74), u64(8)); stampa_packed(u32(0x20656c), u32(0x0), u64(3))
+        seriale_scrivi_u64(diagnostica_log_totale())
+        stampa_packed(u32(0x72657020), u32(0x206973), u64(7))
+        seriale_scrivi_u64(diagnostica_log_persi())
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x70676f6c), u32(0x61766f72), u64(8)) {
+        # sonda overflow ring: 40 voci debug codice 90 in un ring 32
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        i: u64 = u64(0)
+        mentre i < u64(40) {
+            diagnostica_log(u64(3), u64(90), i)
+            i = i + u64(1)
+        }
+        stampa_packed(u32(0x70676f6c), u32(0x61766f72), u64(8)); stampa_packed(u32(0xa303420), u32(0x0), u64(4))
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x696e6170), u32(0x6f63), u64(6)) {
+        # sonda panic kernel da shell: deref pagina nulla
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        pericoloso {
+            x: u8 = leggi_volatile(puntatore[u8](usize(0)))
+            se x == u8(255) {
+                giri_busy = giri_busy + u64(1)
+            }
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x696e6170), u32(0x686f63), u64(7)) {
+        # sonda panic in handler: arma il fault al prossimo IRQ0
+        se senza_argomenti == falso {
+            errore_argomenti()
+            restituisci
+        }
+        panico_handler = vero
+        stampa_packed(u32(0x696e6170), u32(0x20686f63), u64(8)); stampa_packed(u32(0x616d7261), u32(0xa6f74), u64(7))
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x706d7564), u32(0x0), u64(4)) {
+        # dump INDIRIZZO_ESADecimale LUNGHEZZA_DECIMALE, max 256,
+        # solo kernel mappato (diagnostica_dump_valido)
+        a: u64 = salta_spazi(fine_parola, lung_riga)
+        b: u64 = a
+        mentre b < lung_riga e byte_riga(b) != ' ' {
+            b = b + u64(1)
+        }
+        c: u64 = salta_spazi(b, lung_riga)
+        d: u64 = c
+        mentre d < lung_riga e byte_riga(d) != ' ' {
+            d = d + u64(1)
+        }
+        se a >= b o c >= d o salta_spazi(d, lung_riga) < lung_riga {
+            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x706d7564), u32(0xa), u64(5))
+            restituisci
+        }
+        indirizzo: u64 = u64(0)
+        valido: booleano = vero
+        i: u64 = a
+        se b - a > u64(2) e byte_riga(a) == '0' e byte_riga(a + u64(1)) == 'x' {
+            i = a + u64(2)
+        }
+        se i >= b o b - i > u64(12) {
+            valido = falso
+        }
+        mentre i < b e valido {
+            cifra: u64 = u64(16)
+            ch: u8 = byte_riga(i)
+            se ch >= '0' e ch <= '9' {
+                cifra = u64(ch - '0')
+            } altrimenti se ch >= 'a' e ch <= 'f' {
+                cifra = u64(ch - 'a') + u64(10)
+            } altrimenti se ch >= 'A' e ch <= 'F' {
+                cifra = u64(ch - 'A') + u64(10)
+            }
+            se cifra >= u64(16) {
+                valido = falso
+            } altrimenti {
+                indirizzo = indirizzo * u64(16) + cifra
+            }
+            i = i + u64(1)
+        }
+        lung_dump: u64 = u64(0)
+        j: u64 = c
+        mentre j < d e valido {
+            ch2: u8 = byte_riga(j)
+            se ch2 < '0' o ch2 > '9' o lung_dump > u64(100000) {
+                valido = falso
+            } altrimenti {
+                lung_dump = lung_dump * u64(10) + u64(ch2 - '0')
+            }
+            j = j + u64(1)
+        }
+        se valido == falso o diagnostica_dump_valido(indirizzo, lung_dump) == falso {
+            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x706d7564), u32(0xa), u64(5))
+            restituisci
+        }
+        stampa_packed(u32(0x706d7564), u32(0x20), u64(5))
+        stampa_esadecimale(indirizzo)
+        k: u64 = u64(0)
+        mentre k < lung_dump {
+            se k % u64(16) == u64(0) {
+                seriale_scrivi_byte('\n')
+            } altrimenti {
+                seriale_scrivi_byte(' ')
+            }
+            byte_dump: u8 = u8(0)
+            pericoloso {
+                byte_dump = leggi_volatile(puntatore[u8](usize(indirizzo + k)))
+            }
+            cifre: u64 = u64(2)
+            mentre cifre > u64(0) {
+                cifre = cifre - u64(1)
+                cifra_b: u64 = u64(byte_dump) >> cifre * u64(4) & u64(15)
+                se cifra_b < u64(10) {
+                    seriale_scrivi_byte(u8(48) + u8(cifra_b))
+                } altrimenti {
+                    seriale_scrivi_byte(u8(87) + u8(cifra_b))
+                }
+            }
+            k = k + u64(1)
+        }
+        seriale_scrivi_byte('\n')
+        restituisci
+    }
+
+    # comandi con percorso: crea/scrivi/leggi/cancella/esegui PERCORSO
+    se confronta(inizio, parola, u32(0x61657263), u32(0x0), u64(4)) == falso e confronta(inizio, parola, u32(0x69726373), u32(0x6976), u64(6)) == falso e confronta(inizio, parola, u32(0x6767656c), u32(0x69), u64(5)) == falso e confronta(inizio, parola, u32(0x636e6163), u32(0x616c6c65), u64(8)) == falso e confronta(inizio, parola, u32(0x67657365), u32(0x6975), u64(6)) == falso {
         errore_comando()
         restituisci
     }
@@ -273,8 +1065,7 @@ funzione esegui_comando(lung_riga: u64) {
     mentre fine_nome < lung_riga e byte_riga(fine_nome) != ' ' {
         fine_nome = fine_nome + u64(1)
     }
-    nome: u64 = nome_da_riga(inizio_nome, fine_nome - inizio_nome)
-    se nome == u64(0) {
+    se risolvi_token(inizio_nome, fine_nome - inizio_nome, falso) == falso {
         stampa4('e', 'r', 'r', 'o')
         stampa4('r', 'e', ':', ' ')
         stampa4('n', 'o', 'm', 'e')
@@ -283,49 +1074,112 @@ funzione esegui_comando(lung_riga: u64) {
         stampa4('i', 'd', 'o', '\n')
         restituisci
     }
-    se e_crea(inizio, parola) {
+    montaggio: u64 = vfs_percorso_campo(u64(0))
+    cartella: u64 = vfs_percorso_campo(u64(1))
+    nome1: u64 = vfs_percorso_campo(u64(2))
+    nome2: u64 = vfs_percorso_campo(u64(3))
+    se confronta(inizio, parola, u32(0x67657365), u32(0x6975), u64(6)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
         }
-        se ramfs_crea(nome) {
-            stampa4('c', 'r', 'e', 'a')
-            stampa4('t', 'o', ' ', u8(0))
-            stampa_nome(nome)
+        # slot utente libero 4 poi 5 (stack kernel heap fissi);
+        # entrambi attivi = errore 3 dichiarato, mai preemption
+        # forzata di un programma in corso
+        slot_esegui: u64 = u64(0)
+        base_esegui: usize = usize(0)
+        se processo_stato(u64(4)) != u64(1) {
+            slot_esegui = u64(4)
+            pericoloso {
+                base_esegui = inizio_heap() + usize(221184)
+            }
+        } altrimenti se processo_stato(u64(5)) != u64(1) {
+            slot_esegui = u64(5)
+            pericoloso {
+                base_esegui = inizio_heap() + usize(245760)
+            }
+        }
+        codice_esegui: u64 = u64(3)
+        se slot_esegui != u64(0) {
+            codice_esegui = processo_esegui_vfs(slot_esegui, base_esegui, montaggio, cartella, nome1, nome2)
+        }
+        diagnostica_log(u64(0), u64(3), codice_esegui)
+        se codice_esegui == u64(0) {
+            stampa_packed(u32(0x67657365), u32(0x6f746975), u64(8)); stampa_packed(u32(0x20), u32(0x0), u64(1))
+            stampa_token(inizio_nome, fine_nome - inizio_nome)
+            stampa_packed(u32(0x6f6c7320), u32(0x2074), u64(6))
+            seriale_scrivi_u64(slot_esegui)
             seriale_scrivi_byte('\n')
         } altrimenti {
-            stampa4('e', 'r', 'r', 'o')
-            stampa4('r', 'e', ':', ' ')
-            stampa4('c', 'r', 'e', 'a')
-            stampa4('\n', u8(0), u8(0), u8(0))
+            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x67657365), u32(0x206975), u64(7))
+            seriale_scrivi_u64(codice_esegui)
+            seriale_scrivi_byte('\n')
         }
         restituisci
     }
-    se e_leggi(inizio, parola) {
+    se confronta(inizio, parola, u32(0x61657263), u32(0x0), u64(4)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
         }
-        se ramfs_voce_nome(u64(0)) == u64(0) e ramfs_conta() == u64(0) {
-            ok = falso
+        codice_crea: u64 = u64(0)
+        se vfs_percorso_campo(u64(4)) == u64(1) e nome1 != u64(0) {
+            codice_crea = vfs_crea_cartella(montaggio, cartella, nome1, nome2)
+        } altrimenti {
+            codice_crea = vfs_crea(montaggio, cartella, nome1, nome2)
         }
-        dimensione: u64 = ramfs_dimensione(nome)
-        se dimensione == u64(0) e ramfs_esiste(nome) == falso {
-            stampa4('e', 'r', 'r', 'o')
-            stampa4('r', 'e', ':', ' ')
-            stampa4('l', 'e', 'g', 'g')
-            stampa4('i', '\n', u8(0), u8(0))
+        se codice_crea == u64(0) {
+            stampa4('c', 'r', 'e', 'a')
+            stampa4('t', 'o', ' ', u8(0))
+            stampa_token(inizio_nome, fine_nome - inizio_nome)
+            seriale_scrivi_byte('\n')
+        } altrimenti {
+            errore_semplice('c', 'r', 'e', 'a', u8(0), u8(0), u8(0), u8(0))
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x636e6163), u32(0x616c6c65), u64(8)) {
+        se salta_spazi(fine_nome, lung_riga) < lung_riga {
+            errore_argomenti()
             restituisci
+        }
+        se vfs_cancella(montaggio, cartella, nome1, nome2) == u64(0) {
+            stampa4('c', 'a', 'n', 'c')
+            stampa4('e', 'l', 'l', 'a')
+            stampa4('t', 'o', ' ', u8(0))
+            stampa_token(inizio_nome, fine_nome - inizio_nome)
+            seriale_scrivi_byte('\n')
+        } altrimenti {
+            errore_semplice('c', 'a', 'n', 'c', 'e', 'l', 'l', 'a')
+        }
+        restituisci
+    }
+    se confronta(inizio, parola, u32(0x6767656c), u32(0x69), u64(5)) {
+        se salta_spazi(fine_nome, lung_riga) < lung_riga {
+            errore_argomenti()
+            restituisci
+        }
+        se vfs_apri(montaggio, cartella, nome1, nome2) != u64(0) {
+            errore_semplice('l', 'e', 'g', 'g', 'i', u8(0), u8(0), u8(0))
+            restituisci
+        }
+        dimensione: u64 = vfs_dimensione_aperta()
+        se dimensione > u64(4096) {
+            dimensione = u64(4096)
         }
         i: u64 = u64(0)
         mentre i < dimensione {
-            seriale_scrivi_byte(ramfs_leggi(nome, i))
+            valore: u64 = vfs_leggi_byte(i)
+            se valore < u64(256) {
+                seriale_scrivi_byte(u8(valore))
+            }
             i = i + u64(1)
         }
+        vfs_chiudi()
         seriale_scrivi_byte('\n')
         restituisci
     }
-    # scrivi NOME TESTO: sostituisce il contenuto
+    # scrivi PERCORSO TESTO: sostituisce il contenuto (file deve esistere)
     se fine_nome >= lung_riga {
         stampa4('e', 'r', 'r', 'o')
         stampa4('r', 'e', ':', ' ')
@@ -336,26 +1190,27 @@ funzione esegui_comando(lung_riga: u64) {
         restituisci
     }
     inizio_contenuto: u64 = salta_spazi(fine_nome, lung_riga)
-    se ramfs_esiste(nome) == falso {
-        stampa4('e', 'r', 'r', 'o')
-        stampa4('r', 'e', ':', ' ')
-        stampa4('s', 'c', 'r', 'i')
-        stampa4('v', 'i', '\n', u8(0))
+    se vfs_cerca_campo(montaggio, cartella, nome1, nome2, u64(3)) != u64(0) {
+        errore_semplice('s', 'c', 'r', 'i', 'v', 'i', u8(0), u8(0))
+        restituisci
+    }
+    se vfs_tronca(montaggio, cartella, nome1, nome2) != u64(0) o vfs_apri(montaggio, cartella, nome1, nome2) != u64(0) {
+        errore_semplice('s', 'c', 'r', 'i', 'v', 'i', u8(0), u8(0))
         restituisci
     }
     i: u64 = inizio_contenuto
     mentre i < lung_riga {
-        se ramfs_scrivi(nome, i - inizio_contenuto, byte_riga(i)) == falso {
+        se vfs_scrivi_byte(i - inizio_contenuto, u64(byte_riga(i))) != u64(0) {
             ok = falso
         }
         i = i + u64(1)
     }
-    se ramfs_tronca(nome, lung_riga - inizio_contenuto) == falso {
+    se vfs_chiudi() != u64(0) {
         ok = falso
     }
     stampa4('s', 'c', 'r', 'i')
     stampa4('t', 't', 'o', ' ')
-    stampa_nome(nome)
+    stampa_token(inizio_nome, fine_nome - inizio_nome)
     seriale_scrivi_byte(' ')
     seriale_scrivi_u64(lung_riga - inizio_contenuto)
     seriale_scrivi_byte('\n')
@@ -444,167 +1299,31 @@ funzione task_fondo() {
     }
 }
 
-funzione leggi_campo(slot: u64, offset: usize) -> usize {
-    pericoloso {
-        restituisci leggi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset))
-    }
-    restituisci usize(0)
-}
-
-funzione scrivi_campo(slot: u64, offset: usize, valore: usize) {
-    pericoloso {
-        scrivi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset), valore)
-    }
-}
-
-funzione stato(slot: u64) -> usize {
-    restituisci leggi_campo(slot, usize(8))
-}
-
-funzione sveglia_scaduti() {
-    i: u64 = u64(1)
-    mentre i <= u64(2) {
-        se stato(i) == usize(2) e tick >= u64(leggi_campo(i, usize(16))) {
-            scrivi_campo(i, usize(8), usize(1))
-        }
-        i = i + u64(1)
-    }
-}
-
-funzione prossimo_pronto() -> u64 {
-    k: u64 = u64(1)
-    mentre k <= u64(3) {
-        candidato: u64 = (corrente + k) % u64(3)
-        se candidato != u64(0) e stato(candidato) == usize(1) {
-            restituisci candidato
-        }
-        k = k + u64(1)
-    }
-    restituisci u64(0)
-}
-
-funzione controlla_canarino(slot: u64) {
-    se slot != u64(0) {
-        pericoloso {
-            base: usize = leggi_campo(slot, usize(24))
-            se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
-                # K01: stack corrotto, stampa e ferma
-                ok = falso
-                stampa4('P', 'A', 'N', 'I')
-                stampa4('C', '-', 'C', 'A')
-                stampa4('N', 'A', 'R', 'I')
-                stampa4('N', 'O', '\n', u8(0))
-                disabilita_interrupt()
-                mentre vero { }
-            }
-        }
-    }
-}
-
-funzione cambia_a(prossimo: u64) {
-    vecchio: u64 = corrente
-    corrente = prossimo
-    pericoloso {
-        cambia_contesto(puntatore[usize](tabella + usize(vecchio) * usize(32)), leggi_campo(prossimo, usize(0)))
+funzione task_busy() {
+    # M7: non cede e non dorme mai; solo la preemption IRQ0 lo
+    # sospende, la shell deve rispondere lo stesso (prova transcript)
+    mentre finito == falso {
+        giri_busy = giri_busy + u64(1)
     }
 }
 
 funzione cedi() {
-    prima: booleano = falso
-    pericoloso {
-        se in_handler() {
-            stampa4('P', 'A', 'N', 'I')
-            stampa4('C', '-', 'H', 'A')
-            stampa4('N', 'D', 'L', 'E')
-            stampa4('R', '\n', u8(0), u8(0))
-            disabilita_interrupt()
-            mentre vero { }
-        }
-        prima = leggi_flag_interrupt()
-        disabilita_interrupt()
-    }
-    controlla_canarino(corrente)
-    sveglia_scaduti()
-    prossimo: u64 = prossimo_pronto()
-    se prossimo != corrente {
-        cambia_a(prossimo)
-    }
-    pericoloso {
-        se prima {
-            abilita_interrupt()
-        } altrimenti {
-            disabilita_interrupt()
-        }
-    }
+    scheduler_cedi()
 }
 
 funzione dormi(tick_attesa: u64) {
-    # K04: solo da task, mai da handler (EOI pendente)
-    se corrente == u64(0) {
-        restituisci
-    }
-    pericoloso {
-        se in_handler() {
-            restituisci
-        }
-    }
-    prima: booleano = falso
-    pericoloso {
-        prima = leggi_flag_interrupt()
-        disabilita_interrupt()
-    }
-    scrivi_campo(corrente, usize(16), usize(tick + tick_attesa))
-    scrivi_campo(corrente, usize(8), usize(2))
-    cedi()
-    pericoloso {
-        se prima {
-            abilita_interrupt()
-        }
-    }
+    scheduler_dormi(tick_attesa)
 }
 
 funzione task_fine() {
-    controlla_canarino(corrente)
-    scrivi_campo(corrente, usize(8), usize(3))
-    mentre vero {
-        cedi()
-    }
-}
-
-funzione crea_task(slot: u64, ingresso: usize) {
-    se slot < u64(1) o slot > u64(2) {
-        ok = falso
-        restituisci
-    }
-    pericoloso {
-        # stack 16 KiB con guard page 4 KiB sotto (scollegata in avvio)
-        se inizio_heap() + usize(65536) + usize(slot) * usize(20480) > fine_heap() {
-            ok = falso
-            restituisci
-        }
-        base: usize = inizio_heap() + usize(69632) + usize(slot - u64(1)) * usize(20480)
-        cima: usize = base + usize(16384)
-        scrivi_volatile(puntatore[usize](base), usize(12648430))
-        # Frame iniziale per cambia_contesto, verso l'alto:
-        # r15 r14 r13 r12 rbx rbp rflags(IF=1) ingresso ritorno(task_fine)
-        rsp: usize = cima - usize(72)
-        i: usize = usize(0)
-        mentre i < usize(48) {
-            scrivi_volatile(puntatore[usize](rsp + i), usize(0))
-            i = i + usize(8)
-        }
-        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(514))
-        scrivi_volatile(puntatore[usize](rsp + usize(56)), ingresso)
-        scrivi_volatile(puntatore[usize](rsp + usize(64)), trampolino_fine())
-        scrivi_campo(slot, usize(0), rsp)
-        scrivi_campo(slot, usize(8), usize(1))
-        scrivi_campo(slot, usize(16), usize(0))
-        scrivi_campo(slot, usize(24), base)
-    }
+    scheduler_task_fine()
 }
 
 funzione avvio() {
-    ramfs_inizializza()
+    se diagnostica_inizializza() == falso {
+        ok = falso
+    }
+    vfs_inizializza()
     nota: u64 = ramfs_nome('n', 'o', 't', 'a')
     log: u64 = ramfs_nome('l', 'o', 'g', u8(0))
     se ramfs_crea(nota) == falso o ramfs_crea(log) == falso {
@@ -617,23 +1336,45 @@ funzione avvio() {
         ok = falso
     }
     pericoloso {
-        tabella = inizio_heap()
-        riga = inizio_heap() + usize(106752)
-        # K02/M5 layout assert partizioni: tabella 0..64KiB, stack
-        # task+guard 64..104KiB, RX+riga 104..128KiB, ramfs 128KiB,
-        # bitmap allocatore 256KiB (moduli verificano i loro confini)
-        se tabella + usize(106496) > fine_heap() o riga + usize(64) > inizio_heap() + usize(131072) {
+        riga = inizio_heap() + usize(127232)
+        # K02/M5/M7 layout: tabella 0..64KiB, stack+guard 3 task
+        # 64..124KiB, RX 124KiB, riga 127232, ramfs 128KiB, bitmap
+        # allocatore 256KiB (moduli verificano i loro confini)
+        se inizio_heap() + usize(126976) > fine_heap() o riga + usize(64) > inizio_heap() + usize(131072) {
+            ok = falso
+        }
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(69632), usize(20480), usize(16384), u64(5)) == falso {
+            ok = falso
+        }
+        se scheduler_quanto_imposta(u64(2)) == falso {
             ok = falso
         }
         carica_idt()
         se memoria_inizializza() == falso {
             ok = falso
         }
+        scheduler_imposta_cr3_kernel(leggi_cr3())
+        scheduler_stack_idle(guardia_stack() + usize(69632))
         # guard page sotto gli stack task (base-4096 per slot)
         se scollega_guardia(inizio_heap() + usize(65536)) == falso {
             ok = falso
         }
         se scollega_guardia(inizio_heap() + usize(86016)) == falso {
+            ok = falso
+        }
+        se scollega_guardia(inizio_heap() + usize(106496)) == falso {
+            ok = falso
+        }
+        # M8/M10: guard stack kernel processi utente slot 4
+        # (base 221184) e slot 5 (base 245760, cima 262144 =
+        # bitmap allocatore: confine esatto dichiarato)
+        se scollega_guardia(inizio_heap() + usize(217088)) == falso {
+            ok = falso
+        }
+        se scollega_guardia(inizio_heap() + usize(241664)) == falso {
+            ok = falso
+        }
+        se processo_inizializza(inizio_heap() + usize(237568)) == falso {
             ok = falso
         }
         rimappa_pic()
@@ -646,43 +1387,69 @@ funzione avvio() {
         se codice_disco != u64(0) e codice_disco != u64(4) {
             ok = falso
         }
+        # M9: mount FAT32 automatico se disco presente (BPB
+        # corrotto = resta non montato, shell monta riprova e
+        # mostra il codice); assenza disco dichiarata da monta
+        se codice_disco == u64(0) {
+            vfs_monta(u64(1))
+        }
         se pit_inizializza(u64(11932)) != u64(0) {
             ok = falso
         }
         smaschera_irq(u8(0))
         smaschera_irq(u8(1))
         smaschera_irq(u8(4))
-        crea_task(u64(1), indirizzo_funzione(task_shell))
-        crea_task(u64(2), indirizzo_funzione(task_fondo))
-        abilita_interrupt()
+        # M11 ancore simboli: indirizzi veri funzioni task/sistema
+        se diagnostica_ancora(u64(0x6c6c656873), indirizzo_funzione(task_shell)) == falso {
+            ok = falso
+        }
+        se diagnostica_ancora(u64(0x6f646e6f66), indirizzo_funzione(task_fondo)) == falso {
+            ok = falso
+        }
+        se diagnostica_ancora(u64(0x79737562), indirizzo_funzione(task_busy)) == falso {
+            ok = falso
+        }
+        se diagnostica_ancora(u64(0x696e67657073), indirizzo_funzione(sistema_spegni)) == falso {
+            ok = falso
+        }
+        se diagnostica_ancora(u64(0x76616972) | u64(0x616976) << u64(32), indirizzo_funzione(sistema_riavvia)) == falso {
+            ok = falso
+        }
+        se diagnostica_ancora(u64(0x74706d6f7270), indirizzo_funzione(prompt)) == falso {
+            ok = falso
+        }
+        diagnostica_log(u64(0), u64(1), u64(11))
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_shell)) == falso {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(2), indirizzo_funzione(task_fondo)) == falso {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(3), indirizzo_funzione(task_busy)) == falso {
+            ok = falso
+        }
+        # M8: processo utente solo se modulo presente, assenza
+        # dichiarata dal comando shell utente, mai simulato
+        se processo_modulo_presente() {
+            se processo_crea(u64(4), inizio_heap() + usize(221184)) == falso {
+                ok = falso
+            }
+        }
     }
+    # banner prima di sti: con preemption la shell partirebbe al
+    # primo tick da idle e il prompt precederebbe il banner
     stampa4('D', 'a', 'n', 't')
     stampa4('e', ' ', 'O', 'S')
-    stampa4(' ', 'M', '1', '4')
+    stampa4(' ', 'M', '1', '1')
     stampa4('\n', u8(0), u8(0), u8(0))
-    mentre stato(u64(1)) != usize(3) o stato(u64(2)) != usize(3) {
-        pericoloso {
-            disabilita_interrupt()
-        }
-        sveglia_scaduti()
-        prossimo: u64 = prossimo_pronto()
-        se prossimo != u64(0) {
-            cambia_a(prossimo)
-            pericoloso {
-                abilita_interrupt()
-            }
-        } altrimenti {
-            prima: u64 = tick
-            pericoloso {
-                abilita_interrupt()
-            }
-            mentre tick == prima { }
-        }
+    pericoloso {
+        abilita_interrupt()
     }
+    scheduler_attendi()
     pericoloso {
         disabilita_interrupt()
     }
-    se ok e finito {
+    se ok e finito e scheduler_preemption() > u64(0) e giri_busy > u64(0) {
         stampa4('D', 'A', 'N', 'T')
         stampa4('E', '-', 'O', 'S')
         stampa4('-', 'O', 'K', '\n')

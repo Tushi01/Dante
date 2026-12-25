@@ -2654,10 +2654,13 @@ const NOMI_RISERVATI = new Set([
   'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
   'fine_heap', 'cambia_contesto', 'indirizzo_funzione',
   'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
@@ -4255,17 +4258,38 @@ class ControlloreTipi {
       expr.conversioneBassa = expr.nome;
       return expr.nome;
     }
+    if (['syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+        'leggi_byte_utente'].includes(expr.nome)) {
+      // M8: ABI utente sicura, niente blocco pericoloso: la syscall
+      // int 0x80 e il buffer utente sono l'interfaccia ring3, il
+      // kernel valida tutto. Fuori da un processo utente (kernel o
+      // interprete) non sono simulati: errore dichiarato altrove.
+      const tipiU = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
+      const vuoleU = (attesi) => {
+        if (tipiU.length !== attesi.length ||
+            attesi.some((a, i) => tipiU[i] !== a))
+          this.errore(`"${expr.nome}" vuole (${attesi.join(', ')}), hai dato (${tipiU.map((t) => this.mostraTipo(t)).join(', ')})`, expr);
+      };
+      if (expr.nome === 'syscall_utente') {
+        vuoleU(['u64', 'u64', 'u64', 'u64']); return 'u64';
+      }
+      if (expr.nome === 'memoria_utente') { vuoleU([]); return 'usize'; }
+      if (expr.nome === 'scrivi_byte_utente') {
+        vuoleU(['u64', 'u8']); return 'booleano';
+      }
+      vuoleU(['u64']); return 'u64';
+    }
     if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
         'maschera_irq', 'info_multiboot', 'magic_multiboot',
         'inizio_heap', 'fine_heap', 'cambia_contesto',
         'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-        'trampolino_fine',
+        'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo'].includes(expr.nome)) {
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0'].includes(expr.nome)) {
       if (!contesto.pericoloso)
         this.errore(`"${expr.nome}" è un intrinseco hardware pericoloso: mettilo in un blocco pericoloso { ... }`, expr);
       // indirizzo_funzione prende un nome nudo: non è un'espressione.
@@ -4296,7 +4320,14 @@ class ControlloreTipi {
       if (expr.nome === 'leggi_flag_interrupt' || expr.nome === 'in_handler') {
         vuole(0, []); return 'booleano';
       }
-      if (expr.nome === 'trampolino_fine') { vuole(0, []); return 'usize'; }
+      if (expr.nome === 'trampolino_fine' || expr.nome === 'frame_interrotto') {
+        vuole(0, []); return 'usize';
+      }
+      if (expr.nome === 'cambia_stack_interrotto') {
+        vuole(1, ['usize']); return 'booleano';
+      }
+      // M11: campo del frame interrotto (0..21, docs/DEBUG.md)
+      if (expr.nome === 'campo_frame') { vuole(1, ['u64']); return 'u64'; }
       // M4/M5: registri controllo tipizzati, CPUID, NX, TLB, confini ELF
       if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(expr.nome)) {
         vuole(0, []); return 'u64';
@@ -4310,6 +4341,8 @@ class ControlloreTipi {
       if (['inizio_testo', 'fine_testo', 'inizio_dati', 'fine_dati',
           'guardia_stack'].includes(expr.nome)) { vuole(0, []); return 'usize'; }
       if (expr.nome === 'chiama_indirizzo') { vuole(1, ['usize']); return 'niente'; }
+      if (expr.nome === 'imposta_rsp0') { vuole(1, ['u64']); return 'niente'; }
+      if (expr.nome === 'leggi_rsp0') { vuole(0, []); return 'u64'; }
       if (expr.nome === 'cambia_contesto') {
         vuole(2, ['puntatore[usize]', 'usize']); return 'niente';
       }
@@ -5315,11 +5348,13 @@ class Interprete {
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
   'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-  'trampolino_fine',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo'].includes(expr.nome))
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(expr.nome))
       throw new ErroreDante(`"${expr.nome}" è un intrinseco hardware: richiede il profilo freestanding (--target x86_64-none), non l'interprete`, expr.span);
     if (expr.nome === 'dimensione_di' || expr.nome === 'allineamento_di') {
       const layout = layoutTipo(expr.tipoArgomento, this.definizioni);
@@ -6238,11 +6273,13 @@ function generaIR(sorgente, nomeFile, opzioni = {}) {
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
   'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-  'trampolino_fine',
+  'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo'].includes(v.nome) ||
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'].includes(v.nome) ||
         (typeof v.tipoInferito === 'string' &&
           /^(u8|u16|u32|u64|i8|i16|i32|i64|usize|isize|puntatore\[)/.test(v.tipoInferito)))
       return v;
@@ -10876,10 +10913,16 @@ const INTRINSECI = ['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16',
   'smaschera_irq', 'maschera_irq', 'info_multiboot',
   'magic_multiboot', 'inizio_heap', 'fine_heap', 'cambia_contesto',
   'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo'];
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente'];
+// M8: intrinseci ABI utente, leciti fuori da pericoloso (ring3).
+const INTRINSECI_UTENTE = ['syscall_utente', 'memoria_utente',
+  'scrivi_byte_utente', 'leggi_byte_utente'];
 const ARITA_INTRINSECI = { leggi_porta_u8: 1, scrivi_porta_u8: 2,
   leggi_porta_u16: 1, scrivi_porta_u16: 2,
   leggi_porta_u32: 1, scrivi_porta_u32: 2, leggi_volatile: 1,
@@ -10888,10 +10931,13 @@ const ARITA_INTRINSECI = { leggi_porta_u8: 1, scrivi_porta_u8: 2,
   maschera_irq: 1, info_multiboot: 0, magic_multiboot: 0,
   inizio_heap: 0, fine_heap: 0, cambia_contesto: 2,
   leggi_flag_interrupt: 0, in_handler: 0, trampolino_fine: 0,
+  frame_interrotto: 0, campo_frame: 1, cambia_stack_interrotto: 1,
   leggi_cr0: 0, leggi_cr2: 0, leggi_cr3: 0, leggi_cr4: 0, scrivi_cr3: 1,
   invalida_tlb: 1, abilita_nx: 0, cpuid_eax: 1, cpuid_edx: 1, cpuid_ecx: 1,
   inizio_testo: 0, fine_testo: 0, inizio_dati: 0, fine_dati: 0,
-  guardia_stack: 0, chiama_indirizzo: 1 };
+  guardia_stack: 0, chiama_indirizzo: 1, imposta_rsp0: 1,
+  leggi_rsp0: 0, syscall_utente: 4, memoria_utente: 0,
+  scrivi_byte_utente: 2, leggi_byte_utente: 1 };
 
 class Abbassatore {
   constructor(definizioni) {
@@ -11205,12 +11251,15 @@ function generaIRSystems(sorgente, nomeFile) {
 // solo in ciclo, ritorni coerenti, firme handler/task_fine, pericoloso
 // sugli intrinseci/deref, dimensione ricalcolata. IR a mano incoerente
 // = rifiuto, sempre.
-function verificaIRSystems(ir) {
+function verificaIRSystemsInterna(ir) {
   const errore = (m) => { throw new ErroreDante(`IR systems non valida: ${m}`); };
   if (!ir || ir.target !== TARGET.nome) errore('target mancante o sconosciuto');
   if (!Array.isArray(ir.funzioni) || !Array.isArray(ir.globali))
     errore('funzioni/globali devono essere liste');
   const NOME_OK = /^[\p{L}_][\p{L}\p{M}\p{N}_]*(\.[\p{L}_][\p{L}\p{M}\p{N}_]*)*$/u;
+  // M12 fuzz IR ostile: niente coercizione regex su non-stringhe
+  // (true -> "true" passava e crashava il generatore C).
+  const nomeOk = (n) => typeof n === 'string' && NOME_OK.test(n);
   const tipoOk = (t) => eBasso(t) || t === 'booleano' || t === 'niente' ||
     (ePuntatore(t) && tipoOk(dentroPuntatore(t)));
   const inRange = (tipo, valore) => {
@@ -11222,13 +11271,15 @@ function verificaIRSystems(ir) {
       : v >= 0n && v < (1n << BigInt(bit));
   };
   // strutture per dimensione_di: definizioni nell'IR, layout ricalcolato
+  if (ir.strutture !== undefined && !Array.isArray(ir.strutture))
+    errore('strutture deve essere una lista');
   const strutture = new Map();
   for (const s of ir.strutture || []) {
-    if (!s || !NOME_OK.test(s.nome || '') || strutture.has(s.nome) ||
+    if (!s || !nomeOk(s.nome) || strutture.has(s.nome) ||
         !Array.isArray(s.campi) || !s.campi.length)
       errore(`struttura malformata: ${s && s.nome}`);
     for (const c of s.campi)
-      if (!c || !NOME_OK.test(c.nome || '') ||
+      if (!c || !nomeOk(c.nome) ||
           !(eBasso(c.tipo) || c.tipo === 'booleano' || ePuntatore(c.tipo) ||
             strutture.has(c.tipo) || (ir.strutture || []).some((x) => x.nome === c.tipo)))
         errore(`campo struttura malformato: ${s.nome}.${c && c.nome}`);
@@ -11255,7 +11306,7 @@ function verificaIRSystems(ir) {
     errore('entry avvio() mancante, duplicata o con firma sbagliata');
   const firme = new Map();
   for (const f of ir.funzioni) {
-    if (!f || !NOME_OK.test(f.nome || '') || firme.has(f.nome) ||
+    if (!f || !nomeOk(f.nome) || firme.has(f.nome) ||
         !Array.isArray(f.parametri) || !Array.isArray(f.corpo) ||
         !tipoOk(f.restituisce))
       errore(`funzione malformata o duplicata: ${f && f.nome}`);
@@ -11263,7 +11314,7 @@ function verificaIRSystems(ir) {
   }
   const globali = new Map();
   for (const g of ir.globali) {
-    if (!g || !NOME_OK.test(g.nome || '') || globali.has(g.nome) ||
+    if (!g || !nomeOk(g.nome) || globali.has(g.nome) ||
         firme.has(g.nome) || !tipoOk(g.tipo) || g.tipo === 'niente')
       errore(`globale malformata: ${g && g.nome}`);
     if (g.tipo === 'booleano' && typeof g.valore !== 'boolean')
@@ -11297,7 +11348,7 @@ function verificaIRSystems(ir) {
     if (e.op === 'nome') {
       const dichiarato = locali.has(e.nome) ? locali.get(e.nome)
         : globali.get(e.nome);
-      if (!NOME_OK.test(e.nome || '') || dichiarato === undefined)
+      if (!nomeOk(e.nome) || dichiarato === undefined)
         errore(`nome non dichiarato ${e.nome}`);
       if (dichiarato !== e.tipo)
         errore(`nome ${e.nome}: dichiarato ${dichiarato}, usato come ${e.tipo}`);
@@ -11389,10 +11440,11 @@ function verificaIRSystems(ir) {
       return e.tipo;
     }
     // chiamata
-    if (!NOME_OK.test(e.nome || '') || !Array.isArray(e.argomenti))
+    if (!nomeOk(e.nome) || !Array.isArray(e.argomenti))
       errore(`chiamata malformata ${e.nome}`);
     const intrinseco = INTRINSECI.includes(e.nome);
-    if (intrinseco && !pericoloso) errore(`intrinseco ${e.nome} fuori da pericoloso`);
+    if (intrinseco && !pericoloso && !INTRINSECI_UTENTE.includes(e.nome))
+      errore(`intrinseco ${e.nome} fuori da pericoloso`);
     if (!intrinseco && !firme.has(e.nome))
       errore(`chiamata a funzione sconosciuta ${e.nome}`);
     const arita = intrinseco ? ARITA_INTRINSECI[e.nome]
@@ -11417,21 +11469,29 @@ function verificaIRSystems(ir) {
       info_multiboot: [], magic_multiboot: [], inizio_heap: [],
       fine_heap: [], cambia_contesto: ['puntatore[usize]', 'usize'],
       leggi_flag_interrupt: [], in_handler: [], trampolino_fine: [],
+      frame_interrotto: [], campo_frame: ['u64'], cambia_stack_interrotto: ['usize'],
       leggi_cr0: [], leggi_cr2: [], leggi_cr3: [], leggi_cr4: [],
       scrivi_cr3: ['u64'], invalida_tlb: ['usize'], abilita_nx: [],
       cpuid_eax: ['u32'], cpuid_edx: ['u32'], cpuid_ecx: ['u32'], inizio_testo: [],
       fine_testo: [], inizio_dati: [], fine_dati: [], guardia_stack: [],
-      chiama_indirizzo: ['usize'] }[e.nome];
+      chiama_indirizzo: ['usize'], imposta_rsp0: ['u64'],
+      leggi_rsp0: [], syscall_utente: ['u64', 'u64', 'u64', 'u64'],
+      memoria_utente: [], scrivi_byte_utente: ['u64', 'u8'],
+      leggi_byte_utente: ['u64'] }[e.nome];
     const ritorno = { leggi_porta_u8: 'u8', leggi_porta_u16: 'u16',
       leggi_porta_u32: 'u32',
       info_multiboot: 'puntatore[u8]', magic_multiboot: 'u32',
       inizio_heap: 'usize', fine_heap: 'usize',
       leggi_flag_interrupt: 'booleano', in_handler: 'booleano',
-      trampolino_fine: 'usize', scrivi_volatile: 'niente',
+      trampolino_fine: 'usize', frame_interrotto: 'usize', campo_frame: 'u64',
+      cambia_stack_interrotto: 'booleano', scrivi_volatile: 'niente',
       leggi_cr0: 'u64', leggi_cr2: 'u64', leggi_cr3: 'u64', leggi_cr4: 'u64',
       abilita_nx: 'booleano', cpuid_eax: 'u32', cpuid_edx: 'u32', cpuid_ecx: 'u32',
       inizio_testo: 'usize', fine_testo: 'usize', inizio_dati: 'usize',
-      fine_dati: 'usize', guardia_stack: 'usize' }[e.nome] || 'niente';
+      fine_dati: 'usize', guardia_stack: 'usize',
+      leggi_rsp0: 'u64', syscall_utente: 'u64',
+      memoria_utente: 'usize', scrivi_byte_utente: 'booleano',
+      leggi_byte_utente: 'u64' }[e.nome] || 'niente';
     if (e.nome === 'leggi_volatile' || e.nome === 'scrivi_volatile') {
       const p = tipiArg[0];
       if (!ePuntatore(p) || !(eBasso(dentroPuntatore(p)) || ePuntatore(dentroPuntatore(p))))
@@ -11459,6 +11519,7 @@ function verificaIRSystems(ir) {
       else if (i.op === 'se') {
         if (!Array.isArray(i.rami) || !i.rami.length) errore('se senza rami');
         i.rami.forEach((r) => {
+          if (!r || typeof r !== 'object') errore('ramo se malformato');
           if (visitaExpr(r.condizione, pericoloso, locali) !== 'booleano')
             errore('condizione se non booleana');
           visitaBlocco(r.corpo, pericoloso, locali, f, cicli);
@@ -11469,7 +11530,7 @@ function verificaIRSystems(ir) {
           errore('condizione mentre non booleana');
         visitaBlocco(i.corpo, pericoloso, locali, f, cicli + 1);
       } else if (i.op === 'assegna') {
-        if (!NOME_OK.test(i.nome || '') || !tipoOk(i.tipo) || i.tipo === 'niente')
+        if (!nomeOk(i.nome) || !tipoOk(i.tipo) || i.tipo === 'niente')
           errore(`assegna malformata ${i.nome}`);
         if (i.globale !== undefined && typeof i.globale !== 'boolean')
           errore(`assegna ${i.nome}: globale non booleano`);
@@ -11526,13 +11587,24 @@ function verificaIRSystems(ir) {
     if (new Set(f.parametri.map((p) => p && p.nome)).size !== f.parametri.length)
       errore(`parametri duplicati in ${f.nome}`);
     f.parametri.forEach((p) => {
-      if (!p || !NOME_OK.test(p.nome || '') || !tipoOk(p.tipo) || p.tipo === 'niente')
+      if (!p || !nomeOk(p.nome) || !tipoOk(p.tipo) || p.tipo === 'niente')
         errore(`parametro malformato ${p && p.nome}`);
       locali.set(p.nome, p.tipo);
     });
     visitaBlocco(f.corpo, false, locali, f, 0);
   }
   return ir;
+}
+
+// Confine IR a mano ostile (M12): annidamento patologico = rifiuto
+// ErroreDante, mai RangeError/stack JS verso l'utente.
+function verificaIRSystems(ir) {
+  try { return verificaIRSystemsInterna(ir); }
+  catch (e) {
+    if (e instanceof RangeError)
+      throw new ErroreDante('IR systems non valida: annidamento troppo profondo');
+    throw e;
+  }
 }
 
 const TIPO_C = {
@@ -11630,6 +11702,10 @@ function generaCFreestanding(ir) {
         if (e.nome === 'leggi_flag_interrupt') return 'dante_leggi_flag_interrupt()';
         if (e.nome === 'in_handler') return '(dante_in_handler > 0)';
         if (e.nome === 'trampolino_fine') return '(uintptr_t)dante_trampolino_fine';
+        if (e.nome === 'frame_interrotto') return 'dante_frame_irq';
+        if (e.nome === 'campo_frame') return `dante_campo_frame(${args[0]})`;
+        if (e.nome === 'cambia_stack_interrotto')
+          return `dante_cambia_stack_interrotto(${args[0]})`;
         if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(e.nome))
           return `dante_${e.nome}()`;
         if (e.nome === 'scrivi_cr3') return `dante_scrivi_cr3(${args[0]})`;
@@ -11644,6 +11720,15 @@ function generaCFreestanding(ir) {
         if (e.nome === 'fine_dati') return '(uintptr_t)__fine_dati';
         if (e.nome === 'guardia_stack') return '(uintptr_t)dante_stack_guard';
         if (e.nome === 'chiama_indirizzo') return `dante_chiama_indirizzo(${args[0]})`;
+        if (e.nome === 'imposta_rsp0') return `dante_imposta_rsp0(${args[0]})`;
+        if (e.nome === 'leggi_rsp0') return 'dante_leggi_rsp0()';
+        if (e.nome === 'syscall_utente')
+          return `dante_syscall_utente(${args.join(', ')})`;
+        if (e.nome === 'memoria_utente') return '(uintptr_t)0x40002000';
+        if (e.nome === 'scrivi_byte_utente')
+          return `dante_scrivi_byte_utente(${args[0]}, ${args[1]})`;
+        if (e.nome === 'leggi_byte_utente')
+          return `dante_leggi_byte_utente(${args[0]})`;
         if (e.nome === 'leggi_volatile')
           return `(*(volatile ${tipoC(e.tipo)}*)(${args[0]}))`;
         if (e.nome === 'scrivi_volatile')
@@ -11753,6 +11838,27 @@ function generaCFreestanding(ir) {
     'extern void dante_cambia_contesto(uintptr_t* salva_rsp, uintptr_t nuovo_rsp);',
     'extern void dante_trampolino_fine(void);',
     'volatile int dante_in_handler;',
+    '/* M7 preemption: frame IRQ corrente (0 fuori da IRQ di primo',
+    '   livello: task, eccezione o handler annidato) e rsp richiesto',
+    '   per lo switch dello stub dopo EOI. Solo il dispatcher li tocca. */',
+    'volatile uintptr_t dante_frame_irq;',
+    '/* M11: frame handler corrente per campo_frame (anche eccezione',
+    '   kernel, dove frame_interrotto resta 0 e switch vietato). */',
+    'volatile uintptr_t dante_frame_corrente;',
+    'static inline uint64_t dante_campo_frame(uint64_t i) {',
+    '    if (!dante_frame_corrente || i > 21) return 0;',
+    '    return ((uint64_t*)dante_frame_corrente)[i];',
+    '}',
+    'volatile uintptr_t dante_nuovo_rsp;',
+    'static inline _Bool dante_cambia_stack_interrotto(uintptr_t nuovo) {',
+    '    /* Switch solo con frame valido di primo livello: IRQ 32-47,',
+    '       syscall 128, eccezione ring3. Mai da task, eccezione kernel',
+    '       o handler annidato. Rifiuto = falso. */',
+    '    if (dante_in_handler != 1 || !dante_frame_irq || !nuovo || (nuovo & 7))',
+    '        return 0;',
+    '    dante_nuovo_rsp = nuovo;',
+    '    return 1;',
+    '}',
     'static inline _Bool dante_leggi_flag_interrupt(void) {',
     '    uint64_t flag;',
     '    __asm__ volatile ("pushfq; pop %0" : "=r"(flag) :: "memory");',
@@ -11781,6 +11887,33 @@ function generaCFreestanding(ir) {
     '}',
     'static inline void dante_chiama_indirizzo(uintptr_t a) {',
     '    ((void (*)(void))(uintptr_t)a)();',
+    '}',
+    '/* M8 ring3: TSS.rsp0 = stack kernel del task/processo corrente,',
+    '   aggiornato dallo scheduler a ogni switch. Solo pericoloso. */',
+    'static inline void dante_imposta_rsp0(uint64_t v) {',
+    '    *(volatile uint64_t*)(dante_tss + 4) = v;',
+    '}',
+    'static inline uint64_t dante_leggi_rsp0(void) {',
+    '    return *(volatile uint64_t*)(dante_tss + 4);',
+    '}',
+    '/* M8 ABI utente (docs/UTENTE.md): int 0x80, rax=numero,',
+    '   rdi/rsi/rdx argomenti, risultato in rax. Buffer utente a',
+    '   0x40002000, 256 byte riservati nella pagina dati utente. */',
+    'static inline uint64_t dante_syscall_utente(uint64_t n, uint64_t a,',
+    '    uint64_t b, uint64_t c) {',
+    '    uint64_t r;',
+    '    __asm__ volatile ("int $0x80" : "=a"(r)',
+    '        : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");',
+    '    return r;',
+    '}',
+    'static inline _Bool dante_scrivi_byte_utente(uint64_t i, uint8_t v) {',
+    '    if (i >= 256) return 0;',
+    '    *(volatile uint8_t*)(uintptr_t)(0x40002000 + i) = v;',
+    '    return 1;',
+    '}',
+    'static inline uint64_t dante_leggi_byte_utente(uint64_t i) {',
+    '    if (i >= 256) return 256;',
+    '    return *(volatile uint8_t*)(uintptr_t)(0x40002000 + i);',
     '}',
     '/* K01: panic seriale default. Mai cli;hlt muto: PANIC-<vettore>-<codice>',
     '   su COM1 (polling limitato), poi halt. Handler Dante se dichiarato. */',
@@ -11812,13 +11945,19 @@ function generaCFreestanding(ir) {
     '    dante_panic_testo(" RIP="); dante_panic_esadecimale(frame[17]);',
     '    dante_panic_testo(" RSP="); dante_panic_esadecimale(frame[20]);',
     '    dante_panic_testo(" RFLAGS="); dante_panic_esadecimale(frame[19]);',
-    '    dante_panic_testo(" RAX="); dante_panic_esadecimale(frame[14]);',
-    '    dante_panic_testo(" RBX="); dante_panic_esadecimale(frame[13]);',
-    '    dante_panic_testo(" RCX="); dante_panic_esadecimale(frame[12]);',
-    '    dante_panic_testo(" RDX="); dante_panic_esadecimale(frame[11]);',
-    '    dante_panic_testo(" RSI="); dante_panic_esadecimale(frame[10]);',
-    '    dante_panic_testo(" RDI="); dante_panic_esadecimale(frame[9]);',
-    '    dante_panic_testo(" RBP="); dante_panic_esadecimale(frame[8]);',
+    '    dante_panic_byte(10);',
+    '    /* M11: tutti i GPR + CS/SS, tabella compatta (utente 2 pagine) */',
+    '    static const char nomi[] = "RAX RBX RCX RDX RSI RDI RBP R8 R9 R10 R11 R12 R13 R14 R15 CS SS";',
+    '    static const uint8_t indici[] = {14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,18,21};',
+    '    const char* n = nomi;',
+    '    for (int i = 0; i < 17; i++) {',
+    '        if (i && i != 7) dante_panic_byte(32);',
+    '        while (*n && *n != 32) dante_panic_byte((uint8_t)*n++);',
+    '        if (*n) n++;',
+    '        dante_panic_byte(61);',
+    '        dante_panic_esadecimale(frame[indici[i]]);',
+    '        if (i == 6) dante_panic_byte(10);',
+    '    }',
     '    dante_panic_byte(10);',
     '    for (;;) __asm__ volatile ("cli; hlt");',
     '}',
@@ -11840,7 +11979,8 @@ function generaCFreestanding(ir) {
     '        dante_idt[i].offset_basso = (uint16_t)stub;',
     '        dante_idt[i].selettore = 0x08;',
     '        dante_idt[i].ist = (i == 8) ? 1 : 0; /* K01: #DF su IST1 */',
-    '        dante_idt[i].tipo = 0x8E; /* interrupt gate, ring 0 */',
+    '        /* M8: vettore 128 gate syscall DPL3, interrupt gate */',
+    '        dante_idt[i].tipo = (i == 128) ? 0xEE : 0x8E;',
     '        dante_idt[i].offset_medio = (uint16_t)(stub >> 16);',
     '        dante_idt[i].offset_alto = (uint32_t)(stub >> 32);',
     '        dante_idt[i].riservato = 0;',
@@ -11963,30 +12103,52 @@ function generaCFreestanding(ir) {
   const haEccezioni = ir.funzioni.some((f) => f.nome === 'gestore_eccezione');
   const haInterrupt = ir.funzioni.some((f) => f.nome === 'gestore_interrupt');
   parti.push(
-    'void dante_gestore(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
+    'uint64_t dante_gestore(uint64_t vettore, uint64_t codice, uint64_t* frame) {',
     '    /* K07 IRQ spurio PIC: IRQ7 senza ISR = niente EOI/handler;',
     '       IRQ15 spurio = EOI solo master. */',
     '    if (vettore == 39) {',
     '        dante_scrivi_porta_u8(0x20, 0x0B);',
-    '        if (!(dante_leggi_porta_u8(0x20) & 0x80)) return;',
+    '        if (!(dante_leggi_porta_u8(0x20) & 0x80)) return 0;',
     '    }',
     '    if (vettore == 47) {',
     '        dante_scrivi_porta_u8(0xA0, 0x0B);',
     '        if (!(dante_leggi_porta_u8(0xA0) & 0x80)) {',
-    '            dante_scrivi_porta_u8(0x20, 0x20); return;',
+    '            dante_scrivi_porta_u8(0x20, 0x20); return 0;',
     '        }',
     '    }',
+    '    /* M7: frame valido solo IRQ rimappato di primo livello. In',
+    '       handler annidato (sti vietato ma difeso) o eccezione resta 0:',
+    '       cambia_stack_interrotto rifiuta, nessuno switch a meta. */',
+    '    uintptr_t frame_prima = dante_frame_irq;',
+    '    uintptr_t corrente_prima = dante_frame_corrente;',
+    '    dante_frame_corrente = (uintptr_t)frame;',
+    '    uintptr_t nuovo_prima = dante_nuovo_rsp;',
+    '    /* M8: frame switchabile da IRQ primo livello, da syscall',
+    '       128, o da eccezione ring3 (CS RPL3: terminazione processo).',
+    '       Eccezione kernel: frame 0, switch rifiutato (sonda M7). */',
+    '    dante_frame_irq = (!dante_in_handler && ((vettore >= 32 &&',
+    '        vettore < 48) || vettore == 128 ||',
+    '        (vettore < 32 && (frame[18] & 3) == 3)))',
+    '        ? (uintptr_t)frame : 0;',
+    '    dante_nuovo_rsp = 0;',
     '    dante_in_handler++;',
     haEccezioni
-      ? '    if (vettore < 32) { df_gestore__eccezione(vettore, codice); dante_in_handler--; return; }'
+      ? '    if (vettore < 32) { df_gestore__eccezione(vettore, codice); dante_in_handler--; uintptr_t nuovo_ecc = dante_nuovo_rsp; dante_frame_irq = frame_prima; dante_frame_corrente = corrente_prima; dante_nuovo_rsp = nuovo_prima; return nuovo_ecc; }'
       : '    if (vettore < 32) dante_panic(vettore, codice, frame);',
     haInterrupt
       ? '    df_gestore__interrupt(vettore);'
       : '    if (vettore >= 48) dante_panic(vettore, codice, frame);',
     '    dante_in_handler--;',
-    '    /* EOI PIC automatico per IRQ rimappati 32-47, dichiarato. */',
+    '    /* EOI PIC automatico per IRQ rimappati 32-47, dichiarato: una',
+    '       sola volta, qui, PRIMA che lo stub cambi stack (M7): il task',
+    '       nuovo non eredita un EOI pendente ne lo duplica. */',
     '    if (vettore >= 40 && vettore < 48) dante_scrivi_porta_u8(0xA0, 0x20);',
     '    if (vettore >= 32 && vettore < 48) dante_scrivi_porta_u8(0x20, 0x20);',
+    '    uintptr_t nuovo = dante_nuovo_rsp;',
+    '    dante_frame_irq = frame_prima;',
+    '    dante_frame_corrente = corrente_prima;',
+    '    dante_nuovo_rsp = nuovo_prima;',
+    '    return nuovo;',
     '}',
     'void dante_avvio(void) { df_avvio(); }');
   return parti.join('\n') + '\n';
@@ -12035,18 +12197,25 @@ dante_nx_supportato: .byte 0
 .align 8
 .global dante_gdt64
 dante_gdt64:
-/* GDT esplicita (M4), selettori: 0x00 nullo, 0x08 codice, 0x10 dati,
-   0x18 TSS (16 byte, riempito da dante_carica_idt con IST1).
+/* GDT esplicita (M4/M8), selettori: 0x00 nullo, 0x08 codice kernel,
+   0x10 dati kernel, 0x18 TSS (16 byte, riempito da dante_carica_idt
+   con IST1), 0x28 dati utente DPL3, 0x30 codice utente DPL3.
    Codice 0x00AF9A000000FFFF: base 0 limite 4GiB, presente ring0,
    eseguibile/leggibile, L=1 (64 bit), G=1. Dati 0x00AF92000000FFFF:
    presente ring0, scrivibile, L=1 (in long mode base/limite ignorati
-   tranne FS/GS). Niente ring3 ancora: nessun descrittore utente. */
+   tranne FS/GS). Ring3 via iretq con CS 0x33 / SS 0x2B (M8). */
 gdt64:
 .quad 0
 .quad 0x00AF9A000000FFFF
 .quad 0x00AF92000000FFFF
 .quad 0
 .quad 0
+/* M8 ring3: 0x28 dati utente DPL3 (0x00CFF2...: P=1 DPL=3 S=1
+   RW, G=1 D/B=1), 0x30 codice utente DPL3 (0x00AFFA...: P=1 DPL=3
+   eseguibile/leggibile, L=1). Ordine dati-prima-di-codice anche
+   compatibile con STAR sysret se un domani si passa a syscall. */
+.quad 0x00CFF2000000FFFF
+.quad 0x00AFFA000000FFFF
 gdt64_ptr:
 .word gdt64_ptr - gdt64 - 1
 .long gdt64
@@ -12169,16 +12338,36 @@ dante_boot_no_lm:
     jmp 2b
 dante_boot_no_lm_msg: .asciz "BOOT-NO-LM\n"
 .code64
-/* Context switch cooperativo M12: assembly giustificato, in C non si
-   può cambiare rsp. Salva rflags+callee-saved sul vecchio stack,
-   salva rsp in *rdi, carica rsp da rsi, ripristina e ret.
-   Frame iniziale di un task (costruito dallo scheduler Dante):
-   [r15 r14 r13 r12 rbx rbp rflags ingresso ritorno] verso l'alto. */
+/* Context switch M12/M7: assembly giustificato, in C non si puo
+   cambiare rsp ne fare iretq. Frame UNIFICATO cooperativo/IRQ
+   (176 byte, verso l'alto): r15..rax (15 GPR), vettore, codice,
+   rip, cs, rflags, rsp, ss. cambia_contesto fabbrica lo stesso
+   frame dello stub IRQ (rip=ritorno, rsp=dopo il ritorno, cs/ss
+   kernel, rflags correnti): un task preemptato si riprende con
+   cambia_contesto e viceversa, mai due formati. Caller-saved del
+   chiamante cooperativo non garantiti (ABI: clobberati dalla
+   chiamata); da IRQ sono tutti salvati dallo stub. */
 .global dante_cambia_contesto
 dante_cambia_contesto:
+    push $0x10
+    lea 16(%rsp), %rax
+    push %rax
     pushfq
-    push %rbp
+    push $0x08
+    push 32(%rsp)
+    push $0
+    push $0
+    push %rax
     push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r8
+    push %r9
+    push %r10
+    push %r11
     push %r12
     push %r13
     push %r14
@@ -12189,10 +12378,19 @@ dante_cambia_contesto:
     pop %r14
     pop %r13
     pop %r12
-    pop %rbx
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
     pop %rbp
-    popfq
-    ret
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    add $16, %rsp
+    iretq
 /* Trampolino fine task (K03): il ret dell'ingresso lascia rsp%16==0,
    quindi call lascia rsp%16==8 all'entry di df_task__fine (ABI).
    Niente sub: sottrarre 8 rompeva l'allineamento. Weak: senza
@@ -12498,8 +12696,16 @@ dante_stub_comune:
     mov %rsp, %rbp
     and $-16, %rsp
     call dante_gestore
-    mov %rbp, %rsp
+    /* M7 preemption: rax = rsp del task nuovo (0 = stesso task).
+       EOI gia partito nel dispatcher; qui si cambia solo stack,
+       poi pop/iretq ripristinano registri/rflags/rip del nuovo. */
+    test %rax, %rax
+    jz 1f
+    mov %rax, %rsp
+    jmp 2f
+1:  mov %rbp, %rsp
     pop %rbp
+2:
     pop %r15
     pop %r14
     pop %r13
@@ -12872,9 +13078,120 @@ SECTIONS {
 }
 `;
 
+
+// M8 target utente x86_64-utente: programma Dante ring3, entry
+// _start a 0x40000000 (2 pagine codice RX), dati a 0x40002100
+// (primi 256 byte della pagina dati riservati al buffer syscall),
+// guard 0x40003000, stack kernel-mappato 0x40004000..0x40006000.
+// Niente boot/IDT/PIC/CR: gli intrinseci hardware sono rifiutati
+// in verificaUtente; restano ABI syscall sicura e deref pericoloso
+// della propria memoria (ring3 lo confina, fault = terminazione).
+const INTRINSECI_VIETATI_UTENTE = INTRINSECI.filter(
+  (n) => !INTRINSECI_UTENTE.includes(n) &&
+    !['leggi_volatile', 'scrivi_volatile'].includes(n));
+function verificaUtente(ir) {
+  verificaIRSystems(ir);
+  const visita = (nodo) => {
+    if (!nodo || typeof nodo !== 'object') return;
+    if (nodo.op === 'chiamata' &&
+        INTRINSECI_VIETATI_UTENTE.includes(nodo.nome))
+      throw new ErroreDante(
+        `intrinseco ${nodo.nome} vietato nel target x86_64-utente: ` +
+        'un processo ring3 usa syscall_utente e la propria memoria, ' +
+        'mai hardware/registri/contesto kernel');
+    if (nodo.op === 'indirizzo_funzione')
+      throw new ErroreDante(
+        'indirizzo_funzione vietato nel target x86_64-utente');
+    for (const v of Object.values(nodo)) {
+      if (Array.isArray(v)) v.forEach(visita);
+      else visita(v);
+    }
+  };
+  for (const f of ir.funzioni) {
+    if (['gestore_eccezione', 'gestore_interrupt', 'task_fine']
+        .includes(f.nome))
+      throw new ErroreDante(
+        `funzione ${f.nome} vietata nel target x86_64-utente: ` +
+        'handler e trampolini sono del kernel');
+    visita(f.corpo);
+  }
+  return ir;
+}
+
+const UTENTE_ASM = String.raw`
+/* Entry utente M8: unico assembly ring3, giustificato: chiama
+   avvio Dante e, se ritorna, esci(0) via syscall. Simboli kernel
+   referenziati dal C generato ma mai usati da utente: definiti
+   vuoti, gli intrinseci che li usano sono rifiutati a compile-time. */
+.section .text.utente,"ax"
+.global _start
+_start:
+    call dante_avvio
+    mov $3, %rax
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    xor %rdx, %rdx
+    int $0x80
+1:  jmp 1b
+.global dante_cambia_contesto
+dante_cambia_contesto:
+    ret
+.global dante_trampolino_fine
+dante_trampolino_fine:
+    ret
+.section .bss
+.align 16
+.global dante_stub_tabella
+dante_stub_tabella: .skip 8
+.global dante_tss
+dante_tss: .skip 104
+.global dante_gdt64
+dante_gdt64: .skip 8
+.global dante_ist1_top
+dante_ist1_top:
+.global dante_stack_guard
+dante_stack_guard: .skip 8
+.section .data
+.align 4
+.global dante_mb_magic
+dante_mb_magic: .long 0
+.global dante_mb_info
+dante_mb_info: .long 0
+.section .note.GNU-stack,"",@progbits
+`;
+
+const UTENTE_LINKER = `ENTRY(_start)
+PHDRS {
+  testo PT_LOAD FLAGS(5);
+  dati PT_LOAD FLAGS(6);
+}
+SECTIONS {
+  . = 0x40000000;
+  __inizio_testo = .;
+  .text : { *(.text.utente) *(.text) } :testo
+  .rodata : { *(.rodata) } :testo
+  __fine_testo = .;
+  ASSERT(__fine_testo <= 0x40002000, "codice utente oltre 2 pagine RX (0x40000000..0x40002000)")
+  . = 0x40002100;
+  __inizio_dati = .;
+  .data : { *(.data) } :dati
+  .bss : {
+    __bss_start = .;
+    *(.bss) *(COMMON)
+    __bss_end = .;
+  } :dati
+  __fine_dati = .;
+  ASSERT(__fine_dati <= 0x40003000, "dati utente oltre una pagina RW (buffer 256B + dati)")
+  __heap_start = __fine_dati;
+  __heap_end = __fine_dati;
+  /DISCARD/ : { *(.note*) *(.eh_frame*) *(.comment) }
+}
+`;
+
 module.exports = {
   TARGET, layoutTipo, generaIRSystems, verificaIRSystems,
   generaCFreestanding, BOOT_ASM, LINKER_SCRIPT, WRAPPER_ASM, WRAPPER_LINKER,
+  verificaUtente, UTENTE_ASM, UTENTE_LINKER, INTRINSECI_UTENTE,
 };
 
 });
@@ -12902,7 +13219,7 @@ const {
 const { avviaLSP } = require('./lsp.js');
 const {
   generaIRSystems, generaCFreestanding, BOOT_ASM, LINKER_SCRIPT,
-  WRAPPER_ASM, WRAPPER_LINKER,
+  WRAPPER_ASM, WRAPPER_LINKER, verificaUtente, UTENTE_ASM, UTENTE_LINKER,
 } = require('./sistemi.js');
 
 const VERSIONE = 'Dante 1.2.0';
@@ -13256,13 +13573,56 @@ function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
   }
 }
 
+// M11: symtab ELF64 -> righe "indirizzo nome" ordinate (deterministico).
+// Solo simboli definiti con nome; niente indirizzi inventati: se la
+// symtab manca, errore esplicito invece di una mappa vuota silenziosa.
+function mappaSimboliElf(buf) {
+  if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46 || buf[4] !== 2)
+    throw new Error('mappa simboli: ELF64 atteso');
+  const offSezioni = Number(buf.readBigUInt64LE(40));
+  const dimVoce = buf.readUInt16LE(58), numSezioni = buf.readUInt16LE(60);
+  const sezione = (i) => offSezioni + i * dimVoce;
+  let righe = null;
+  for (let i = 0; i < numSezioni; i++) {
+    const s = sezione(i);
+    if (buf.readUInt32LE(s + 4) !== 2) continue; // SHT_SYMTAB
+    const off = Number(buf.readBigUInt64LE(s + 24));
+    const dim = Number(buf.readBigUInt64LE(s + 32));
+    const link = buf.readUInt32LE(s + 40);
+    const dimSimbolo = Number(buf.readBigUInt64LE(s + 56)) || 24;
+    const str = sezione(link);
+    const offStr = Number(buf.readBigUInt64LE(str + 24));
+    const dimStr = Number(buf.readBigUInt64LE(str + 32));
+    righe = [];
+    for (let o = off; o + dimSimbolo <= off + dim; o += dimSimbolo) {
+      const nomeOff = buf.readUInt32LE(o);
+      const shndx = buf.readUInt16LE(o + 6);
+      const valore = buf.readBigUInt64LE(o + 8);
+      if (!nomeOff || shndx === 0 || nomeOff >= dimStr) continue;
+      if ((buf[o + 4] & 15) === 4) continue; // STT_FILE: non e un simbolo codice/dati
+      let fine = offStr + nomeOff;
+      while (fine < offStr + dimStr && buf[fine]) fine++;
+      const nome = buf.toString('utf8', offStr + nomeOff, fine);
+      if (nome) righe.push([valore, nome]);
+    }
+  }
+  if (!righe || !righe.length)
+    throw new Error('mappa simboli: symtab ELF assente o vuota');
+  righe.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1
+    : a[1] < b[1] ? -1 : 1);
+  return righe.map(([v, n]) =>
+    v.toString(16).padStart(16, '0') + ' ' + n).join('\n') + '\n';
+}
+
 function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   const path = require('path');
   const { spawnSync } = require('child_process');
   const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
   const fileC = eseguibile + '.c';
   verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
+  const utente = !!(opzioni && opzioni.utente);
   const ir = generaIRSystems(sorgente, file);
+  if (utente) verificaUtente(ir);
   const dir = path.dirname(path.resolve(eseguibile));
   const base = path.basename(eseguibile);
   const bootS = path.join(dir, base + '.boot.S');
@@ -13275,28 +13635,35 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   const wrapperO = path.join(dir, base + '.wrapper.o');
   const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
   const mappa = (opzioni && opzioni.mappa) ? eseguibile + '.map' : null;
+  const simboli = eseguibile + '.simboli'; // M11: mappa nome->indirizzo da symtab ELF
   const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
     process.exit(2);
   }
+  const binUtente = eseguibile + '.bin';
   verificaAncillariFreestanding(fs, file, [
-    { percorso: bootS, contenuto: BOOT_ASM },
-    { percorso: linker, contenuto: LINKER_SCRIPT },
+    { percorso: bootS, contenuto: utente ? UTENTE_ASM : BOOT_ASM },
+    { percorso: linker, contenuto: utente ? UTENTE_LINKER : LINKER_SCRIPT },
     { percorso: oggetto, contenuto: null },
     { percorso: bootOggetto, contenuto: null },
-    { percorso: payload, contenuto: null },
-    { percorso: wrapperS, contenuto: wrapperSTesto },
-    { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
-    { percorso: wrapperO, contenuto: null },
-    { percorso: bootElf, contenuto: null },
+    ...(utente
+      ? [{ percorso: binUtente, contenuto: null }]
+      : [{ percorso: payload, contenuto: null },
+         { percorso: wrapperS, contenuto: wrapperSTesto },
+         { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
+         { percorso: wrapperO, contenuto: null },
+         { percorso: bootElf, contenuto: null }]),
     ...(mappa ? [{ percorso: mappa, contenuto: null }] : []),
+    { percorso: simboli, contenuto: null },
   ], fileC);
   fs.writeFileSync(fileC, generaCFreestanding(ir));
-  fs.writeFileSync(bootS, BOOT_ASM);
-  fs.writeFileSync(linker, LINKER_SCRIPT);
-  fs.writeFileSync(wrapperS, wrapperSTesto);
-  fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  fs.writeFileSync(bootS, utente ? UTENTE_ASM : BOOT_ASM);
+  fs.writeFileSync(linker, utente ? UTENTE_LINKER : LINKER_SCRIPT);
+  if (!utente) {
+    fs.writeFileSync(wrapperS, wrapperSTesto);
+    fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  }
   const esegui = (cmd, args, cwd) => {
     const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
     if (r.error || r.status !== 0) {
@@ -13335,16 +13702,34 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   // byte-identiche (test permanente in test/sistemi.js).
   const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
     '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
+    // M11: frame pointer kernel: stack trace panic best-effort
+    // (docs/DEBUG.md); utente escluso, 2 pagine RX strette
+    ...(utente ? [] : ['-fno-omit-frame-pointer']),
     '-fno-delete-null-pointer-checks', '-fno-ident', '-Wdate-time',
     `-ffile-prefix-map=${dir}=/dante`, `-ffile-prefix-map=${process.cwd()}=/dante`,
     '-std=c11', '-O2', '-Wall', '-Wextra'];
-  esegui(cc64[0], [...cc64[1], ...flag, '-c', fileC, '-o', oggetto]);
+  esegui(cc64[0], [...cc64[1], ...flag,
+    ...(utente ? ['-Wno-unused-function'] : []), '-c', fileC, '-o', oggetto]);
   esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only',
     '-fno-ident', `-ffile-prefix-map=${dir}=/dante`, '-c', bootS, '-o', bootOggetto]);
   // --fatal-warnings: un segmento RWX (warning ld) e un errore, non un avviso
   esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
     '--fatal-warnings', ...(mappa ? ['-Map', mappa] : []),
     '-o', eseguibile, bootOggetto, oggetto]);
+  // M11: mappa simboli generata in build dalla symtab ELF (niente
+  // dipendenza da nm in build; test la verifica contro nm/readelf).
+  fs.writeFileSync(simboli, mappaSimboliElf(fs.readFileSync(eseguibile)));
+  if (utente) {
+    // M8: binario piatto caricato dal kernel come modulo Multiboot:
+    // 2 pagine codice RX + pagina dati RW, mai oltre 12 KiB
+    esegui('objcopy', ['-O', 'binary', eseguibile, binUtente]);
+    if (fs.statSync(binUtente).size > 12288) {
+      console.error('Errore: programma utente oltre 12 KiB (codice 2 pagine + dati): limite dichiarato del loader M8');
+      process.exit(1);
+    }
+    console.log(`Compilato utente x86_64-utente: ${eseguibile} (binario piatto: ${binUtente}, sorgente C: ${fileC}, simboli: ${simboli})`);
+    return;
+  }
   esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
   if (fs.statSync(payload).size > 0x300000) {
     console.error('Errore: payload freestanding oltre 3 MiB: il wrapper Multiboot1 lo sovrascriverebbe; limite dichiarato, serve un bootloader vero');
@@ -13357,7 +13742,7 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
     '--fatal-warnings', '-o', bootElf, wrapperO]);
   console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC}` +
-    (mappa ? `, mappa simboli: ${mappa}` : '') + ')');
+    `, simboli: ${simboli}` + (mappa ? `, mappa linker: ${mappa}` : '') + ')');
 }
 
 function erroreUso(messaggio) {
@@ -13594,12 +13979,14 @@ function avviaCLIInterna(argv) {
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
       // M3: x86_64-freestanding e alias dichiarato di x86_64-none
       if (flag.target === 'x86_64-freestanding') flag.target = 'x86_64-none';
-      if (flag.target !== undefined && flag.target !== 'x86_64-none')
-        erroreUso(`target non supportato: "${flag.target}" (supportato: x86_64-none, alias x86_64-freestanding; aarch64-none e riscv64-none sono pianificati, non implementati)`);
-      if (flag.target === 'x86_64-none') {
+      if (flag.target !== undefined && flag.target !== 'x86_64-none' &&
+          flag.target !== 'x86_64-utente')
+        erroreUso(`target non supportato: "${flag.target}" (supportati: x86_64-none, alias x86_64-freestanding, x86_64-utente ring3; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+      if (flag.target === 'x86_64-none' || flag.target === 'x86_64-utente') {
         if (flag.debug)
-          erroreUso('--debug non è supportato col target x86_64-none: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker');
-        compilaFreestanding(fs, file, sorgente, uscita, { mappa: !!flag.mappa });
+          erroreUso(`--debug non è supportato col target ${flag.target}: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker`);
+        compilaFreestanding(fs, file, sorgente, uscita,
+          { mappa: !!flag.mappa, utente: flag.target === 'x86_64-utente' });
       } else {
         if (flag.mappa)
           erroreUso('--mappa è solo per il target freestanding: aggiungi --target x86_64-none');
@@ -13767,6 +14154,7 @@ const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
 const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('./cli.js');
 const {
   generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
 } = require('./sistemi.js');
 
 module.exports = {
@@ -13779,6 +14167,7 @@ module.exports = {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
   creaServerLSP, avviaLSP, percorsoDaUri,
   generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
 };
 
 });

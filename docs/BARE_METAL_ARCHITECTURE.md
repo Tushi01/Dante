@@ -23,7 +23,7 @@ PAE + EFER.LME (+NXE se supportato) + paging, GDT 64-bit esplicita
 (nullo/codice RX ring0/dati RW/TSS, descrittori documentati nel
 generato), far jump, segmenti, chiamata a
 `dante_avvio`, poi `isa-debug-exit` (solo test) o halt; più stub IDT
-256 vettori e context switch cooperativo. Nessuna logica kernel in
+256 vettori e context switch cooperativo/preemptive (frame unificato). Nessuna logica kernel in
 assembly oltre entry/stub/switch: handler e scheduler sono Dante.
 
 Verifica binario: ELF64 EXEC x86-64, nessun PT_INTERP/PT_DYNAMIC,
@@ -32,7 +32,7 @@ test). QEMU: seriale COM1 catturata e confrontata, timeout, uscita
 pulita via isa-debug-exit nei test.
 
 Interrupt/timer/tastiera (M11), allocatore fisico da mappa Multiboot
-(M11c), scheduler cooperativo (M12) e Dante OS con shell seriale
+(M11c), scheduler preemptive (M12/M7) e Dante OS con shell seriale
 (M14) sono implementati e provati in QEMU: vedi
 `docs/SYSTEMS_PROGRAMMING.md`. Audit e piano Systems 2.0:
 `docs/SYSTEMS_AUDIT.md`.
@@ -50,7 +50,8 @@ con allocatore frame componibile.
 
 Limiti dichiarati: identity-map 1 GiB (oltre serve mappa esplicita),
 heap/stack fissi da linker script, boot Multiboot1 via wrapper
-ELF32 solo per QEMU, niente preemption/ring 3/APIC/malloc generale,
-single-core cooperativo, hardware reale NOT TESTED. Programmi che
+ELF32 solo per QEMU, niente APIC/malloc generale (ring3/syscall M8: docs/UTENTE.md;
+VFS/FAT32 M9: docs/VFS.md),
+single-core preemptive round-robin, hardware reale NOT TESTED. Programmi che
 non chiamano `memoria_inizializza()` restano sulla identity-map di
 boot RWX: dichiarato, i segmenti ELF sono W^X comunque.

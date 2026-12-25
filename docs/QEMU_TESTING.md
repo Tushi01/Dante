@@ -15,7 +15,7 @@ node test/test.js        # suite completa, sistemi inclusi
 |---|---|---|
 | `clang` **o** `gcc` | compilare C freestanding (fallback come la CLI) | SKIP disaggregati build+boot |
 | `ld`, `objcopy`, `readelf`, `nm` (binutils GNU) | link, payload, verifica ELF | SKIP disaggregati build+boot |
-| `qemu-system-x86_64` | boot veri (seriale, eccezioni, timer, scheduler, allocatore, tastiera, Dante OS) | 1 SKIP per ogni prova boot (7) |
+| `qemu-system-x86_64` | boot veri (seriale, eccezioni, timer, scheduler, allocatore, tastiera, Dante OS) | 1 SKIP per ogni prova boot |
 | `python3` | socket seriale/monitor QEMU (shell M14, sendkey tastiera) | SKIP di quelle 2 prove |
 
 Build/boot freestanding sono provati solo su Linux (binutils GNU);
@@ -55,3 +55,14 @@ dal test (magic/pattern, scrittura settore verificata anche nel file
 dopo il boot), boot senza disco e con CD-ROM ATAPI (errore dichiarato,
 niente hang), enumerazione PCI con ID reali host/IDE asseriti.
 Timeout su ogni boot: un hang è un FAIL, non un'attesa infinita.
+M7: preemption PIT (busy preemptato, mutex esatto sotto contesa,
+race senza lock < totale, dormi/finito), Dante OS con task busy e
+shell che risponde, sonde avversarie (switch da eccezione
+rifiutato, canarino, guard overflow task). M8: ring3/syscall
+buono/ostile/stack/busy. M9: FAT32 persistenza boot1/boot2 con
+verifica host dell'immagine, sonde BPB/loop/pieno. M10: shell
+completa, esegui UNO/DUE concorrenti, riavvia/spegni. M11:
+diagnostica log/irq/dump/simboli, panic shell e in handler, stub
+GDB RSP. M12: fuzz seedato parser/IR/BPB/shell, stress 8 task/
+frame/FAT32, flood syscall; benchmark separato
+`node test/benchmark-sistemi.js` (docs/PERFORMANCE.md).

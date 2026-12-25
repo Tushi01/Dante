@@ -195,3 +195,16 @@ NOT TESTED macOS chiuso, resta Windows nativo. Prossimo: rivalutare i
 generics definiti dall'utente
 e il runtime Win32 (`elenca_cartella`/`crea_cartella` nativi) con
 l'uso reale, dentro le garanzie di compatibilità 1.x.
+
+## Dante Systems 2.0 (branch feat/systems-bare-metal, non rilasciato)
+
+M0 audit, M1 test/CI QEMU locale, M2 hardening, M3 backend ELF
+W^X, M4 boot/panic, M5 memoria virtuale, M6 driver PCI/ATA, M7
+preemption+mutex, M8 ring3/syscall, M9 VFS/FAT32, M10 Dante OS
+shell/programmi, M11 tooling/debug, M12 stabilizzazione
+fuzz/stress/benchmark/RC locale: audit finale 13 criteri in
+docs/SYSTEMS_AUDIT.md, versione proposta Dante 1.3.0-rc.1
+(Systems) senza tag/release/merge. Prossimi candidati dichiarati,
+non promessi: CI QEMU pushato (permesso workflows), hardware
+reale, APIC/virtio, bootloader vero, ownership prototipo,
+AArch64/RISC-V.

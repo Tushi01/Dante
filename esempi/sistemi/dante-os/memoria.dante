@@ -11,6 +11,9 @@
 # cambia CR3: se qualcosa fallisce resta la identity-map del boot
 # e restituisce falso (mai mezzo-switch).
 #
+# M8: ogni processo utente ha PML4/PDPT proprie; PDPT[0] punta alla
+# PD kernel condivisa (identity supervisor), PDPT[1] alla regione
+# utente 1..2 GiB del processo (modulo processo.dante).
 # Contratti dichiarati: frame delle tabelle non vanno liberati con
 # libera_frame; mappa_pagina da handler funziona solo se le tabelle
 # intermedie esistono gia (alloca_frame rifiuta in handler, K05);
@@ -24,6 +27,10 @@ nx_attivo: booleano = falso
 alloc_pronto: booleano = falso
 liberi: u64 = u64(0)
 suggerimento: u64 = u64(0)
+# M11 statistiche allocatore: totali da inizializzazione
+alloc_totali: u64 = u64(0)
+libera_totali: u64 = u64(0)
+frame_totali: u64 = u64(0)
 
 funzione leggi_u64(indirizzo: usize) -> u64 {
     pericoloso {
@@ -156,6 +163,7 @@ funzione inizializza_allocatore() -> booleano {
         riserva_intervallo(u64(info), u64(128))
         riserva_intervallo(u64(mappa), lunghezza_mappa)
     }
+    frame_totali = liberi
     restituisci vero
 }
 
@@ -163,15 +171,25 @@ pubblica funzione frame_liberi() -> u64 {
     restituisci liberi
 }
 
-pubblica funzione alloca_frame() -> usize {
-    se alloc_pronto == falso {
-        restituisci usize(0)
+pubblica funzione memoria_statistica(campo: u64) -> u64 {
+    # campo 0 frame totali liberi a init, 1 allocazioni riuscite,
+    # 2 liberazioni effettive, 3 in uso (totali-liberi)
+    se campo == u64(0) {
+        restituisci frame_totali
     }
-    pericoloso {
-        se in_handler() {
-            restituisci usize(0)
-        }
+    se campo == u64(1) {
+        restituisci alloc_totali
     }
+    se campo == u64(2) {
+        restituisci libera_totali
+    }
+    se campo == u64(3) e frame_totali >= liberi {
+        restituisci frame_totali - liberi
+    }
+    restituisci u64(0)
+}
+
+funzione alloca_frame_interna() -> usize {
     risultato: usize = usize(0)
     pericoloso {
         i: usize = usize(suggerimento)
@@ -184,6 +202,7 @@ pubblica funzione alloca_frame() -> usize {
                     se byte & u8(1) << u8(bit) == u8(0) {
                         frame: u64 = u64(i) * u64(8) + bit
                         segna(frame, vero)
+                        alloc_totali = alloc_totali + u64(1)
                         suggerimento = u64(i)
                         risultato = usize(frame * u64(4096))
                         bit = u64(8)
@@ -204,16 +223,55 @@ pubblica funzione alloca_frame() -> usize {
     restituisci risultato
 }
 
-pubblica funzione libera_frame(indirizzo: usize) {
-    se alloc_pronto == falso o e_tabella(indirizzo) {
-        restituisci
+pubblica funzione alloca_frame() -> usize {
+    se alloc_pronto == falso {
+        restituisci usize(0)
     }
+    pericoloso {
+        se in_handler() {
+            restituisci usize(0)
+        }
+    }
+    restituisci alloca_frame_interna()
+}
+
+pubblica funzione alloca_frame_syscall() -> usize {
+    # M8: solo gestore syscall processo (IF=0, gate interrupt,
+    # single-core: nessun IRQ annidato puo allocare in mezzo).
+    # Da IRQ resta vietato: alloca_frame rifiuta in handler.
+    se alloc_pronto == falso {
+        restituisci usize(0)
+    }
+    restituisci alloca_frame_interna()
+}
+
+pubblica funzione libera_frame_syscall(indirizzo: usize) {
+    # M11: specchio di alloca_frame_syscall per rollback in
+    # handler syscall (IF=0); libera_frame resta vietata in IRQ
+    libera_interna(indirizzo)
+}
+
+pubblica funzione libera_frame(indirizzo: usize) {
     pericoloso {
         se in_handler() {
             restituisci
         }
+    }
+    libera_interna(indirizzo)
+}
+
+funzione libera_interna(indirizzo: usize) {
+    se alloc_pronto == falso o e_tabella(indirizzo) {
+        restituisci
+    }
+    pericoloso {
         riservati: usize = (fine_heap() + usize(4095)) / usize(4096) * usize(4096)
         se indirizzo >= riservati e indirizzo < usize(1073741824) e indirizzo & usize(4095) == usize(0) {
+            # M11: conta solo liberazioni effettive (bit era usato)
+            byte_prima: u8 = leggi_volatile(puntatore[u8](bitmap() + usize(u64(indirizzo) / u64(32768))))
+            se byte_prima & u8(1) << u8(u64(indirizzo) / u64(4096) % u64(8)) != u8(0) {
+                libera_totali = libera_totali + u64(1)
+            }
             segna(u64(indirizzo) / u64(4096), falso)
             se u64(indirizzo) / u64(32768) < suggerimento {
                 suggerimento = u64(indirizzo) / u64(32768)
@@ -498,6 +556,27 @@ pubblica funzione indirizzo_fisico(va: usize) -> usize {
         restituisci usize(voce & u64(4503599625273344)) + (va & usize(2097151))
     }
     restituisci usize(voce & u64(4503599627366400)) + (va & usize(4095))
+}
+
+pubblica funzione memoria_radice() -> usize {
+    restituisci radice
+}
+
+pubblica funzione memoria_pd_kernel() -> usize {
+    # PD identity kernel (0..1 GiB) da condividere negli AS utente
+    se radice == usize(0) {
+        restituisci usize(0)
+    }
+    pdpt: usize = usize(leggi_u64(radice) & u64(4503599627366400))
+    restituisci usize(leggi_u64(pdpt) & u64(4503599627366400))
+}
+
+pubblica funzione memoria_riserva(base: usize, estensione: usize) {
+    # M8: riserva frame (modulo Multiboot utente) prima che
+    # alloca_frame li riusi e sovrascriva il programma da caricare
+    se alloc_pronto {
+        riserva_intervallo(u64(base), u64(estensione))
+    }
 }
 
 pubblica funzione memoria_attiva() -> booleano {

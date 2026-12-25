@@ -24,10 +24,11 @@ intrinseci hardware verificati (`pericoloso`): la logica dei driver
   di proprietà del driver in partizioni heap fisse verificate contro
   `fine_heap` e contro le partizioni vicine: nessun puntatore del
   chiamante viene scritto.
-- Layout heap Dante OS: tabella+stack scheduler 0..104 KiB, ring
+- Layout heap Dante OS: tabella+stack scheduler 0..124 KiB, ring
   RX+riga shell 104..128 KiB, ramfs 128 KiB..197632, tabella PCI
-  197632..200704, buffer disco 200704..201216, bitmap allocatore
-  256 KiB. Partizioni fisse dichiarate, niente proprietà dinamica.
+  197632..200704, buffer disco 200704..201216, cache settore
+  FAT32 201216..201728, buffer percorso VFS 201728..201792,
+  guard stack kernel utente slot 4 a 217088 (stack 221184), tabella processi 237568, guard slot 5 a 241664 (stack 245760..262144), bitmap allocatore 256 KiB. Partizioni fisse dichiarate, niente proprietà dinamica.
 
 ## Driver
 
@@ -38,6 +39,7 @@ intrinseci hardware verificati (`pericoloso`): la logica dei driver
 | PIT 8254 canale 0 modo 3, divisore validato 1..65536 | modulo `pit.dante` M6 (prima inline in principale) | QEMU M14 tick shell, M11b TIMER-5, race M6 a 1 kHz |
 | PCI enumerazione meccanismo 1 (0xCF8/0xCFC), scan 256 bus × 32 slot × funzioni multifunzione, vendor/device/classe/BAR0-5 letti, tabella 32 voci + troncati contati | implementato M6 `pci.dante` | QEMU M6: host 8086:1237 a 00:00.0 classe bridge, IDE 8086:7010 classe mass-storage, BAR4 IO letto; argomenti fuori range rifiutati; coppia config atomica cli/IF provata con IRQ concorrente |
 | Block device ATA PIO LBA28 master primario: IDENTIFY, settori totali, lettura/scrittura 1 settore, FLUSH CACHE, timeout limitati, ERR/DF con registro errore | implementato M6 `disco.dante`, intrinseci `leggi/scrivi_porta_u16` nuovi | QEMU M6: magic+pattern settore 0 verificati, scrittura settore 1+flush+rilettura e byte verificati nel file immagine dal test; disco assente e CD-ROM ATAPI = errore 4 dichiarato, niente hang |
+| Filesystem FAT32 su ATA PIO via VFS (M9, docs/VFS.md) | implementato `fat32.dante`+`vfs.dante`, mount automatico boot + shell monta | QEMU boot1/boot2 persistenza, verifica host immagine, sonde BPB/loop |
 | virtio-blk | NON implementato, rimandato dichiarato | — |
 | APIC locale / IOAPIC | NON implementato, rimandato dichiarato (PIC resta) | — |
 | DMA, bus mastering, MSI | NON implementati | — |
@@ -82,7 +84,7 @@ interrupt: provato da M11b/M14. APIC è il candidato naturale dopo
   niente assegnazione risorse, niente capability/PCIe ECAM, tabella
   fissa 32 dispositivi (oltre: contati, non registrati), config
   space solo meccanismo 1.
-- Disco: vedi limiti ATA sopra. Nessun filesystem su disco (ramfs
-  resta in RAM), nessuna partizione.
+- Disco: vedi limiti ATA sopra. Da M9 filesystem FAT32 su disco
+  via VFS (docs/VFS.md), volume a settore 0, nessuna partizione.
 - QEMU i440fx/piix3 è la piattaforma provata; hardware reale
   NOT TESTED. CI QEMU NOT TESTED (workflow non pushato, dichiarato).

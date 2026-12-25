@@ -1,0 +1,22 @@
+# Programma utente busy M8: stampa e gira senza mai cedere ne
+# uscire; solo preemption PIT + uccidi da shell lo fermano.
+giri: u64 = u64(0)
+
+funzione avvio() {
+    scrivi_byte_utente(u64(0), 'U')
+    scrivi_byte_utente(u64(1), 'T')
+    scrivi_byte_utente(u64(2), 'E')
+    scrivi_byte_utente(u64(3), 'N')
+    scrivi_byte_utente(u64(4), 'T')
+    scrivi_byte_utente(u64(5), 'E')
+    scrivi_byte_utente(u64(6), '-')
+    scrivi_byte_utente(u64(7), 'B')
+    scrivi_byte_utente(u64(8), 'U')
+    scrivi_byte_utente(u64(9), 'S')
+    scrivi_byte_utente(u64(10), 'Y')
+    scrivi_byte_utente(u64(11), '\n')
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()), u64(12), u64(0))
+    mentre vero {
+        giri = giri + u64(1)
+    }
+}

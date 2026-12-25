@@ -1,0 +1,698 @@
+# Dante OS M9: VFS minimo in Dante sopra ramfs (montaggio 0, nome
+# "ram") e FAT32 su disco (montaggio 1, nome "disco"). Interfaccia
+# unica mount/file/cartella/metadati con errori come valori u64
+# (docs/VFS.md): 0 ok, 1 non montato, 2 nome/argomento invalido,
+# 3 non trovato, 4 esiste gia, 5 pieno/codice IO, 6 da handler,
+# 7 volume corrotto, 8 non supportato/occupato/non vuoto.
+# Nomi: ramfs 1-4 caratteri [a-z0-9] impacchettati in nome1 (come
+# ramfs_nome); disco 8.3 nome1=base 8 caratteri con spazi, nome2=
+# estensione 3 caratteri con spazi (LFN assente dichiarato).
+# cartella = cluster directory FAT32 (0 = radice); ramfs accetta
+# solo cartella 0 (niente sottocartelle, dichiarato).
+# Un solo file aperto in tutto il VFS (dichiarato): apri concorrente
+# = codice 8, cancella/tronca con file aperto = codice 8. Ogni
+# operazione pubblica gira con interrupt disabilitati (IF
+# preservato): shell e syscall utente non si interlacciano dentro
+# un'operazione; il prezzo dichiarato e ritardo IRQ durante le
+# operazioni disco (byte seriali persi contati dal driver).
+# Percorsi: buffer di 64 byte in heap a inizio_heap+201728 (dopo
+# cache FAT32 201216..201728); shell e syscall copiano il percorso
+# e chiamano vfs_risolvi_percorso: "/disco/SUB/FILE.TXT",
+# "/ram/nota", nome nudo = file ramfs (compatibilita shell M14).
+importa "ramfs.dante"
+importa "fat32.dante"
+
+base_percorso: usize = usize(0)
+profondita_lock: u64 = u64(0)
+if_salvato: booleano = falso
+ultimo_errore_vfs: u64 = u64(0)
+aperto_vfs: booleano = falso
+aperto_montaggio: u64 = u64(0)
+aperto_nome_ram: u64 = u64(0)
+# esito risoluzione percorso
+percorso_montaggio: u64 = u64(0)
+percorso_genitore: u64 = u64(0)
+percorso_nome1: u64 = u64(0)
+percorso_nome2: u64 = u64(0)
+percorso_e_cartella: booleano = falso
+percorso_cartella: u64 = u64(0)
+
+funzione vfs_blocca() {
+    pericoloso {
+        se profondita_lock == u64(0) {
+            if_salvato = leggi_flag_interrupt()
+            disabilita_interrupt()
+        }
+    }
+    profondita_lock = profondita_lock + u64(1)
+}
+
+funzione vfs_sblocca() {
+    profondita_lock = profondita_lock - u64(1)
+    pericoloso {
+        se profondita_lock == u64(0) e if_salvato {
+            abilita_interrupt()
+        }
+    }
+}
+
+pubblica funzione vfs_inizializza() {
+    ramfs_inizializza()
+    pericoloso {
+        base_percorso = inizio_heap() + usize(201728)
+    }
+}
+
+pubblica funzione vfs_ultimo_errore() -> u64 {
+    restituisci ultimo_errore_vfs
+}
+
+pubblica funzione vfs_monta(montaggio: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = u64(2)
+    se montaggio == u64(0) {
+        codice = u64(0)
+    } altrimenti se montaggio == u64(1) {
+        codice = fat32_monta()
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_montato(montaggio: u64) -> booleano {
+    se montaggio == u64(0) {
+        restituisci vero
+    }
+    se montaggio == u64(1) {
+        restituisci fat32_montato()
+    }
+    restituisci falso
+}
+
+funzione nome_ram_valido(nome1: u64, nome2: u64) -> booleano {
+    se nome2 != u64(0) o nome1 == u64(0) o nome1 >> u64(32) != u64(0) {
+        restituisci falso
+    }
+    i: u64 = u64(0)
+    mentre i < u64(4) {
+        c: u64 = nome1 >> i * u64(8) & u64(255)
+        se c != u64(0) e (c < u64(97) o c > u64(122)) e (c < u64(48) o c > u64(57)) {
+            restituisci falso
+        }
+        i = i + u64(1)
+    }
+    restituisci vero
+}
+
+funzione controllo_montaggio(montaggio: u64, cartella: u64) -> u64 {
+    se montaggio > u64(1) {
+        restituisci u64(2)
+    }
+    se montaggio == u64(0) e cartella != u64(0) {
+        restituisci u64(8)
+    }
+    se montaggio == u64(1) e fat32_montato() == falso {
+        restituisci u64(1)
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione vfs_conta(montaggio: u64, cartella: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    risultato: u64 = u64(0)
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            risultato = ramfs_conta()
+        } altrimenti {
+            risultato = fat32_conta(cartella)
+            codice = fat32_ultimo_errore()
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci risultato
+}
+
+funzione voce_ram_campo(indice: u64, campo: u64) -> u64 {
+    conta: u64 = u64(0)
+    i: u64 = u64(0)
+    mentre i < u64(16) {
+        nome: u64 = ramfs_voce_nome(i)
+        se nome != u64(0) {
+            se conta == indice {
+                se campo == u64(0) {
+                    restituisci nome
+                }
+                se campo == u64(1) o campo == u64(3) o campo == u64(4) o campo == u64(5) {
+                    restituisci u64(0)
+                }
+                se campo == u64(2) {
+                    restituisci ramfs_voce_dimensione(i)
+                }
+                ultimo_errore_vfs = u64(2)
+                restituisci ~u64(0)
+            }
+            conta = conta + u64(1)
+        }
+        i = i + u64(1)
+    }
+    ultimo_errore_vfs = u64(3)
+    restituisci ~u64(0)
+}
+
+pubblica funzione vfs_voce_campo(montaggio: u64, cartella: u64, indice: u64, campo: u64) -> u64 {
+    # campo: 0 nome1, 1 nome2, 2 dimensione, 3 tipo, 4 data
+    # grezza (ramfs 0 dichiarato), 5 cluster (ramfs 0). Errore ~0.
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    risultato: u64 = ~u64(0)
+    se codice != u64(0) {
+        ultimo_errore_vfs = codice
+    } altrimenti se montaggio == u64(0) {
+        risultato = voce_ram_campo(indice, campo)
+    } altrimenti {
+        risultato = fat32_voce_campo(cartella, indice, campo)
+        ultimo_errore_vfs = fat32_ultimo_errore()
+    }
+    vfs_sblocca()
+    restituisci risultato
+}
+
+pubblica funzione vfs_cerca_campo(montaggio: u64, cartella: u64, nome1: u64, nome2: u64, campo: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    risultato: u64 = ~u64(0)
+    se codice != u64(0) {
+        ultimo_errore_vfs = codice
+    } altrimenti se montaggio == u64(0) {
+        se nome_ram_valido(nome1, nome2) == falso {
+            ultimo_errore_vfs = u64(2)
+        } altrimenti se ramfs_esiste(nome1) == falso {
+            ultimo_errore_vfs = u64(3)
+        } altrimenti se campo == u64(2) {
+            risultato = ramfs_dimensione(nome1)
+            ultimo_errore_vfs = u64(0)
+        } altrimenti se campo == u64(3) o campo == u64(4) o campo == u64(5) {
+            risultato = u64(0)
+            ultimo_errore_vfs = u64(0)
+        } altrimenti {
+            ultimo_errore_vfs = u64(2)
+        }
+    } altrimenti {
+        risultato = fat32_cerca_campo(cartella, nome1, nome2, campo)
+        ultimo_errore_vfs = fat32_ultimo_errore()
+    }
+    vfs_sblocca()
+    restituisci risultato
+}
+
+pubblica funzione vfs_cartella_cluster(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    # cluster della sottocartella; ~0 con vfs_ultimo_errore se
+    # assente, non cartella o montaggio senza cartelle
+    tipo: u64 = vfs_cerca_campo(montaggio, cartella, nome1, nome2, u64(3))
+    se tipo == ~u64(0) {
+        restituisci ~u64(0)
+    }
+    se tipo != u64(1) {
+        ultimo_errore_vfs = u64(8)
+        restituisci ~u64(0)
+    }
+    restituisci vfs_cerca_campo(montaggio, cartella, nome1, nome2, u64(5))
+}
+
+pubblica funzione vfs_crea(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            se nome_ram_valido(nome1, nome2) == falso {
+                codice = u64(2)
+            } altrimenti se ramfs_esiste(nome1) {
+                codice = u64(4)
+            } altrimenti se ramfs_crea(nome1) == falso {
+                codice = u64(5)
+            }
+        } altrimenti {
+            codice = fat32_crea(cartella, nome1, nome2)
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_crea_cartella(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            codice = u64(8)
+        } altrimenti {
+            codice = fat32_crea_cartella(cartella, nome1, nome2)
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_cancella(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    se codice == u64(0) e aperto_vfs {
+        codice = u64(8)
+    }
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            se nome_ram_valido(nome1, nome2) == falso {
+                codice = u64(2)
+            } altrimenti se ramfs_esiste(nome1) == falso {
+                codice = u64(3)
+            } altrimenti se ramfs_cancella(nome1) == falso {
+                codice = u64(5)
+            }
+        } altrimenti {
+            codice = fat32_cancella(cartella, nome1, nome2)
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_tronca(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    se codice == u64(0) e aperto_vfs {
+        codice = u64(8)
+    }
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            se nome_ram_valido(nome1, nome2) == falso {
+                codice = u64(2)
+            } altrimenti se ramfs_esiste(nome1) == falso {
+                codice = u64(3)
+            } altrimenti se ramfs_tronca(nome1, u64(0)) == falso {
+                codice = u64(5)
+            }
+        } altrimenti {
+            codice = fat32_tronca(cartella, nome1, nome2)
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_apri(montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = controllo_montaggio(montaggio, cartella)
+    se codice == u64(0) e aperto_vfs {
+        codice = u64(8)
+    }
+    se codice == u64(0) {
+        se montaggio == u64(0) {
+            se nome_ram_valido(nome1, nome2) == falso {
+                codice = u64(2)
+            } altrimenti se ramfs_esiste(nome1) == falso {
+                codice = u64(3)
+            } altrimenti {
+                aperto_nome_ram = nome1
+            }
+        } altrimenti {
+            codice = fat32_apri(cartella, nome1, nome2)
+        }
+    }
+    se codice == u64(0) {
+        aperto_vfs = vero
+        aperto_montaggio = montaggio
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_dimensione_aperta() -> u64 {
+    se aperto_vfs == falso {
+        restituisci u64(0)
+    }
+    se aperto_montaggio == u64(0) {
+        restituisci ramfs_dimensione(aperto_nome_ram)
+    }
+    restituisci fat32_dimensione_aperta()
+}
+
+pubblica funzione vfs_leggi_byte(offset: u64) -> u64 {
+    vfs_blocca()
+    risultato: u64 = u64(256)
+    se aperto_vfs e offset < vfs_dimensione_aperta() {
+        se aperto_montaggio == u64(0) {
+            risultato = u64(ramfs_leggi(aperto_nome_ram, offset))
+        } altrimenti {
+            risultato = fat32_leggi_byte(offset)
+        }
+    }
+    vfs_sblocca()
+    restituisci risultato
+}
+
+pubblica funzione vfs_scrivi_byte(offset: u64, valore: u64) -> u64 {
+    vfs_blocca()
+    codice: u64 = u64(0)
+    se aperto_vfs == falso {
+        codice = u64(1)
+    } altrimenti se valore > u64(255) {
+        codice = u64(2)
+    } altrimenti se aperto_montaggio == u64(1) {
+        codice = fat32_scrivi_byte(offset, valore)
+    } altrimenti se offset >= u64(4096) {
+        codice = u64(2)
+    } altrimenti {
+        # buco azzerato come su FAT32: niente residui riusati
+        i: u64 = ramfs_dimensione(aperto_nome_ram)
+        mentre i < offset e codice == u64(0) {
+            se ramfs_scrivi(aperto_nome_ram, i, u8(0)) == falso {
+                codice = u64(5)
+            }
+            i = i + u64(1)
+        }
+        se codice == u64(0) e ramfs_scrivi(aperto_nome_ram, offset, u8(valore)) == falso {
+            codice = u64(5)
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_sincronizza() -> u64 {
+    vfs_blocca()
+    codice: u64 = u64(0)
+    se aperto_vfs e aperto_montaggio == u64(1) {
+        codice = fat32_sincronizza()
+    } altrimenti se fat32_montato() {
+        codice = fat32_sincronizza()
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_chiudi() -> u64 {
+    vfs_blocca()
+    codice: u64 = u64(0)
+    se aperto_vfs e aperto_montaggio == u64(1) {
+        codice = fat32_chiudi()
+    }
+    aperto_vfs = falso
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+funzione percorso_byte(indice: u64) -> u64 {
+    pericoloso {
+        restituisci u64(leggi_volatile(puntatore[u8](base_percorso + usize(indice))))
+    }
+    restituisci u64(0)
+}
+
+pubblica funzione vfs_percorso_imposta(indice: u64, valore: u64) -> booleano {
+    se base_percorso == usize(0) o indice >= u64(64) o valore > u64(255) {
+        restituisci falso
+    }
+    pericoloso {
+        scrivi_volatile(puntatore[u8](base_percorso + usize(indice)), u8(valore))
+    }
+    restituisci vero
+}
+
+funzione componente_uguale(inizio: u64, lung: u64, a: u8, b: u8, c: u8, d: u8, e5: u8) -> booleano {
+    attesi: u64 = u64(0)
+    se a != u8(0) {
+        attesi = attesi + u64(1)
+    }
+    se b != u8(0) {
+        attesi = attesi + u64(1)
+    }
+    se c != u8(0) {
+        attesi = attesi + u64(1)
+    }
+    se d != u8(0) {
+        attesi = attesi + u64(1)
+    }
+    se e5 != u8(0) {
+        attesi = attesi + u64(1)
+    }
+    se lung != attesi {
+        restituisci falso
+    }
+    se attesi > u64(0) e percorso_byte(inizio) != u64(a) {
+        restituisci falso
+    }
+    se attesi > u64(1) e percorso_byte(inizio + u64(1)) != u64(b) {
+        restituisci falso
+    }
+    se attesi > u64(2) e percorso_byte(inizio + u64(2)) != u64(c) {
+        restituisci falso
+    }
+    se attesi > u64(3) e percorso_byte(inizio + u64(3)) != u64(d) {
+        restituisci falso
+    }
+    se attesi > u64(4) e percorso_byte(inizio + u64(4)) != u64(e5) {
+        restituisci falso
+    }
+    restituisci vero
+}
+
+funzione impacchetta_ram(inizio: u64, lung: u64) -> u64 {
+    se lung == u64(0) o lung > u64(4) {
+        restituisci u64(0)
+    }
+    nome: u64 = u64(0)
+    i: u64 = u64(0)
+    mentre i < lung {
+        c: u64 = percorso_byte(inizio + i)
+        se (c < u64(97) o c > u64(122)) e (c < u64(48) o c > u64(57)) {
+            restituisci u64(0)
+        }
+        nome = nome | c << i * u64(8)
+        i = i + u64(1)
+    }
+    restituisci nome
+}
+
+funzione maiuscolo(c: u64) -> u64 {
+    se c >= u64(97) e c <= u64(122) {
+        restituisci c - u64(32)
+    }
+    restituisci c
+}
+
+funzione impacchetta_disco(inizio: u64, lung: u64) -> u64 {
+    # esito in percorso_nome1/nome2; 0 ok, 2 nome 8.3 invalido.
+    # Minuscole convertite in maiuscole (convenzione 8.3)
+    punto: u64 = lung
+    i: u64 = u64(0)
+    mentre i < lung {
+        se percorso_byte(inizio + i) == u64(46) {
+            se punto != lung {
+                restituisci u64(2)
+            }
+            punto = i
+        }
+        i = i + u64(1)
+    }
+    base_lung: u64 = punto
+    est_lung: u64 = u64(0)
+    se punto < lung {
+        est_lung = lung - punto - u64(1)
+    }
+    se base_lung == u64(0) o base_lung > u64(8) o est_lung > u64(3) {
+        restituisci u64(2)
+    }
+    nome1: u64 = u64(0)
+    i = u64(0)
+    mentre i < u64(8) {
+        c: u64 = u64(32)
+        se i < base_lung {
+            c = maiuscolo(percorso_byte(inizio + i))
+        }
+        nome1 = nome1 | c << i * u64(8)
+        i = i + u64(1)
+    }
+    nome2: u64 = u64(0)
+    i = u64(0)
+    mentre i < u64(3) {
+        c: u64 = u64(32)
+        se i < est_lung {
+            c = maiuscolo(percorso_byte(inizio + punto + u64(1) + i))
+        }
+        nome2 = nome2 | c << i * u64(8)
+        i = i + u64(1)
+    }
+    se fat32_nome_valido(nome1, nome2) == falso {
+        restituisci u64(2)
+    }
+    percorso_nome1 = nome1
+    percorso_nome2 = nome2
+    restituisci u64(0)
+}
+
+pubblica funzione vfs_risolvi_percorso(lung: u64, ultimo_cartella: booleano) -> u64 {
+    # ultimo_cartella vero: l'ultimo componente e una cartella da
+    # elencare (percorso_cartella = suo cluster). Barra finale:
+    # percorso_e_cartella vero (crea cartella). Solo montaggio
+    # ("/disco"): radice, percorso_e_cartella vero.
+    vfs_blocca()
+    codice: u64 = u64(0)
+    percorso_nome1 = u64(0)
+    percorso_nome2 = u64(0)
+    percorso_genitore = u64(0)
+    percorso_cartella = u64(0)
+    percorso_e_cartella = falso
+    se lung == u64(0) o lung > u64(63) o base_percorso == usize(0) {
+        ultimo_errore_vfs = u64(2)
+        vfs_sblocca()
+        restituisci u64(2)
+    }
+    fine: u64 = lung
+    se percorso_byte(fine - u64(1)) == u64(47) e fine > u64(1) {
+        percorso_e_cartella = vero
+        fine = fine - u64(1)
+    }
+    inizio: u64 = u64(0)
+    se percorso_byte(u64(0)) == u64(47) {
+        inizio = u64(1)
+    }
+    se inizio >= fine {
+        ultimo_errore_vfs = u64(2)
+        vfs_sblocca()
+        restituisci u64(2)
+    }
+    # primo componente
+    comp_fine: u64 = inizio
+    mentre comp_fine < fine e percorso_byte(comp_fine) != u64(47) {
+        comp_fine = comp_fine + u64(1)
+    }
+    se comp_fine == fine e inizio == u64(0) e percorso_e_cartella == falso {
+        # nome nudo: file ramfs, compatibilita shell
+        percorso_montaggio = u64(0)
+        percorso_nome1 = impacchetta_ram(inizio, fine - inizio)
+        se percorso_nome1 == u64(0) o ultimo_cartella {
+            codice = u64(2)
+        }
+        ultimo_errore_vfs = codice
+        vfs_sblocca()
+        restituisci codice
+    }
+    se componente_uguale(inizio, comp_fine - inizio, 'r', 'a', 'm', u8(0), u8(0)) {
+        percorso_montaggio = u64(0)
+    } altrimenti se componente_uguale(inizio, comp_fine - inizio, 'd', 'i', 's', 'c', 'o') {
+        percorso_montaggio = u64(1)
+    } altrimenti {
+        ultimo_errore_vfs = u64(2)
+        vfs_sblocca()
+        restituisci u64(2)
+    }
+    se comp_fine == fine {
+        # solo montaggio: radice
+        percorso_e_cartella = vero
+        percorso_cartella = u64(0)
+        ultimo_errore_vfs = u64(0)
+        vfs_sblocca()
+        restituisci u64(0)
+    }
+    corrente: u64 = u64(0)
+    posizione: u64 = comp_fine + u64(1)
+    mentre codice == u64(0) {
+        comp_inizio: u64 = posizione
+        comp_fine = posizione
+        mentre comp_fine < fine e percorso_byte(comp_fine) != u64(47) {
+            comp_fine = comp_fine + u64(1)
+        }
+        comp_lung: u64 = comp_fine - comp_inizio
+        se comp_lung == u64(0) {
+            codice = u64(2)
+        } altrimenti se comp_fine == fine e ultimo_cartella == falso {
+            # ultimo componente: file (o cartella da creare)
+            percorso_genitore = corrente
+            percorso_cartella = corrente
+            se percorso_montaggio == u64(0) {
+                se corrente != u64(0) {
+                    codice = u64(8)
+                } altrimenti {
+                    percorso_nome1 = impacchetta_ram(comp_inizio, comp_lung)
+                    percorso_nome2 = u64(0)
+                    se percorso_nome1 == u64(0) {
+                        codice = u64(2)
+                    }
+                }
+            } altrimenti {
+                codice = impacchetta_disco(comp_inizio, comp_lung)
+            }
+            posizione = fine
+        } altrimenti {
+            # componente cartella da risolvere
+            se percorso_montaggio == u64(0) {
+                codice = u64(8)
+            } altrimenti {
+                codice = impacchetta_disco(comp_inizio, comp_lung)
+                se codice == u64(0) {
+                    cluster: u64 = vfs_cartella_cluster(u64(1), corrente, percorso_nome1, percorso_nome2)
+                    se cluster == ~u64(0) {
+                        codice = ultimo_errore_vfs
+                    } altrimenti {
+                        corrente = cluster
+                        percorso_genitore = corrente
+                        percorso_cartella = corrente
+                        se comp_fine == fine {
+                            percorso_e_cartella = vero
+                        }
+                    }
+                }
+            }
+            posizione = comp_fine + u64(1)
+            se comp_fine == fine {
+                posizione = fine
+            }
+        }
+        se posizione >= fine {
+            ultimo_errore_vfs = codice
+            vfs_sblocca()
+            restituisci codice
+        }
+    }
+    ultimo_errore_vfs = codice
+    vfs_sblocca()
+    restituisci codice
+}
+
+pubblica funzione vfs_percorso_campo(campo: u64) -> u64 {
+    # 0 montaggio, 1 cartella genitore, 2 nome1, 3 nome2,
+    # 4 e_cartella (0/1), 5 cartella risolta
+    se campo == u64(0) {
+        restituisci percorso_montaggio
+    }
+    se campo == u64(1) {
+        restituisci percorso_genitore
+    }
+    se campo == u64(2) {
+        restituisci percorso_nome1
+    }
+    se campo == u64(3) {
+        restituisci percorso_nome2
+    }
+    se campo == u64(4) {
+        se percorso_e_cartella {
+            restituisci u64(1)
+        }
+        restituisci u64(0)
+    }
+    se campo == u64(5) {
+        restituisci percorso_cartella
+    }
+    restituisci ~u64(0)
+}

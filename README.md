@@ -126,6 +126,17 @@ libreria JSON/CSV sono aggiunte della 1.2.0.
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.
 
+**Dante Systems (sperimentale, branch `feat/systems-bare-metal`,
+non rilasciato):** profilo freestanding `x86_64-none` e programmi
+ring3 `x86_64-utente`, Dante OS modulare in Dante (scheduler
+preemptive, memoria virtuale W^X, driver PCI/ATA, VFS/FAT32,
+shell seriale, tooling/debug), provato in QEMU da
+`node test/sistemi.js`; fuzz/stress/benchmark M12 in
+`test/benchmark-sistemi.js` e docs/PERFORMANCE.md. Audit finale e
+versione proposta RC (Dante 1.3.0-rc.1 Systems, nessun tag/release)
+in [docs/SYSTEMS_AUDIT.md](docs/SYSTEMS_AUDIT.md), limiti e NOT
+TESTED (hardware reale, CI QEMU) in [docs/LIMITI.md](docs/LIMITI.md).
+
 Specifica completa in [SPECIFICA.md](SPECIFICA.md), API congelate in
 [docs/API.md](docs/API.md), tutorial in
 [docs/TUTORIAL.md](docs/TUTORIAL.md), compatibilità in

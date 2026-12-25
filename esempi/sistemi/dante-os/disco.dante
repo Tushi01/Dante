@@ -19,8 +19,18 @@ base_disco: usize = usize(0)
 settori_disco: u64 = u64(0)
 errore_ata: u64 = u64(0)
 pronto_disco: booleano = falso
+consenso_syscall_disco: booleano = falso
+
+pubblica funzione disco_consenti_syscall(consenti: booleano) {
+    # Syscall int 0x80: handler con IF=0, nessun rientro IRQ;
+    # il contesto dichiarato esenta dalla guardia handler (M9).
+    consenso_syscall_disco = consenti
+}
 
 funzione in_handler_disco() -> booleano {
+    se consenso_syscall_disco {
+        restituisci falso
+    }
     pericoloso {
         restituisci in_handler()
     }

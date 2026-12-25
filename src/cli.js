@@ -21,7 +21,7 @@ const {
 const { avviaLSP } = require('./lsp.js');
 const {
   generaIRSystems, generaCFreestanding, BOOT_ASM, LINKER_SCRIPT,
-  WRAPPER_ASM, WRAPPER_LINKER,
+  WRAPPER_ASM, WRAPPER_LINKER, verificaUtente, UTENTE_ASM, UTENTE_LINKER,
 } = require('./sistemi.js');
 
 const VERSIONE = 'Dante 1.2.0';
@@ -375,13 +375,56 @@ function verificaAncillariFreestanding(fs, file, ancillari, fileC) {
   }
 }
 
+// M11: symtab ELF64 -> righe "indirizzo nome" ordinate (deterministico).
+// Solo simboli definiti con nome; niente indirizzi inventati: se la
+// symtab manca, errore esplicito invece di una mappa vuota silenziosa.
+function mappaSimboliElf(buf) {
+  if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46 || buf[4] !== 2)
+    throw new Error('mappa simboli: ELF64 atteso');
+  const offSezioni = Number(buf.readBigUInt64LE(40));
+  const dimVoce = buf.readUInt16LE(58), numSezioni = buf.readUInt16LE(60);
+  const sezione = (i) => offSezioni + i * dimVoce;
+  let righe = null;
+  for (let i = 0; i < numSezioni; i++) {
+    const s = sezione(i);
+    if (buf.readUInt32LE(s + 4) !== 2) continue; // SHT_SYMTAB
+    const off = Number(buf.readBigUInt64LE(s + 24));
+    const dim = Number(buf.readBigUInt64LE(s + 32));
+    const link = buf.readUInt32LE(s + 40);
+    const dimSimbolo = Number(buf.readBigUInt64LE(s + 56)) || 24;
+    const str = sezione(link);
+    const offStr = Number(buf.readBigUInt64LE(str + 24));
+    const dimStr = Number(buf.readBigUInt64LE(str + 32));
+    righe = [];
+    for (let o = off; o + dimSimbolo <= off + dim; o += dimSimbolo) {
+      const nomeOff = buf.readUInt32LE(o);
+      const shndx = buf.readUInt16LE(o + 6);
+      const valore = buf.readBigUInt64LE(o + 8);
+      if (!nomeOff || shndx === 0 || nomeOff >= dimStr) continue;
+      if ((buf[o + 4] & 15) === 4) continue; // STT_FILE: non e un simbolo codice/dati
+      let fine = offStr + nomeOff;
+      while (fine < offStr + dimStr && buf[fine]) fine++;
+      const nome = buf.toString('utf8', offStr + nomeOff, fine);
+      if (nome) righe.push([valore, nome]);
+    }
+  }
+  if (!righe || !righe.length)
+    throw new Error('mappa simboli: symtab ELF assente o vuota');
+  righe.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1
+    : a[1] < b[1] ? -1 : 1);
+  return righe.map(([v, n]) =>
+    v.toString(16).padStart(16, '0') + ' ' + n).join('\n') + '\n';
+}
+
 function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   const path = require('path');
   const { spawnSync } = require('child_process');
   const eseguibile = eseguibileArg || file.replace(/\.dante$/i, '') + '.elf';
   const fileC = eseguibile + '.c';
   verificaUscitaCostruisci(fs, file, eseguibile, fileC, eseguibileArg);
+  const utente = !!(opzioni && opzioni.utente);
   const ir = generaIRSystems(sorgente, file);
+  if (utente) verificaUtente(ir);
   const dir = path.dirname(path.resolve(eseguibile));
   const base = path.basename(eseguibile);
   const bootS = path.join(dir, base + '.boot.S');
@@ -394,28 +437,35 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   const wrapperO = path.join(dir, base + '.wrapper.o');
   const bootElf = eseguibile.replace(/\.elf$/i, '') + '.boot.elf';
   const mappa = (opzioni && opzioni.mappa) ? eseguibile + '.map' : null;
+  const simboli = eseguibile + '.simboli'; // M11: mappa nome->indirizzo da symtab ELF
   const wrapperSTesto = WRAPPER_ASM.replace('payload.bin', base + '.payload.bin');
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     console.error(`Errore: la cartella di uscita ${dir} non esiste: creala tu o scegli un altro nome con --uscita`);
     process.exit(2);
   }
+  const binUtente = eseguibile + '.bin';
   verificaAncillariFreestanding(fs, file, [
-    { percorso: bootS, contenuto: BOOT_ASM },
-    { percorso: linker, contenuto: LINKER_SCRIPT },
+    { percorso: bootS, contenuto: utente ? UTENTE_ASM : BOOT_ASM },
+    { percorso: linker, contenuto: utente ? UTENTE_LINKER : LINKER_SCRIPT },
     { percorso: oggetto, contenuto: null },
     { percorso: bootOggetto, contenuto: null },
-    { percorso: payload, contenuto: null },
-    { percorso: wrapperS, contenuto: wrapperSTesto },
-    { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
-    { percorso: wrapperO, contenuto: null },
-    { percorso: bootElf, contenuto: null },
+    ...(utente
+      ? [{ percorso: binUtente, contenuto: null }]
+      : [{ percorso: payload, contenuto: null },
+         { percorso: wrapperS, contenuto: wrapperSTesto },
+         { percorso: wrapperLd, contenuto: WRAPPER_LINKER },
+         { percorso: wrapperO, contenuto: null },
+         { percorso: bootElf, contenuto: null }]),
     ...(mappa ? [{ percorso: mappa, contenuto: null }] : []),
+    { percorso: simboli, contenuto: null },
   ], fileC);
   fs.writeFileSync(fileC, generaCFreestanding(ir));
-  fs.writeFileSync(bootS, BOOT_ASM);
-  fs.writeFileSync(linker, LINKER_SCRIPT);
-  fs.writeFileSync(wrapperS, wrapperSTesto);
-  fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  fs.writeFileSync(bootS, utente ? UTENTE_ASM : BOOT_ASM);
+  fs.writeFileSync(linker, utente ? UTENTE_LINKER : LINKER_SCRIPT);
+  if (!utente) {
+    fs.writeFileSync(wrapperS, wrapperSTesto);
+    fs.writeFileSync(wrapperLd, WRAPPER_LINKER);
+  }
   const esegui = (cmd, args, cwd) => {
     const r = spawnSync(cmd, args, { encoding: 'utf8', cwd });
     if (r.error || r.status !== 0) {
@@ -454,16 +504,34 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   // byte-identiche (test permanente in test/sistemi.js).
   const flag = ['-ffreestanding', '-fno-pic', '-fno-pie', '-fno-stack-protector', '-mno-sse', '-mno-mmx', '-mgeneral-regs-only',
     '-mno-red-zone', '-mcmodel=small', '-fno-strict-aliasing',
+    // M11: frame pointer kernel: stack trace panic best-effort
+    // (docs/DEBUG.md); utente escluso, 2 pagine RX strette
+    ...(utente ? [] : ['-fno-omit-frame-pointer']),
     '-fno-delete-null-pointer-checks', '-fno-ident', '-Wdate-time',
     `-ffile-prefix-map=${dir}=/dante`, `-ffile-prefix-map=${process.cwd()}=/dante`,
     '-std=c11', '-O2', '-Wall', '-Wextra'];
-  esegui(cc64[0], [...cc64[1], ...flag, '-c', fileC, '-o', oggetto]);
+  esegui(cc64[0], [...cc64[1], ...flag,
+    ...(utente ? ['-Wno-unused-function'] : []), '-c', fileC, '-o', oggetto]);
   esegui(cc64[0], [...cc64[1], '-ffreestanding', '-fno-pic', '-mno-sse', '-mgeneral-regs-only',
     '-fno-ident', `-ffile-prefix-map=${dir}=/dante`, '-c', bootS, '-o', bootOggetto]);
   // --fatal-warnings: un segmento RWX (warning ld) e un errore, non un avviso
   esegui('ld', ['-m', 'elf_x86_64', '-T', linker, '--build-id=none',
     '--fatal-warnings', ...(mappa ? ['-Map', mappa] : []),
     '-o', eseguibile, bootOggetto, oggetto]);
+  // M11: mappa simboli generata in build dalla symtab ELF (niente
+  // dipendenza da nm in build; test la verifica contro nm/readelf).
+  fs.writeFileSync(simboli, mappaSimboliElf(fs.readFileSync(eseguibile)));
+  if (utente) {
+    // M8: binario piatto caricato dal kernel come modulo Multiboot:
+    // 2 pagine codice RX + pagina dati RW, mai oltre 12 KiB
+    esegui('objcopy', ['-O', 'binary', eseguibile, binUtente]);
+    if (fs.statSync(binUtente).size > 12288) {
+      console.error('Errore: programma utente oltre 12 KiB (codice 2 pagine + dati): limite dichiarato del loader M8');
+      process.exit(1);
+    }
+    console.log(`Compilato utente x86_64-utente: ${eseguibile} (binario piatto: ${binUtente}, sorgente C: ${fileC}, simboli: ${simboli})`);
+    return;
+  }
   esegui('objcopy', ['-O', 'binary', eseguibile, payload]);
   if (fs.statSync(payload).size > 0x300000) {
     console.error('Errore: payload freestanding oltre 3 MiB: il wrapper Multiboot1 lo sovrascriverebbe; limite dichiarato, serve un bootloader vero');
@@ -476,7 +544,7 @@ function compilaFreestanding(fs, file, sorgente, eseguibileArg, opzioni) {
   esegui('ld', ['-m', 'elf_i386', '-T', wrapperLd, '--build-id=none',
     '--fatal-warnings', '-o', bootElf, wrapperO]);
   console.log(`Compilato freestanding x86_64-none: ${eseguibile} (boot QEMU: ${bootElf}, sorgente C: ${fileC}` +
-    (mappa ? `, mappa simboli: ${mappa}` : '') + ')');
+    `, simboli: ${simboli}` + (mappa ? `, mappa linker: ${mappa}` : '') + ')');
 }
 
 function erroreUso(messaggio) {
@@ -713,12 +781,14 @@ function avviaCLIInterna(argv) {
         (nomeProgetto ? path.join(process.cwd(), nomeProgetto) : undefined);
       // M3: x86_64-freestanding e alias dichiarato di x86_64-none
       if (flag.target === 'x86_64-freestanding') flag.target = 'x86_64-none';
-      if (flag.target !== undefined && flag.target !== 'x86_64-none')
-        erroreUso(`target non supportato: "${flag.target}" (supportato: x86_64-none, alias x86_64-freestanding; aarch64-none e riscv64-none sono pianificati, non implementati)`);
-      if (flag.target === 'x86_64-none') {
+      if (flag.target !== undefined && flag.target !== 'x86_64-none' &&
+          flag.target !== 'x86_64-utente')
+        erroreUso(`target non supportato: "${flag.target}" (supportati: x86_64-none, alias x86_64-freestanding, x86_64-utente ring3; aarch64-none e riscv64-none sono pianificati, non implementati)`);
+      if (flag.target === 'x86_64-none' || flag.target === 'x86_64-utente') {
         if (flag.debug)
-          erroreUso('--debug non è supportato col target x86_64-none: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker');
-        compilaFreestanding(fs, file, sorgente, uscita, { mappa: !!flag.mappa });
+          erroreUso(`--debug non è supportato col target ${flag.target}: i simboli ELF ci sono sempre, usa --mappa per la mappa del linker`);
+        compilaFreestanding(fs, file, sorgente, uscita,
+          { mappa: !!flag.mappa, utente: flag.target === 'x86_64-utente' });
       } else {
         if (flag.mappa)
           erroreUso('--mappa è solo per il target freestanding: aggiungi --target x86_64-none');

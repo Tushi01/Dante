@@ -1,0 +1,337 @@
+# Dante Systems M12: stress deterministico in QEMU (niente
+# simulazioni: task, frame e disco veri). Fasi con contatori esatti
+# o minimi dichiarati stampati su seriale:
+# 1) 8 task busy (slot 1-8, massimo scheduler) che non cedono mai:
+#    tutti devono avanzare per preemption PIT (quanto 1 tick),
+#    preemption >= 40 prima dello stop.
+# 2) mutex conteso: 8 task x 500 incrementi con cedi dentro la
+#    sezione critica: totale esatto 4000, attese > 0.
+# 3) cedi/dormi: 8 task x 200 cicli (dormi 1 ogni 20): esatto 1600.
+# 4) allocatore frame: 50 cicli x 256 frame allocati/liberati in
+#    ordine inverso, frame_liberi invariante esatto, statistiche
+#    alloc/libera +12800 esatte, nessun duplicato in un ciclo.
+# 5) FAT32: file GRANDE.BIN 524288 byte pattern scritto e riletto
+#    esatto, poi 200 file F000.TXT..F199.TXT creati/scritti/
+#    riletti/cancellati, conteggio directory esatto a ogni fase.
+# Layout heap: tabella scheduler 0, mutex 1024, giri 2048,
+# indirizzi frame 4096 (256 x 8 byte), stack task 64..128 KiB
+# (8 x 8 KiB), ramfs 128 KiB, disco/FAT32 cache ~196 KiB,
+# bitmap allocatore 256 KiB (partizioni dei moduli, verificate).
+importa "dante-os/seriale.dante"
+importa "dante-os/scheduler.dante"
+importa "dante-os/pit.dante"
+importa "dante-os/memoria.dante"
+importa "dante-os/vfs.dante"
+
+errori: u64 = u64(0)
+stop_busy: booleano = falso
+contatore_mutex: u64 = u64(0)
+contatore_cicli: u64 = u64(0)
+mutex_addr: usize = usize(0)
+
+funzione controlla(condizione: booleano) {
+    se condizione == falso {
+        errori = errori + u64(1)
+    }
+}
+
+funzione stampa4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        seriale_scrivi_byte(a)
+    }
+    se b != u8(0) {
+        seriale_scrivi_byte(b)
+    }
+    se c != u8(0) {
+        seriale_scrivi_byte(c)
+    }
+    se d != u8(0) {
+        seriale_scrivi_byte(d)
+    }
+}
+
+funzione gestore_interrupt(vettore: u64) {
+    se vettore == u64(32) {
+        scheduler_tick_irq()
+    }
+}
+
+funzione task_fine() {
+    scheduler_task_fine()
+}
+
+funzione giri_slot(slot: u64) -> u64 {
+    risultato: u64 = u64(0)
+    pericoloso {
+        risultato = leggi_volatile(puntatore[u64](inizio_heap() + usize(2048) + usize(slot) * usize(8)))
+    }
+    restituisci risultato
+}
+
+funzione task_busy() {
+    slot: u64 = scheduler_corrente()
+    mentre stop_busy == falso {
+        pericoloso {
+            p: puntatore[u64] = puntatore[u64](inizio_heap() + usize(2048) + usize(slot) * usize(8))
+            scrivi_volatile(p, leggi_volatile(p) + u64(1))
+        }
+    }
+}
+
+funzione task_mutex() {
+    i: u64 = u64(0)
+    mentre i < u64(500) {
+        se mutex_acquisisci(mutex_addr) == falso {
+            errori = errori + u64(1)
+            restituisci
+        }
+        v: u64 = contatore_mutex
+        scheduler_cedi()
+        contatore_mutex = v + u64(1)
+        se mutex_rilascia(mutex_addr) == falso {
+            errori = errori + u64(1)
+            restituisci
+        }
+        i = i + u64(1)
+    }
+}
+
+funzione task_cicli() {
+    i: u64 = u64(0)
+    mentre i < u64(200) {
+        scheduler_cedi()
+        se i % u64(20) == u64(19) {
+            scheduler_dormi(u64(1))
+        }
+        i = i + u64(1)
+    }
+    se mutex_acquisisci(mutex_addr) {
+        contatore_cicli = contatore_cicli + u64(200)
+        mutex_rilascia(mutex_addr)
+    } altrimenti {
+        errori = errori + u64(1)
+    }
+}
+
+funzione crea8(ingresso: usize) {
+    slot: u64 = u64(1)
+    mentre slot <= u64(8) {
+        se scheduler_crea_task(slot, ingresso) == falso {
+            errori = errori + u64(1)
+        }
+        slot = slot + u64(1)
+    }
+}
+
+funzione nome_file(n: u64) -> u64 {
+    restituisci u64(70) | (u64(48) + n / u64(100)) << u64(8) | (u64(48) + n / u64(10) % u64(10)) << u64(16) | (u64(48) + n % u64(10)) << u64(24) | u64(32) << u64(32) | u64(32) << u64(40) | u64(32) << u64(48) | u64(32) << u64(56)
+}
+
+funzione avvio() {
+    vfs_inizializza()
+    pericoloso {
+        carica_idt()
+        rimappa_pic()
+        mutex_addr = inizio_heap() + usize(1024)
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(65536), usize(8192), usize(8192), u64(8)) == falso {
+            errori = errori + u64(1)
+        }
+        se scheduler_quanto_imposta(u64(1)) == falso {
+            errori = errori + u64(1)
+        }
+        se memoria_inizializza() == falso {
+            errori = errori + u64(1)
+        }
+        se pit_inizializza(u64(1193)) != u64(0) {
+            errori = errori + u64(1)
+        }
+    }
+    controlla(mutex_inizializza(mutex_addr))
+    # fase 1: 8 busy, solo preemption li fa avanzare tutti
+    pericoloso {
+        crea8(indirizzo_funzione(task_busy))
+        smaschera_irq(u8(0))
+        abilita_interrupt()
+    }
+    limite: u64 = scheduler_tick() + u64(5000)
+    tutti: booleano = falso
+    mentre scheduler_tick() < limite e tutti == falso {
+        tutti = scheduler_preemption() >= u64(40)
+        slot: u64 = u64(1)
+        mentre slot <= u64(8) {
+            se giri_slot(slot) == u64(0) {
+                tutti = falso
+            }
+            slot = slot + u64(1)
+        }
+        se tutti == falso {
+            scheduler_cedi()
+        }
+    }
+    controlla(tutti)
+    stop_busy = vero
+    scheduler_attendi()
+    giri_min: u64 = giri_slot(u64(1))
+    slot2: u64 = u64(2)
+    mentre slot2 <= u64(8) {
+        se giri_slot(slot2) < giri_min {
+            giri_min = giri_slot(slot2)
+        }
+        slot2 = slot2 + u64(1)
+    }
+    stampa4('B', 'U', 'S', 'Y')
+    stampa4('8', ' ', 'g', 'i')
+    stampa4('r', 'i', '-', 'm')
+    stampa4('i', 'n', ' ', u8(0))
+    seriale_scrivi_u64(giri_min)
+    stampa4(' ', 'p', 'r', 'e')
+    stampa4('e', 'm', 'p', 't')
+    stampa4('i', 'o', 'n', ' ')
+    seriale_scrivi_u64(scheduler_preemption())
+    seriale_scrivi_byte('\n')
+    # fase 2: mutex 8x500 esatto
+    pericoloso {
+        crea8(indirizzo_funzione(task_mutex))
+    }
+    scheduler_attendi()
+    controlla(contatore_mutex == u64(4000))
+    controlla(mutex_attese_totali() > u64(0))
+    stampa4('M', 'U', 'T', 'E')
+    stampa4('X', '8', ' ', u8(0))
+    seriale_scrivi_u64(contatore_mutex)
+    stampa4(' ', 'a', 't', 't')
+    stampa4('e', 's', 'e', ' ')
+    seriale_scrivi_u64(mutex_attese_totali())
+    seriale_scrivi_byte('\n')
+    # fase 3: cedi/dormi 8x200 esatto, switch contati
+    switch_prima: u64 = scheduler_switch()
+    pericoloso {
+        crea8(indirizzo_funzione(task_cicli))
+    }
+    scheduler_attendi()
+    controlla(contatore_cicli == u64(1600))
+    stampa4('C', 'I', 'C', 'L')
+    stampa4('I', '8', ' ', u8(0))
+    seriale_scrivi_u64(contatore_cicli)
+    stampa4(' ', 's', 'w', 'i')
+    stampa4('t', 'c', 'h', ' ')
+    seriale_scrivi_u64(scheduler_switch() - switch_prima)
+    seriale_scrivi_byte('\n')
+    # fase 4: frame 50x256, invariante e statistiche esatte
+    liberi_prima: u64 = frame_liberi()
+    alloc_prima: u64 = memoria_statistica(u64(1))
+    libera_prima: u64 = memoria_statistica(u64(2))
+    ciclo: u64 = u64(0)
+    mentre ciclo < u64(50) {
+        n: u64 = u64(0)
+        mentre n < u64(256) {
+            f: usize = alloca_frame()
+            controlla(f != usize(0))
+            pericoloso {
+                scrivi_volatile(puntatore[usize](inizio_heap() + usize(4096) + usize(n) * usize(8)), f)
+                # duplicato nello stesso ciclo = allocatore rotto
+                m: u64 = u64(0)
+                mentre m < n {
+                    se leggi_volatile(puntatore[usize](inizio_heap() + usize(4096) + usize(m) * usize(8))) == f {
+                        errori = errori + u64(1)
+                    }
+                    m = m + u64(1)
+                }
+            }
+            n = n + u64(1)
+        }
+        controlla(frame_liberi() == liberi_prima - u64(256))
+        n = u64(256)
+        mentre n > u64(0) {
+            n = n - u64(1)
+            pericoloso {
+                libera_frame(leggi_volatile(puntatore[usize](inizio_heap() + usize(4096) + usize(n) * usize(8))))
+            }
+        }
+        controlla(frame_liberi() == liberi_prima)
+        ciclo = ciclo + u64(1)
+    }
+    controlla(memoria_statistica(u64(1)) - alloc_prima == u64(12800))
+    controlla(memoria_statistica(u64(2)) - libera_prima == u64(12800))
+    stampa4('F', 'R', 'A', 'M')
+    stampa4('E', ' ', '1', '2')
+    stampa4('8', '0', '0', ' ')
+    stampa4('l', 'i', 'b', 'e')
+    stampa4('r', 'i', ' ', u8(0))
+    seriale_scrivi_u64(frame_liberi())
+    seriale_scrivi_byte('\n')
+    # fase 5: FAT32 file grande + 200 file
+    controlla(vfs_monta(u64(1)) == u64(0))
+    grande: u64 = fat32_nome8(u64(1312903751), u64(538985796))
+    controlla(vfs_crea(u64(1), u64(0), grande, u64(5130562)) == u64(0))
+    controlla(vfs_apri(u64(1), u64(0), grande, u64(5130562)) == u64(0))
+    i: u64 = u64(0)
+    mentre i < u64(524288) {
+        se vfs_scrivi_byte(i, (i * u64(7) + u64(3)) % u64(251)) != u64(0) {
+            errori = errori + u64(1)
+            i = u64(524288)
+        } altrimenti {
+            i = i + u64(1)
+        }
+    }
+    controlla(vfs_sincronizza() == u64(0))
+    controlla(vfs_dimensione_aperta() == u64(524288))
+    i = u64(0)
+    mentre i < u64(524288) {
+        se vfs_leggi_byte(i) != (i * u64(7) + u64(3)) % u64(251) {
+            errori = errori + u64(1)
+            i = u64(524288)
+        } altrimenti {
+            i = i + u64(1)
+        }
+    }
+    controlla(vfs_chiudi() == u64(0))
+    stampa4('F', 'A', 'T', '3')
+    stampa4('2', '-', 'G', 'R')
+    stampa4('A', 'N', 'D', 'E')
+    seriale_scrivi_byte(' ')
+    seriale_scrivi_u64(u64(524288))
+    seriale_scrivi_byte('\n')
+    n2: u64 = u64(0)
+    mentre n2 < u64(200) {
+        controlla(vfs_crea(u64(1), u64(0), nome_file(n2), u64(5527636)) == u64(0))
+        controlla(vfs_apri(u64(1), u64(0), nome_file(n2), u64(5527636)) == u64(0))
+        k: u64 = u64(0)
+        mentre k < u64(64) {
+            controlla(vfs_scrivi_byte(k, (n2 + k) % u64(251)) == u64(0))
+            k = k + u64(1)
+        }
+        controlla(vfs_chiudi() == u64(0))
+        n2 = n2 + u64(1)
+    }
+    controlla(vfs_conta(u64(1), u64(0)) == u64(201))
+    n2 = u64(0)
+    mentre n2 < u64(200) {
+        controlla(vfs_apri(u64(1), u64(0), nome_file(n2), u64(5527636)) == u64(0))
+        controlla(vfs_dimensione_aperta() == u64(64))
+        controlla(vfs_leggi_byte(u64(0)) == n2 % u64(251))
+        controlla(vfs_leggi_byte(u64(63)) == (n2 + u64(63)) % u64(251))
+        controlla(vfs_chiudi() == u64(0))
+        controlla(vfs_cancella(u64(1), u64(0), nome_file(n2), u64(5527636)) == u64(0))
+        n2 = n2 + u64(1)
+    }
+    controlla(vfs_conta(u64(1), u64(0)) == u64(1))
+    stampa4('F', 'A', 'T', '3')
+    stampa4('2', '-', 'F', 'I')
+    stampa4('L', 'E', '2', '0')
+    stampa4('0', '\n', u8(0), u8(0))
+    pericoloso {
+        disabilita_interrupt()
+    }
+    se errori == u64(0) {
+        stampa4('S', 'T', 'R', 'E')
+        stampa4('S', 'S', '-', 'O')
+        stampa4('K', '\n', u8(0), u8(0))
+    } altrimenti {
+        stampa4('S', 'T', 'R', 'E')
+        stampa4('S', 'S', '-', 'F')
+        stampa4('A', 'I', 'L', ' ')
+        seriale_scrivi_u64(errori)
+        seriale_scrivi_byte('\n')
+    }
+}

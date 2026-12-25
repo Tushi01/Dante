@@ -1,0 +1,27 @@
+# Programma utente M10 uno: eseguito da shell `esegui` dal VFS
+# (header DNTE + binario x86_64-utente, docs/UTENTE.md). Stampa,
+# attende 30 tick via syscall, stampa fine, esci(11). Gira in
+# ring3 concorrente con programma-due: isolamento per processo.
+# packed da due u32: letterali 64-bit pieni rifiutati (>2^53)
+funzione stampa_packed(basso: u32, alto: u32, lung: u64) {
+    valore: u64 = u64(basso) | u64(alto) << u64(32)
+    i: u64 = u64(0)
+    mentre i < lung {
+        scrivi_byte_utente(i, u8(valore >> i * u64(8) & u64(255)))
+        i = i + u64(1)
+    }
+    risultato_u: u64 = syscall_utente(u64(1), u64(memoria_utente()), lung, u64(0))
+}
+
+funzione avvio() {
+    # "PROGRAMMA-UNO\n" impacchettato little-endian in due u64
+    stampa_packed(u32(0x474f5250), u32(0x4d4d4152), u64(8))
+    stampa_packed(u32(0x4e552d41), u32(0xa4f), u64(6))
+    inizio: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
+    mentre syscall_utente(u64(2), u64(0), u64(0), u64(0)) < inizio + u64(30) {
+    }
+    # "UNO-FINE\n"
+    stampa_packed(u32(0x2d4f4e55), u32(0x454e4946), u64(8))
+    stampa_packed(u32(0x0a), u32(0), u64(1))
+    risultato_u: u64 = syscall_utente(u64(3), u64(11), u64(0), u64(0))
+}

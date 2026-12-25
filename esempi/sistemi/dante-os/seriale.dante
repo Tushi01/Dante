@@ -1,7 +1,7 @@
 # Dante OS M13/M14: driver seriale COM1 (modulo Dante, freestanding).
 # TX polling; RX a interrupt (IRQ4) con ring buffer 256 byte in heap
-# (partizione fissa inizio_heap+104 KiB: tabella/stack+guard
-# scheduler 0..104 KiB, ramfs da 128 KiB). Produttore unico = handler IRQ,
+# (partizione fissa inizio_heap+124 KiB: tabella/stack+guard
+# scheduler 0..124 KiB, ramfs da 128 KiB). Produttore unico = handler IRQ,
 # consumatore unico = shell: leggi-e-azzera atomico con IF preservato.
 # Ring pieno: byte scartato e contato (seriale_persi), mai overflow.
 base_rx: usize = usize(0)
@@ -42,8 +42,8 @@ pubblica funzione seriale_inizializza() -> u64 {
         restituisci u64(0)
     }
     pericoloso {
-        base_rx = inizio_heap() + usize(106496)
-        # K02 layout assert: ring entro partizione 104..128 KiB
+        base_rx = inizio_heap() + usize(126976)
+        # K02 layout assert: ring entro partizione 124..128 KiB
         se base_rx + usize(256) > inizio_heap() + usize(131072) o base_rx + usize(256) > fine_heap() {
             restituisci u64(1)
         }

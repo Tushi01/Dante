@@ -64,10 +64,13 @@ const NOMI_RISERVATI = new Set([
   'maschera_irq', 'info_multiboot', 'magic_multiboot', 'inizio_heap',
   'fine_heap', 'cambia_contesto', 'indirizzo_funzione',
   'leggi_flag_interrupt', 'in_handler', 'trampolino_fine',
+  'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo',
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0',
+  'syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+  'leggi_byte_utente',
 ]);
 const INCORPORATE = [
   'lunghezza', 'aggiungi', 'numero', 'testo', 'casuale', 'arrotonda', 'oppure',
@@ -1665,17 +1668,38 @@ class ControlloreTipi {
       expr.conversioneBassa = expr.nome;
       return expr.nome;
     }
+    if (['syscall_utente', 'memoria_utente', 'scrivi_byte_utente',
+        'leggi_byte_utente'].includes(expr.nome)) {
+      // M8: ABI utente sicura, niente blocco pericoloso: la syscall
+      // int 0x80 e il buffer utente sono l'interfaccia ring3, il
+      // kernel valida tutto. Fuori da un processo utente (kernel o
+      // interprete) non sono simulati: errore dichiarato altrove.
+      const tipiU = expr.argomenti.map((a) => this.tipoDi(a, ambiente, contesto));
+      const vuoleU = (attesi) => {
+        if (tipiU.length !== attesi.length ||
+            attesi.some((a, i) => tipiU[i] !== a))
+          this.errore(`"${expr.nome}" vuole (${attesi.join(', ')}), hai dato (${tipiU.map((t) => this.mostraTipo(t)).join(', ')})`, expr);
+      };
+      if (expr.nome === 'syscall_utente') {
+        vuoleU(['u64', 'u64', 'u64', 'u64']); return 'u64';
+      }
+      if (expr.nome === 'memoria_utente') { vuoleU([]); return 'usize'; }
+      if (expr.nome === 'scrivi_byte_utente') {
+        vuoleU(['u64', 'u8']); return 'booleano';
+      }
+      vuoleU(['u64']); return 'u64';
+    }
     if (['leggi_porta_u8', 'scrivi_porta_u8', 'leggi_porta_u16', 'scrivi_porta_u16', 'leggi_porta_u32', 'scrivi_porta_u32',
   'leggi_volatile', 'scrivi_volatile', 'carica_idt', 'abilita_interrupt',
   'disabilita_interrupt', 'rimappa_pic', 'smaschera_irq',
         'maschera_irq', 'info_multiboot', 'magic_multiboot',
         'inizio_heap', 'fine_heap', 'cambia_contesto',
         'indirizzo_funzione', 'leggi_flag_interrupt', 'in_handler',
-        'trampolino_fine',
+        'trampolino_fine', 'frame_interrotto', 'campo_frame', 'cambia_stack_interrotto',
   'leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4', 'scrivi_cr3',
   'invalida_tlb', 'abilita_nx', 'cpuid_eax', 'cpuid_edx', 'cpuid_ecx', 'inizio_testo',
   'fine_testo', 'inizio_dati', 'fine_dati', 'guardia_stack',
-  'chiama_indirizzo'].includes(expr.nome)) {
+  'chiama_indirizzo', 'imposta_rsp0', 'leggi_rsp0'].includes(expr.nome)) {
       if (!contesto.pericoloso)
         this.errore(`"${expr.nome}" è un intrinseco hardware pericoloso: mettilo in un blocco pericoloso { ... }`, expr);
       // indirizzo_funzione prende un nome nudo: non è un'espressione.
@@ -1706,7 +1730,14 @@ class ControlloreTipi {
       if (expr.nome === 'leggi_flag_interrupt' || expr.nome === 'in_handler') {
         vuole(0, []); return 'booleano';
       }
-      if (expr.nome === 'trampolino_fine') { vuole(0, []); return 'usize'; }
+      if (expr.nome === 'trampolino_fine' || expr.nome === 'frame_interrotto') {
+        vuole(0, []); return 'usize';
+      }
+      if (expr.nome === 'cambia_stack_interrotto') {
+        vuole(1, ['usize']); return 'booleano';
+      }
+      // M11: campo del frame interrotto (0..21, docs/DEBUG.md)
+      if (expr.nome === 'campo_frame') { vuole(1, ['u64']); return 'u64'; }
       // M4/M5: registri controllo tipizzati, CPUID, NX, TLB, confini ELF
       if (['leggi_cr0', 'leggi_cr2', 'leggi_cr3', 'leggi_cr4'].includes(expr.nome)) {
         vuole(0, []); return 'u64';
@@ -1720,6 +1751,8 @@ class ControlloreTipi {
       if (['inizio_testo', 'fine_testo', 'inizio_dati', 'fine_dati',
           'guardia_stack'].includes(expr.nome)) { vuole(0, []); return 'usize'; }
       if (expr.nome === 'chiama_indirizzo') { vuole(1, ['usize']); return 'niente'; }
+      if (expr.nome === 'imposta_rsp0') { vuole(1, ['u64']); return 'niente'; }
+      if (expr.nome === 'leggi_rsp0') { vuole(0, []); return 'u64'; }
       if (expr.nome === 'cambia_contesto') {
         vuole(2, ['puntatore[usize]', 'usize']); return 'niente';
       }

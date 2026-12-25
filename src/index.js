@@ -20,6 +20,7 @@ const { creaServerLSP, avviaLSP, percorsoDaUri } = require('./lsp.js');
 const { avviaCLI, VERSIONE, VERSIONE_NUMERICA, scegliCompilatoreC } = require('./cli.js');
 const {
   generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
 } = require('./sistemi.js');
 
 module.exports = {
@@ -32,4 +33,5 @@ module.exports = {
   leggiManifesto, trovaManifesto, risolviDipendenze, scriviBlocco, verificaBlocco,
   creaServerLSP, avviaLSP, percorsoDaUri,
   generaIRSystems, verificaIRSystems, generaCFreestanding, layoutTipo,
+  verificaUtente,
 };

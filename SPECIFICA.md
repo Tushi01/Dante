@@ -843,5 +843,13 @@ libc/runtime/refcount; alias target `x86_64-freestanding`,
 `--mappa` mappa simboli) più
 `kernel.boot.elf` Multiboot1 per QEMU. I nomi dei tipi fissi e degli
 intrinseci sono riservati: breaking minore dichiarato per programmi
-che li usavano come identificatori. Dettagli: docs/SYSTEMS_PROGRAMMING.md,
+che li usavano come identificatori. Processi utente ring3 M8: `--target x86_64-utente` compila un
+programma Dante ring3 (intrinseci hardware rifiutati, ABI syscall
+`syscall_utente`/`memoria_utente`/`scrivi_byte_utente`/
+`leggi_byte_utente` fuori da `pericoloso`), caricato dal kernel
+da modulo Multiboot in address space separato; syscall `int 0x80`
+scrivi/tick/esci/alloca/leggi_file/leggi_percorso (M9, VFS
+ramfs+FAT32 docs/VFS.md) con validazione puntatori,
+fault utente = terminazione processo. ABI e limiti:
+docs/UTENTE.md. Dettagli: docs/SYSTEMS_PROGRAMMING.md,
 docs/UNSAFE_MODEL.md, docs/TARGET_ARCHITECTURE.md.

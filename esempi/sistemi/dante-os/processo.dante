@@ -1,0 +1,665 @@
+# Dante OS M8: processi utente ring3, isolamento, syscall.
+# Ogni processo ha address space proprio: PML4/PDPT nuove,
+# PDPT[0] = PD kernel condivisa (identity 0..1 GiB supervisor,
+# bit U=0: da ring3 ogni accesso kernel e page fault), PDPT[1] =
+# regione utente 1..2 GiB del processo: codice RX 0x40000000
+# (2 pagine), dati RW+NX 0x40002000 (buffer syscall 256 byte +
+# dati), guard 0x40003000 scollegata, stack RW+NX
+# 0x40004000..0x40006000, allocazioni da 0x40010000 (una PT,
+# tetto 0x40200000 dichiarato). W^X sempre: mai pagina utente
+# scrivibile ed eseguibile insieme.
+# Caricamento: binario piatto --target x86_64-utente passato come
+# modulo Multiboot1 (QEMU -initrd), copiato in frame propri dopo
+# aver riservato i frame del modulo (mai sovrascritto dall
+# allocatore). M10: anche da VFS (shell esegui, ramfs/FAT32) con
+# header DNTE 16 byte (magic+versione 1) davanti al binario:
+# file senza magic/dimensione fuori 17..12304 = non eseguibile,
+# rifiutato prima di allocare. Niente ELF parsing: formato
+# dichiarato in docs/UTENTE.md, binario max 12288 byte.
+# Syscall int 0x80 (gate DPL3, IF=0 nell handler: niente rientro
+# da IRQ; flag di rientro comunque): rax num_syscall, rdi/rsi/rdx
+# argomenti, risultato rax. Numeri/errori in docs/UTENTE.md.
+# Puntatori utente validati pagina per pagina (range, overflow,
+# presente+U, scrivibile se il kernel scrive): sonde ostili
+# rifiutate con codice errore, kernel e processo sopravvivono.
+# Fault ring3: processo terminato, switch al prossimo, kernel e
+# shell sopravvivono. Frame liberati solo dopo la terminazione,
+# mai mentre CR3 punta ancora all address space.
+tabella_p: usize = usize(0)
+in_syscall: booleano = falso
+
+funzione leggi_campo_p(slot: u64, offset: usize) -> usize {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[usize](tabella_p + usize(slot) * usize(384) + offset))
+    }
+    restituisci usize(0)
+}
+
+funzione scrivi_campo_p(slot: u64, offset: usize, valore: usize) {
+    pericoloso {
+        scrivi_volatile(puntatore[usize](tabella_p + usize(slot) * usize(384) + offset), valore)
+    }
+}
+
+funzione leggi_u32_p(indirizzo: usize) -> u32 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u32](indirizzo))
+    }
+    restituisci u32(0)
+}
+
+funzione leggi_u64_p(indirizzo: usize) -> u64 {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[u64](indirizzo))
+    }
+    restituisci u64(0)
+}
+
+funzione scrivi_u64_p(indirizzo: usize, valore: u64) {
+    pericoloso {
+        scrivi_volatile(puntatore[u64](indirizzo), valore)
+    }
+}
+
+funzione stampa_p4(a: u8, b: u8, c: u8, d: u8) {
+    se a != u8(0) {
+        seriale_scrivi_byte(a)
+    }
+    se b != u8(0) {
+        seriale_scrivi_byte(b)
+    }
+    se c != u8(0) {
+        seriale_scrivi_byte(c)
+    }
+    se d != u8(0) {
+        seriale_scrivi_byte(d)
+    }
+}
+
+pubblica funzione processo_inizializza(base_tabella: usize) -> booleano {
+    # tabella 8 slot x 384 byte in partizione heap del chiamante
+    se tabella_p != usize(0) o base_tabella == usize(0) {
+        restituisci falso
+    }
+    pericoloso {
+        se base_tabella < inizio_heap() o base_tabella + usize(3072) > fine_heap() {
+            restituisci falso
+        }
+    }
+    tabella_p = base_tabella
+    i: usize = usize(0)
+    mentre i < usize(3072) {
+        pericoloso {
+            scrivi_volatile(puntatore[u8](tabella_p + i), u8(0))
+        }
+        i = i + usize(1)
+    }
+    restituisci vero
+}
+
+funzione modulo_info() -> usize {
+    # indirizzo descrittore primo modulo Multiboot, 0 se assente
+    risultato: usize = usize(0)
+    pericoloso {
+        se magic_multiboot() == u32(732803074) {
+            info: usize = usize(info_multiboot())
+            se info != usize(0) e leggi_u32_p(info) & u32(8) != u32(0) e leggi_u32_p(info + usize(20)) >= u32(1) {
+                risultato = usize(leggi_u32_p(info + usize(24)))
+            }
+        }
+    }
+    restituisci risultato
+}
+
+pubblica funzione processo_modulo_presente() -> booleano {
+    restituisci modulo_info() != usize(0)
+}
+
+pubblica funzione processo_modulo_dimensione() -> u64 {
+    descrittore: usize = modulo_info()
+    se descrittore == usize(0) {
+        restituisci u64(0)
+    }
+    inizio: u64 = u64(leggi_u32_p(descrittore))
+    fine: u64 = u64(leggi_u32_p(descrittore + usize(4)))
+    se fine <= inizio {
+        restituisci u64(0)
+    }
+    restituisci fine - inizio
+}
+
+pubblica funzione processo_riserva_modulo() {
+    # riserva i frame del modulo prima di altre allocazioni;
+    # idempotente, processo_crea la richiama comunque
+    descrittore: usize = modulo_info()
+    se descrittore != usize(0) {
+        memoria_riserva(usize(leggi_u32_p(descrittore)),
+            usize(processo_modulo_dimensione()))
+    }
+}
+
+pubblica funzione processo_stato(slot: u64) -> u64 {
+    # 0 vuoto, 1 attivo, 2 finito (esci/uccidi), 3 fault
+    se tabella_p == usize(0) o slot > u64(7) {
+        restituisci u64(0)
+    }
+    restituisci u64(leggi_campo_p(slot, usize(48)))
+}
+
+pubblica funzione processo_frame(slot: u64) -> u64 {
+    # M11 controllo allocazioni: frame posseduti dallo slot
+    se tabella_p == usize(0) o slot > u64(7) {
+        restituisci u64(0)
+    }
+    restituisci u64(leggi_campo_p(slot, usize(24)))
+}
+
+pubblica funzione processo_codice(slot: u64) -> u64 {
+    se tabella_p == usize(0) o slot > u64(7) {
+        restituisci u64(0)
+    }
+    restituisci u64(leggi_campo_p(slot, usize(40)))
+}
+
+funzione registra_frame(slot: u64, frame: usize) -> booleano {
+    conteggio: u64 = u64(leggi_campo_p(slot, usize(24)))
+    se conteggio >= u64(40) {
+        restituisci falso
+    }
+    scrivi_campo_p(slot, usize(56) + usize(conteggio) * usize(8), frame)
+    scrivi_campo_p(slot, usize(24), usize(conteggio + u64(1)))
+    restituisci vero
+}
+
+funzione nuovo_frame_syscall(slot: u64) -> usize {
+    frame: usize = alloca_frame_syscall()
+    se frame == usize(0) {
+        restituisci usize(0)
+    }
+    se registra_frame(slot, frame) == falso {
+        # M11: niente leak se la tabella frame e piena
+        libera_frame_syscall(frame)
+        restituisci usize(0)
+    }
+    azzera_frame(frame)
+    restituisci frame
+}
+
+funzione azzera_frame(frame: usize) {
+    i: usize = usize(0)
+    mentre i < usize(4096) {
+        scrivi_u64_p(frame + i, u64(0))
+        i = i + usize(8)
+    }
+}
+
+funzione nuovo_frame(slot: u64) -> usize {
+    frame: usize = alloca_frame()
+    se frame == usize(0) {
+        restituisci usize(0)
+    }
+    se registra_frame(slot, frame) == falso {
+        libera_frame(frame)
+        restituisci usize(0)
+    }
+    azzera_frame(frame)
+    restituisci frame
+}
+
+funzione mappa_utente(slot: u64, va: usize, pa: usize, scrivibile: booleano, eseguibile: booleano) -> booleano {
+    # W^X imposto anche qui: mai scrivibile ed eseguibile insieme
+    se scrivibile e eseguibile {
+        restituisci falso
+    }
+    pt: usize = leggi_campo_p(slot, usize(16))
+    se pt == usize(0) o va < usize(1073741824) o va >= usize(1075838976) {
+        restituisci falso
+    }
+    voce: u64 = u64(pa) | u64(5)
+    se scrivibile {
+        voce = voce | u64(2)
+    }
+    se eseguibile == falso e memoria_nx() {
+        voce = voce | u64(1) << u64(63)
+    }
+    scrivi_u64_p(pt + (va >> usize(12) & usize(511)) * usize(8), voce)
+    restituisci vero
+}
+
+pubblica funzione processo_libera(slot: u64) -> booleano {
+    # solo processo finito/fault e non corrente: CR3 non deve
+    # puntare alle tabelle liberate (termina applica il prossimo)
+    se tabella_p == usize(0) o slot > u64(7) o slot == scheduler_corrente() {
+        restituisci falso
+    }
+    stato: u64 = processo_stato(slot)
+    se stato != u64(2) e stato != u64(3) {
+        restituisci falso
+    }
+    conteggio: u64 = u64(leggi_campo_p(slot, usize(24)))
+    i: u64 = u64(0)
+    mentre i < conteggio {
+        libera_frame(leggi_campo_p(slot, usize(56) + usize(i) * usize(8)))
+        i = i + u64(1)
+    }
+    j: usize = usize(0)
+    mentre j < usize(384) {
+        scrivi_campo_p(slot, j, usize(0))
+        j = j + usize(8)
+    }
+    restituisci vero
+}
+
+funzione processo_prepara(slot: u64, sorgente: usize, dimensione: u64, da_vfs: booleano, offset: u64) -> booleano {
+    # alloca AS, copia binario (memoria modulo o file VFS aperto
+    # a offset), mappa W^X, stato=1; NON crea il task: il
+    # chiamante VFS chiude il file prima di processo_attiva, cosi
+    # il programma non parte con il file ancora aperto
+    se tabella_p == usize(0) o slot < u64(1) o slot > u64(7) {
+        restituisci falso
+    }
+    se processo_stato(slot) == u64(2) o processo_stato(slot) == u64(3) {
+        processo_libera(slot)
+    }
+    se processo_stato(slot) != u64(0) o scheduler_stato(slot) == u64(1) o scheduler_stato(slot) == u64(2) {
+        restituisci falso
+    }
+    pd_kernel: usize = memoria_pd_kernel()
+    se dimensione == u64(0) o dimensione > u64(12288) o pd_kernel == usize(0) {
+        restituisci falso
+    }
+    se da_vfs == falso e sorgente == usize(0) {
+        restituisci falso
+    }
+    pml4: usize = nuovo_frame(slot)
+    pdpt: usize = nuovo_frame(slot)
+    pd: usize = nuovo_frame(slot)
+    pt: usize = nuovo_frame(slot)
+    codice1: usize = nuovo_frame(slot)
+    codice2: usize = nuovo_frame(slot)
+    dati: usize = nuovo_frame(slot)
+    stack1: usize = nuovo_frame(slot)
+    stack2: usize = nuovo_frame(slot)
+    se pml4 == usize(0) o pdpt == usize(0) o pd == usize(0) o pt == usize(0) o codice1 == usize(0) o codice2 == usize(0) o dati == usize(0) o stack1 == usize(0) o stack2 == usize(0) {
+        scrivi_campo_p(slot, usize(48), usize(2))
+        processo_libera(slot)
+        restituisci falso
+    }
+    scrivi_campo_p(slot, usize(0), pml4)
+    scrivi_campo_p(slot, usize(8), pd)
+    scrivi_campo_p(slot, usize(16), pt)
+    scrivi_campo_p(slot, usize(32), usize(1073807360))
+    scrivi_campo_p(slot, usize(40), usize(0))
+    # copia binario: codice offset 0..8192, dati offset 8192..12288
+    i: u64 = u64(0)
+    mentre i < dimensione {
+        destinazione: usize = codice1
+        scostamento: usize = usize(i)
+        se i >= u64(4096) e i < u64(8192) {
+            destinazione = codice2
+            scostamento = usize(i - u64(4096))
+        } altrimenti se i >= u64(8192) {
+            destinazione = dati
+            scostamento = usize(i - u64(8192))
+        }
+        valore: u64 = u64(0)
+        se da_vfs {
+            valore = vfs_leggi_byte(offset + i)
+            se valore > u64(255) {
+                # file troncato sotto i piedi: abort, niente AS
+                # parziale eseguito
+                scrivi_campo_p(slot, usize(48), usize(2))
+                processo_libera(slot)
+                restituisci falso
+            }
+        } altrimenti {
+            pericoloso {
+                valore = u64(leggi_volatile(puntatore[u8](sorgente + usize(i))))
+            }
+        }
+        pericoloso {
+            scrivi_volatile(puntatore[u8](destinazione + scostamento), u8(valore))
+        }
+        i = i + u64(1)
+    }
+    scrivi_u64_p(pml4, u64(pdpt) | u64(7))
+    scrivi_u64_p(pdpt, u64(pd_kernel) | u64(3))
+    scrivi_u64_p(pdpt + usize(8), u64(pd) | u64(7))
+    scrivi_u64_p(pd, u64(pt) | u64(7))
+    ok: booleano = vero
+    se mappa_utente(slot, usize(1073741824), codice1, falso, vero) == falso {
+        ok = falso
+    }
+    se mappa_utente(slot, usize(1073745920), codice2, falso, vero) == falso {
+        ok = falso
+    }
+    se mappa_utente(slot, usize(1073750016), dati, vero, falso) == falso {
+        ok = falso
+    }
+    se mappa_utente(slot, usize(1073758208), stack1, vero, falso) == falso {
+        ok = falso
+    }
+    se mappa_utente(slot, usize(1073762304), stack2, vero, falso) == falso {
+        ok = falso
+    }
+    se ok == falso {
+        scrivi_campo_p(slot, usize(48), usize(2))
+        processo_libera(slot)
+        restituisci falso
+    }
+    scrivi_campo_p(slot, usize(48), usize(1))
+    restituisci vero
+}
+
+funzione processo_attiva(slot: u64, base_stack_kernel: usize) -> booleano {
+    pml4: usize = leggi_campo_p(slot, usize(0))
+    se processo_stato(slot) != u64(1) o pml4 == usize(0) {
+        restituisci falso
+    }
+    se scheduler_crea_task_utente(slot, usize(1073741824), usize(1073766400), u64(pml4), base_stack_kernel) == falso {
+        scrivi_campo_p(slot, usize(48), usize(2))
+        processo_libera(slot)
+        restituisci falso
+    }
+    restituisci vero
+}
+
+pubblica funzione processo_crea(slot: u64, base_stack_kernel: usize) -> booleano {
+    descrittore: usize = modulo_info()
+    dimensione: u64 = processo_modulo_dimensione()
+    se descrittore == usize(0) o dimensione == u64(0) o dimensione > u64(12288) {
+        restituisci falso
+    }
+    sorgente: usize = usize(leggi_u32_p(descrittore))
+    memoria_riserva(sorgente, usize(dimensione))
+    se processo_prepara(slot, sorgente, dimensione, falso, u64(0)) == falso {
+        restituisci falso
+    }
+    restituisci processo_attiva(slot, base_stack_kernel)
+}
+
+pubblica funzione processo_esegui_vfs(slot: u64, base_stack_kernel: usize, montaggio: u64, cartella: u64, nome1: u64, nome2: u64) -> u64 {
+    # M10 esegui: 0 ok, 1 assente/non apribile, 2 non eseguibile
+    # (cartella, dimensione, magic/versione DNTE), 3 slot occupato
+    se processo_stato(slot) == u64(1) o scheduler_stato(slot) == u64(1) o scheduler_stato(slot) == u64(2) {
+        restituisci u64(3)
+    }
+    tipo: u64 = vfs_cerca_campo(montaggio, cartella, nome1, nome2, u64(3))
+    se tipo == ~u64(0) {
+        restituisci u64(1)
+    }
+    se tipo != u64(0) {
+        restituisci u64(2)
+    }
+    se vfs_apri(montaggio, cartella, nome1, nome2) != u64(0) {
+        restituisci u64(1)
+    }
+    dimensione: u64 = vfs_dimensione_aperta()
+    se dimensione < u64(17) o dimensione > u64(12304) {
+        vfs_chiudi()
+        restituisci u64(2)
+    }
+    se vfs_leggi_byte(u64(0)) != u64(68) o vfs_leggi_byte(u64(1)) != u64(78) o vfs_leggi_byte(u64(2)) != u64(84) o vfs_leggi_byte(u64(3)) != u64(69) o vfs_leggi_byte(u64(4)) != u64(1) {
+        vfs_chiudi()
+        restituisci u64(2)
+    }
+    preparato: booleano = processo_prepara(slot, usize(0), dimensione - u64(16), vero, u64(16))
+    vfs_chiudi()
+    se preparato == falso {
+        restituisci u64(2)
+    }
+    se processo_attiva(slot, base_stack_kernel) == falso {
+        restituisci u64(3)
+    }
+    restituisci u64(0)
+}
+
+funzione valida_puntatore(slot: u64, ptr: u64, lung: u64, scrivibile: booleano) -> u64 {
+    # 0 ok, 2 puntatore invalido, 3 lung invalida. Range,
+    # overflow e permessi pagina per pagina, mai fiducia nel ptr.
+    se lung > u64(4096) {
+        restituisci u64(3)
+    }
+    se ptr < u64(1073741824) o ptr >= u64(1075838976) {
+        restituisci u64(2)
+    }
+    fine: u64 = ptr + lung
+    se fine < ptr o fine > u64(1075838976) {
+        restituisci u64(2)
+    }
+    se lung == u64(0) {
+        restituisci u64(0)
+    }
+    pt: usize = leggi_campo_p(slot, usize(16))
+    pagina: u64 = ptr & ~u64(4095)
+    mentre pagina < fine {
+        voce: u64 = leggi_u64_p(pt + usize(pagina >> u64(12) & u64(511)) * usize(8))
+        se voce & u64(1) == u64(0) o voce & u64(4) == u64(0) {
+            restituisci u64(2)
+        }
+        se scrivibile e voce & u64(2) == u64(0) {
+            restituisci u64(2)
+        }
+        pagina = pagina + u64(4096)
+    }
+    restituisci u64(0)
+}
+
+funzione errore_syscall(codice: u64) -> u64 {
+    restituisci u64(0) - codice
+}
+
+pubblica funzione processo_gestisci_syscall() -> booleano {
+    frame: usize = usize(0)
+    pericoloso {
+        frame = frame_interrotto()
+    }
+    se frame == usize(0) {
+        restituisci falso
+    }
+    slot: u64 = scheduler_corrente()
+    num_syscall: u64 = leggi_u64_p(frame + usize(112))
+    a1: u64 = leggi_u64_p(frame + usize(72))
+    a2: u64 = leggi_u64_p(frame + usize(80))
+    a3: u64 = leggi_u64_p(frame + usize(88))
+    se in_syscall o processo_stato(slot) != u64(1) {
+        # rientro o syscall da task kernel: rifiuto -6, mai dispatch
+        scrivi_u64_p(frame + usize(112), errore_syscall(u64(6)))
+        restituisci vero
+    }
+    in_syscall = vero
+    risultato: u64 = errore_syscall(u64(1))
+    se num_syscall == u64(1) {
+        # scrivi(ptr, lung): seriale, lettura memoria utente
+        codice: u64 = valida_puntatore(slot, a1, a2, falso)
+        se codice != u64(0) {
+            risultato = errore_syscall(codice)
+        } altrimenti {
+            i: u64 = u64(0)
+            mentre i < a2 {
+                pericoloso {
+                    seriale_scrivi_byte(leggi_volatile(puntatore[u8](usize(a1) + usize(i))))
+                }
+                i = i + u64(1)
+            }
+            risultato = a2
+        }
+    } altrimenti se num_syscall == u64(2) {
+        risultato = scheduler_tick()
+    } altrimenti se num_syscall == u64(4) {
+        # alloca(pagine): bump RW+NX, tetto regione dichiarato
+        se a1 == u64(0) o a1 > u64(16) o frame_liberi() < a1 {
+            risultato = errore_syscall(u64(5))
+        } altrimenti {
+            base: usize = leggi_campo_p(slot, usize(32))
+            se base + usize(a1) * usize(4096) > usize(1075838976) {
+                risultato = errore_syscall(u64(5))
+            } altrimenti {
+                ok: booleano = vero
+                i: u64 = u64(0)
+                mentre i < a1 {
+                    frame_nuovo: usize = nuovo_frame_syscall(slot)
+                    se frame_nuovo == usize(0) o mappa_utente(slot, base + usize(i) * usize(4096), frame_nuovo, vero, falso) == falso {
+                        ok = falso
+                    }
+                    i = i + u64(1)
+                }
+                se ok {
+                    scrivi_campo_p(slot, usize(32), base + usize(a1) * usize(4096))
+                    risultato = u64(base)
+                } altrimenti {
+                    # rollback: niente mapping parziali visibili,
+                    # frame registrati liberati a fine processo
+                    pt: usize = leggi_campo_p(slot, usize(16))
+                    j: u64 = u64(0)
+                    mentre j < a1 {
+                        scrivi_u64_p(pt + ((base + usize(j) * usize(4096)) >> usize(12) & usize(511)) * usize(8), u64(0))
+                        j = j + u64(1)
+                    }
+                    risultato = errore_syscall(u64(5))
+                }
+            }
+        }
+    } altrimenti se num_syscall == u64(5) {
+        # leggi_file(nome_packed, ptr, lung): ramfs -> utente
+        codice: u64 = valida_puntatore(slot, a2, a3, vero)
+        se codice != u64(0) {
+            risultato = errore_syscall(codice)
+        } altrimenti se ramfs_esiste(a1) == falso {
+            risultato = errore_syscall(u64(4))
+        } altrimenti {
+            dimensione: u64 = ramfs_dimensione(a1)
+            copiati: u64 = dimensione
+            se copiati > a3 {
+                copiati = a3
+            }
+            i: u64 = u64(0)
+            mentre i < copiati {
+                pericoloso {
+                    scrivi_volatile(puntatore[u8](usize(a2) + usize(i)), ramfs_leggi(a1, i))
+                }
+                i = i + u64(1)
+            }
+            risultato = copiati
+        }
+    } altrimenti se num_syscall == u64(6) {
+        # M9 estensione ABI v1: leggi_percorso(ptr_nome, ptr_out,
+        # lung): percorso VFS null-terminato max 63 byte ("/disco/
+        # FILE.TXT", "/ram/nota", nome nudo ramfs), copia nel
+        # buffer utente. Errore -7 percorso invalido/non trovato/
+        # occupato; puntatori validati come le altre syscall.
+        fat32_consenti_syscall(vero)
+        disco_consenti_syscall(vero)
+        codice: u64 = valida_puntatore(slot, a1, u64(64), falso)
+        se codice == u64(0) {
+            codice = valida_puntatore(slot, a2, a3, vero)
+        }
+        se codice != u64(0) {
+            risultato = errore_syscall(codice)
+        } altrimenti {
+            lung_nome: u64 = u64(0)
+            mentre lung_nome < u64(64) {
+                carattere: u64 = u64(0)
+                pericoloso {
+                    carattere = u64(leggi_volatile(puntatore[u8](usize(a1) + usize(lung_nome))))
+                }
+                se carattere == u64(0) {
+                    lung_nome = lung_nome + u64(100)
+                } altrimenti {
+                    vfs_percorso_imposta(lung_nome, carattere)
+                    lung_nome = lung_nome + u64(1)
+                }
+            }
+            se lung_nome < u64(100) o lung_nome - u64(100) == u64(0) o lung_nome - u64(100) > u64(63) {
+                risultato = errore_syscall(u64(7))
+            } altrimenti se vfs_risolvi_percorso(lung_nome - u64(100), falso) != u64(0) {
+                risultato = errore_syscall(u64(7))
+            } altrimenti se vfs_apri(vfs_percorso_campo(u64(0)), vfs_percorso_campo(u64(1)), vfs_percorso_campo(u64(2)), vfs_percorso_campo(u64(3))) != u64(0) {
+                risultato = errore_syscall(u64(7))
+            } altrimenti {
+                dimensione: u64 = vfs_dimensione_aperta()
+                copiati: u64 = dimensione
+                se copiati > a3 {
+                    copiati = a3
+                }
+                i: u64 = u64(0)
+                mentre i < copiati {
+                    valore: u64 = vfs_leggi_byte(i)
+                    pericoloso {
+                        scrivi_volatile(puntatore[u8](usize(a2) + usize(i)), u8(valore))
+                    }
+                    i = i + u64(1)
+                }
+                vfs_chiudi()
+                risultato = copiati
+            }
+        }
+        fat32_consenti_syscall(falso)
+        disco_consenti_syscall(falso)
+    }
+    se num_syscall == u64(3) {
+        # esci(codice): terminazione, mai ritorno nel processo
+        scrivi_campo_p(slot, usize(40), usize(a1))
+        scrivi_campo_p(slot, usize(48), usize(2))
+        in_syscall = falso
+        # switch allo stub al ritorno dal dispatcher: qui si
+        # ritorna e basta, mai halt dopo una terminazione riuscita
+        se scheduler_termina_corrente() == falso {
+            pericoloso {
+                disabilita_interrupt()
+                mentre vero { }
+            }
+        }
+        restituisci vero
+    }
+    scrivi_u64_p(frame + usize(112), risultato)
+    in_syscall = falso
+    restituisci vero
+}
+
+pubblica funzione processo_fault(vettore: u64, codice: u64) -> booleano {
+    # vero solo fault ring3 gestito (processo terminato); fault
+    # kernel = falso, il chiamante panica come prima
+    frame: usize = usize(0)
+    cr2: u64 = u64(0)
+    pericoloso {
+        frame = frame_interrotto()
+        cr2 = leggi_cr2()
+    }
+    se frame == usize(0) o leggi_u64_p(frame + usize(144)) & u64(3) != u64(3) {
+        restituisci falso
+    }
+    slot: u64 = scheduler_corrente()
+    stampa_p4('U', 'T', 'E', 'N')
+    stampa_p4('T', 'E', '-', 'F')
+    stampa_p4('A', 'U', 'L', 'T')
+    stampa_p4('-', u8(0), u8(0), u8(0))
+    seriale_scrivi_u64(vettore)
+    seriale_scrivi_byte('-')
+    seriale_scrivi_u64(codice)
+    stampa_p4('-', 'C', 'R', '2')
+    seriale_scrivi_byte('-')
+    seriale_scrivi_u64(cr2)
+    seriale_scrivi_byte('\n')
+    scrivi_campo_p(slot, usize(40), usize(u64(128) + vettore))
+    scrivi_campo_p(slot, usize(48), usize(3))
+    se scheduler_termina_corrente() == falso {
+        pericoloso {
+            disabilita_interrupt()
+            mentre vero { }
+        }
+    }
+    restituisci vero
+}
+
+pubblica funzione processo_uccidi(slot: u64) -> booleano {
+    se processo_stato(slot) != u64(1) {
+        restituisci falso
+    }
+    se scheduler_uccidi(slot) == falso {
+        restituisci falso
+    }
+    scrivi_campo_p(slot, usize(40), usize(137))
+    scrivi_campo_p(slot, usize(48), usize(2))
+    restituisci processo_libera(slot)
+}

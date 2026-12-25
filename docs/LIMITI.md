@@ -200,21 +200,33 @@ supportata senza implementazione, documentazione e test
 - **Dante Systems (sperimentale, non rilasciato)**: profilo
   freestanding `x86_64-none` con subset systems (tipi fissi,
   puntatori, `pericoloso`, intrinseci porta/volatile, IDT/eccezioni
-  con handler Dante M11a, scheduler cooperativo M12, Dante OS
+  con handler Dante M11a, scheduler preemptive M12/M7 (mutex FIFO), Dante OS
   composto con shell seriale M14), boot QEMU
   Multiboot1 con wrapper ELF32, seriale COM1 verificata da
   `test/sistemi.js`. NON supportati e rifiutati con diagnostica:
   tipi heap/`numero`/`testo` nel freestanding, strutture
-  come valori systems completi, malloc generale, APIC, layout tastiera, scheduler preemptive/processi ring 3,
+  come valori systems completi, malloc generale, APIC, layout tastiera, priorita scheduler,
   AArch64/RISC-V (pianificati), LLVM. Systems 2.0 M3-M5: segmenti
   ELF W^X, guardia CPUID, panic CR2/registri, intrinseci
   CR/CPUID/NX/TLB, memoria virtuale Dante con guard page e demand
   da handler (modulo memoria, Dante OS la attiva). Systems 2.0 M6:
-  driver modulari pit/pci (enumerazione reale, BAR letti) e disco
+  processi ring3/syscall M8 (docs/UTENTE.md, limiti li), driver modulari pit/pci (enumerazione reale, BAR letti) e disco
   ATA PIO LBA28 (lettura/scrittura settore provate in QEMU su
   immagine file), intrinseci porta u16; virtio-blk e APIC rimandati
   dichiarati (docs/DRIVER.md), disco solo master primario LBA28
-  polling, niente filesystem su disco; programmi che
+  polling; Systems 2.0 M9: VFS + FAT32 persistente su disco
+  (docs/VFS.md: 8.3 senza LFN, timestamp fisso, max file 4 MiB,
+  un file aperto, niente partizioni/journaling); Systems 2.0
+  M10: Dante OS modulare/shell completa/esegui DNTE da VFS con 2
+  slot utente concorrenti, riavvia 8042 e spegni isa-debug-exit
+  QEMU (docs/DANTE_OS.md: ACPI hardware reale NOT TESTED, niente
+  fork/exec da processo utente, max 2 programmi shell insieme);
+  Systems 2.0 M11: tooling/debug panic/log/simboli/dump (client
+  gdb e DWARF NOT TESTED, docs/DEBUG.md); Systems 2.0 M12:
+  stabilizzazione fuzz/stress/benchmark/RC locale, versione
+  proposta Dante 1.3.0-rc.1 (Systems) senza tag/release/merge,
+  audit finale in docs/SYSTEMS_AUDIT.md;
+  programmi che
   non la inizializzano restano su identity-map boot RWX dichiarata.
   Identity-map 1 GiB, stack
   64 KiB fisso, mappa Multiboot letta dall'allocatore: adatto a QEMU,

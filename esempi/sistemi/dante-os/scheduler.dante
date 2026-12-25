@@ -1,0 +1,669 @@
+# Dante OS M7: scheduler PREEMPTIVE in Dante (modulo).
+# Preemption reale da timer: gestore_interrupt chiama
+# scheduler_tick_irq() a ogni IRQ0; a quanto scaduto (o risveglio
+# con idle in esecuzione) il task corrente viene sospeso anche se
+# non cede mai: il suo frame IRQ (15 GPR + rip/cs/rflags/rsp/ss,
+# salvato dallo stub) resta sul suo stack e cambia_stack_interrotto
+# fa ripartire lo stub dal frame del prossimo task. EOI parte nel
+# dispatcher prima dello switch, una sola volta. Handler sul stack
+# del task interrotto (niente IST per IRQ: IST1 resta al #DF);
+# handler limitato a tick+decisione, niente allocazioni/stampe.
+# in_handler() ridefinito onestamente: vero = contesto IRQ, dove
+# sono leciti solo tick, drain driver limitato e decisione di
+# preemption; cedi/dormi/mutex da handler sono rifiutati (falso),
+# mai switch a meta con EOI pendente. sti in handler vietato:
+# handler annidato non puo switchare (frame_interrotto = 0).
+# Stati task: 0 vuoto, 1 pronto, 2 esecuzione, 3 dormiente,
+# 4 bloccato (mutex), 5 finito. Slot 0 = idle (contesto avvio).
+# Round-robin senza priorita: scansione dal successivo, quanto
+# configurabile in tick; starvation esclusa se ogni task gira con
+# IF=1 (chi tiene cli o il mutex a lungo ritarda gli altri:
+# dichiarato, niente priority inheritance). Single-core.
+# Tabella heap record 64 byte: rsp, stato, risveglio, base stack,
+# attesa_su (mutex), attesa_da (tick), switch, cr3 (M8: 0 = kernel).
+# M8: a ogni switch lo scheduler applica CR3 del prossimo (kernel
+# identity supervisor condivisa in ogni address space) e TSS.rsp0
+# = cima stack kernel del prossimo: IRQ/syscall da ring3 atterrano
+# sullo stack kernel del processo, mai su quello di un altro.
+tabella: usize = usize(0)
+primo_stack: usize = usize(0)
+passo_stack: usize = usize(0)
+dim_stack: usize = usize(0)
+max_slot: u64 = u64(0)
+corrente: u64 = u64(0)
+tick: u64 = u64(0)
+quanto: u64 = u64(5)
+scadenza: u64 = u64(0)
+preemption: u64 = u64(0)
+switch_totali: u64 = u64(0)
+mutex_attese: u64 = u64(0)
+pronto: booleano = falso
+cr3_kernel: u64 = u64(0)
+# M11 tracing: ultimo switch (da/a/tick/tipo 1 cooperativo,
+# 2 preemption, 3 termina da frame) + switch per slot campo 48
+ultimo_da: u64 = u64(0)
+ultimo_a: u64 = u64(0)
+ultimo_tick: u64 = u64(0)
+ultimo_tipo: u64 = u64(0)
+
+funzione leggi_campo(slot: u64, offset: usize) -> usize {
+    pericoloso {
+        restituisci leggi_volatile(puntatore[usize](tabella + usize(slot) * usize(64) + offset))
+    }
+    restituisci usize(0)
+}
+
+funzione scrivi_campo(slot: u64, offset: usize, valore: usize) {
+    pericoloso {
+        scrivi_volatile(puntatore[usize](tabella + usize(slot) * usize(64) + offset), valore)
+    }
+}
+
+pubblica funzione scheduler_stato(slot: u64) -> u64 {
+    se pronto == falso o slot > max_slot {
+        restituisci u64(0)
+    }
+    restituisci u64(leggi_campo(slot, usize(8)))
+}
+
+pubblica funzione scheduler_tick() -> u64 {
+    restituisci tick
+}
+
+pubblica funzione scheduler_corrente() -> u64 {
+    restituisci corrente
+}
+
+pubblica funzione scheduler_preemption() -> u64 {
+    restituisci preemption
+}
+
+pubblica funzione scheduler_switch() -> u64 {
+    restituisci switch_totali
+}
+
+pubblica funzione scheduler_switch_slot(slot: u64) -> u64 {
+    se pronto == falso o slot > max_slot {
+        restituisci u64(0)
+    }
+    restituisci u64(leggi_campo(slot, usize(48)))
+}
+
+pubblica funzione scheduler_ultimo(campo: u64) -> u64 {
+    # campo 0 da, 1 a, 2 tick, 3 tipo; fuori range 0
+    se campo == u64(0) {
+        restituisci ultimo_da
+    }
+    se campo == u64(1) {
+        restituisci ultimo_a
+    }
+    se campo == u64(2) {
+        restituisci ultimo_tick
+    }
+    se campo == u64(3) {
+        restituisci ultimo_tipo
+    }
+    restituisci u64(0)
+}
+
+funzione registra_switch(da: u64, a: u64, tipo: u64) {
+    ultimo_da = da
+    ultimo_a = a
+    ultimo_tick = tick
+    ultimo_tipo = tipo
+}
+
+pubblica funzione scheduler_imposta_cr3_kernel(cr3: u64) {
+    # dopo memoria_inizializza: radice kernel per i task ring0
+    cr3_kernel = cr3
+}
+
+pubblica funzione scheduler_stack_idle(cima: usize) {
+    # rsp0 di idle (slot 0, stack boot): senza, rsp0 resterebbe
+    # quello dell ultimo processo anche con idle in esecuzione
+    se pronto {
+        scrivi_campo(u64(0), usize(24), cima)
+    }
+}
+
+funzione rsp0_di(slot: u64) -> usize {
+    base: usize = leggi_campo(slot, usize(24))
+    se base == usize(0) {
+        restituisci usize(0)
+    }
+    se slot == u64(0) {
+        restituisci base
+    }
+    restituisci base + dim_stack
+}
+
+funzione applica_contesto(slot: u64) {
+    # IF=0 o handler: CR3+rsp0 del prossimo prima dello switch.
+    # Kernel identity-map supervisor in ogni AS: codice/stack
+    # kernel validi prima e dopo il cambio CR3.
+    pericoloso {
+        rsp0: usize = rsp0_di(slot)
+        se rsp0 != usize(0) {
+            imposta_rsp0(u64(rsp0))
+        }
+        cr3: u64 = u64(leggi_campo(slot, usize(56)))
+        se cr3 == u64(0) {
+            cr3 = cr3_kernel
+        }
+        se cr3 != u64(0) e cr3 != leggi_cr3() {
+            scrivi_cr3(cr3)
+        }
+    }
+}
+
+pubblica funzione mutex_attese_totali() -> u64 {
+    restituisci mutex_attese
+}
+
+pubblica funzione scheduler_quanto_imposta(tick_quanto: u64) -> booleano {
+    se tick_quanto == u64(0) o tick_quanto > u64(100000) {
+        restituisci falso
+    }
+    quanto = tick_quanto
+    scadenza = tick + quanto
+    restituisci vero
+}
+
+pubblica funzione scheduler_inizializza(base_tabella: usize, base_stack: usize, passo: usize, dimensione: usize, slot_massimo: u64) -> booleano {
+    # layout dichiarato dal chiamante (partizioni heap sue): qui si
+    # verificano solo coerenza e confini heap, mai fiducia cieca
+    se pronto o slot_massimo < u64(1) o slot_massimo > u64(8) {
+        restituisci falso
+    }
+    se dimensione < usize(4096) o passo < dimensione {
+        restituisci falso
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        se base_tabella < inizio_heap() o base_tabella + usize(slot_massimo + u64(1)) * usize(64) > fine_heap() {
+            restituisci falso
+        }
+        se base_stack < inizio_heap() o base_stack + usize(slot_massimo - u64(1)) * passo + dimensione > fine_heap() {
+            restituisci falso
+        }
+        se base_tabella % usize(8) != usize(0) o base_stack % usize(16) != usize(0) o dimensione % usize(16) != usize(0) {
+            restituisci falso
+        }
+    }
+    tabella = base_tabella
+    primo_stack = base_stack
+    passo_stack = passo
+    dim_stack = dimensione
+    max_slot = slot_massimo
+    corrente = u64(0)
+    tick = u64(0)
+    scadenza = quanto
+    i: u64 = u64(0)
+    mentre i <= max_slot {
+        j: usize = usize(0)
+        mentre j < usize(64) {
+            scrivi_campo(i, j, usize(0))
+            j = j + usize(8)
+        }
+        i = i + u64(1)
+    }
+    scrivi_campo(u64(0), usize(8), usize(2))
+    pronto = vero
+    restituisci vero
+}
+
+funzione controlla_canarino(slot: u64) {
+    # canarino a base stack: overflow che lo schiaccia = ferma tutto
+    # (cli+hlt), mai continuare su stack corrotto. Overflow che lo
+    # salta: serve guard page (Dante OS la scollega, M5), dichiarato.
+    se slot != u64(0) {
+        pericoloso {
+            base: usize = leggi_campo(slot, usize(24))
+            se base == usize(0) o leggi_volatile(puntatore[usize](base)) != usize(12648430) {
+                disabilita_interrupt()
+                mentre vero { }
+            }
+        }
+    }
+}
+
+pubblica funzione scheduler_crea_task(slot: u64, ingresso: usize) -> booleano {
+    restituisci crea_task_interna(slot, ingresso,
+        primo_stack + usize(slot - u64(1)) * passo_stack, falso,
+        usize(0), usize(0), u64(0))
+}
+
+pubblica funzione scheduler_crea_task_stack(slot: u64, ingresso: usize, base_stack: usize) -> booleano {
+    restituisci crea_task_interna(slot, ingresso, base_stack, falso,
+        usize(0), usize(0), u64(0))
+}
+
+pubblica funzione scheduler_crea_task_utente(slot: u64, rip_utente: usize, rsp_utente: usize, cr3: u64, base_stack: usize) -> booleano {
+    # frame iniziale ring3: cs 0x33, ss 0x2B, rflags IF=1; lo
+    # switch iretq entra in ring3, rsp0 applicato allo switch
+    restituisci crea_task_interna(slot, rip_utente, base_stack, vero,
+        rip_utente, rsp_utente, cr3)
+}
+
+funzione crea_task_interna(slot: u64, ingresso: usize, base: usize, utente: booleano, rip_utente: usize, rsp_utente: usize, cr3: u64) -> booleano {
+    se pronto == falso o slot < u64(1) o slot > max_slot o ingresso == usize(0) {
+        restituisci falso
+    }
+    se utente e (cr3 == u64(0) o rsp_utente == usize(0)) {
+        restituisci falso
+    }
+    stato_vecchio: u64 = scheduler_stato(slot)
+    se stato_vecchio != u64(0) e stato_vecchio != u64(5) {
+        restituisci falso
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        se base < inizio_heap() o base + dim_stack > fine_heap() o base % usize(16) != usize(0) {
+            restituisci falso
+        }
+        cima: usize = base + dim_stack
+        scrivi_volatile(puntatore[usize](base), usize(12648430))
+        # frame iniziale unificato (176 byte) sotto il ritorno:
+        # r15..rax=0, vettore/codice=0, rip, cs=8, rflags IF=1,
+        # rsp=cima-8 (ritorno trampolino, ABI rsp%16=8), ss=16
+        rsp: usize = cima - usize(184)
+        i: usize = usize(0)
+        mentre i < usize(176) {
+            scrivi_volatile(puntatore[usize](rsp + i), usize(0))
+            i = i + usize(8)
+        }
+        se utente {
+            scrivi_volatile(puntatore[usize](rsp + usize(136)), rip_utente)
+            scrivi_volatile(puntatore[usize](rsp + usize(144)), usize(51))
+            scrivi_volatile(puntatore[usize](rsp + usize(152)), usize(514))
+            scrivi_volatile(puntatore[usize](rsp + usize(160)), rsp_utente)
+            scrivi_volatile(puntatore[usize](rsp + usize(168)), usize(43))
+        } altrimenti {
+            scrivi_volatile(puntatore[usize](rsp + usize(136)), ingresso)
+            scrivi_volatile(puntatore[usize](rsp + usize(144)), usize(8))
+            scrivi_volatile(puntatore[usize](rsp + usize(152)), usize(514))
+            scrivi_volatile(puntatore[usize](rsp + usize(160)), cima - usize(8))
+            scrivi_volatile(puntatore[usize](rsp + usize(168)), usize(16))
+            scrivi_volatile(puntatore[usize](cima - usize(8)), trampolino_fine())
+        }
+        scrivi_campo(slot, usize(0), rsp)
+        scrivi_campo(slot, usize(8), usize(1))
+        scrivi_campo(slot, usize(16), usize(0))
+        scrivi_campo(slot, usize(24), base)
+        scrivi_campo(slot, usize(32), usize(0))
+        scrivi_campo(slot, usize(40), usize(0))
+        scrivi_campo(slot, usize(56), usize(cr3))
+    }
+    restituisci vero
+}
+
+funzione prossimo_pronto() -> u64 {
+    k: u64 = u64(1)
+    mentre k <= max_slot + u64(1) {
+        candidato: u64 = (corrente + k) % (max_slot + u64(1))
+        se scheduler_stato(candidato) == u64(1) {
+            restituisci candidato
+        }
+        k = k + u64(1)
+    }
+    restituisci corrente
+}
+
+funzione sveglia_scaduti() {
+    i: u64 = u64(1)
+    mentre i <= max_slot {
+        se scheduler_stato(i) == u64(3) e tick >= u64(leggi_campo(i, usize(16))) {
+            scrivi_campo(i, usize(8), usize(1))
+        }
+        i = i + u64(1)
+    }
+}
+
+# Switch cooperativo interno: IF=0 all'ingresso, stato del vecchio
+# gia deciso dal chiamante. Al ritorno (quando il vecchio gira di
+# nuovo) IF e ancora 0: il chiamante ripristina il suo flag.
+funzione commuta(stato_vecchio: u64) {
+    vecchio: u64 = corrente
+    scrivi_campo(vecchio, usize(8), usize(stato_vecchio))
+    prossimo: u64 = prossimo_pronto()
+    se prossimo == vecchio {
+        scrivi_campo(vecchio, usize(8), usize(2))
+        restituisci
+    }
+    controlla_canarino(vecchio)
+    controlla_canarino(prossimo)
+    corrente = prossimo
+    scrivi_campo(prossimo, usize(8), usize(2))
+    scrivi_campo(prossimo, usize(48), leggi_campo(prossimo, usize(48)) + usize(1))
+    scadenza = tick + quanto
+    switch_totali = switch_totali + u64(1)
+    registra_switch(vecchio, prossimo, u64(1))
+    applica_contesto(prossimo)
+    pericoloso {
+        cambia_contesto(puntatore[usize](tabella + usize(vecchio) * usize(64)), leggi_campo(prossimo, usize(0)))
+    }
+}
+
+pubblica funzione scheduler_cedi() -> booleano {
+    se pronto == falso {
+        restituisci falso
+    }
+    prima: booleano = falso
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    sveglia_scaduti()
+    commuta(u64(1))
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        } altrimenti {
+            disabilita_interrupt()
+        }
+    }
+    restituisci vero
+}
+
+pubblica funzione scheduler_dormi(tick_attesa: u64) -> booleano {
+    # dormi(0) = cedi; idle e handler non dormono (rifiuto dichiarato)
+    se pronto == falso o corrente == u64(0) {
+        restituisci falso
+    }
+    se tick_attesa == u64(0) {
+        restituisci scheduler_cedi()
+    }
+    prima: booleano = falso
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+    }
+    scrivi_campo(corrente, usize(16), usize(tick + tick_attesa))
+    commuta(u64(3))
+    pericoloso {
+        se prima {
+            abilita_interrupt()
+        } altrimenti {
+            disabilita_interrupt()
+        }
+    }
+    restituisci vero
+}
+
+pubblica funzione scheduler_task_fine() {
+    # chiamato dal task_fine piatto del file principale (trampolino)
+    pericoloso {
+        disabilita_interrupt()
+    }
+    scrivi_campo(corrente, usize(32), usize(0))
+    commuta(u64(5))
+    mentre vero {
+        scheduler_cedi()
+    }
+}
+
+pubblica funzione scheduler_termina_corrente() -> booleano {
+    # M8: solo da frame syscall/eccezione ring3 (esci o fault
+    # utente): corrente finito, switch al prossimo senza mai
+    # ritornare nel processo. Frame invalido = falso, niente switch.
+    frame: usize = usize(0)
+    pericoloso {
+        frame = frame_interrotto()
+    }
+    se pronto == falso o frame == usize(0) o corrente == u64(0) {
+        restituisci falso
+    }
+    vecchio: u64 = corrente
+    scrivi_campo(vecchio, usize(8), usize(5))
+    prossimo: u64 = prossimo_pronto()
+    se prossimo == vecchio {
+        # nessun altro pronto (idle assente): ferma dichiarato,
+        # mai iret nel processo terminato
+        pericoloso {
+            disabilita_interrupt()
+            mentre vero { }
+        }
+    }
+    controlla_canarino(prossimo)
+    corrente = prossimo
+    scrivi_campo(prossimo, usize(8), usize(2))
+    scrivi_campo(prossimo, usize(48), leggi_campo(prossimo, usize(48)) + usize(1))
+    scadenza = tick + quanto
+    switch_totali = switch_totali + u64(1)
+    registra_switch(vecchio, prossimo, u64(3))
+    applica_contesto(prossimo)
+    pericoloso {
+        se cambia_stack_interrotto(leggi_campo(prossimo, usize(0))) == falso {
+            disabilita_interrupt()
+            mentre vero { }
+        }
+    }
+    restituisci vero
+}
+
+pubblica funzione scheduler_uccidi(slot: u64) -> booleano {
+    # M8: terminazione da task kernel (shell): mai se stesso/idle,
+    # mai da handler. Il frame resta sul suo stack kernel, lo slot
+    # e riusabile; liberazione AS a carico del modulo processo.
+    se pronto == falso o slot < u64(1) o slot > max_slot o slot == corrente {
+        restituisci falso
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+    }
+    stato: u64 = scheduler_stato(slot)
+    se stato == u64(0) o stato == u64(5) o stato == u64(2) {
+        restituisci falso
+    }
+    scrivi_campo(slot, usize(8), usize(5))
+    scrivi_campo(slot, usize(32), usize(0))
+    restituisci vero
+}
+
+pubblica funzione scheduler_attendi() {
+    # idle: gira finche esiste un task non finito/vuoto; se tutti
+    # dormono/bloccati aspetta il tick (risveglio in IRQ, switch li)
+    mentre vero {
+        attivi: booleano = falso
+        i: u64 = u64(1)
+        mentre i <= max_slot {
+            s: u64 = scheduler_stato(i)
+            se s != u64(0) e s != u64(5) {
+                attivi = vero
+            }
+            i = i + u64(1)
+        }
+        se attivi == falso {
+            restituisci
+        }
+        se prossimo_pronto() != corrente {
+            scheduler_cedi()
+        } altrimenti {
+            prima_tick: u64 = tick
+            mentre tick == prima_tick { }
+        }
+    }
+}
+
+pubblica funzione scheduler_tick_irq() {
+    # Solo da gestore_interrupt IRQ0. Decide e basta: niente stampe,
+    # niente allocazioni, niente attese. Switch solo se il frame e
+    # valido (IRQ primo livello): annidato/eccezione = tick contato,
+    # preemption rimandata al prossimo tick pulito, dichiarato.
+    se pronto == falso {
+        tick = tick + u64(1)
+        restituisci
+    }
+    tick = tick + u64(1)
+    sveglia_scaduti()
+    frame: usize = usize(0)
+    pericoloso {
+        frame = frame_interrotto()
+    }
+    se frame == usize(0) {
+        restituisci
+    }
+    se scheduler_stato(corrente) != u64(2) {
+        restituisci
+    }
+    se corrente != u64(0) e tick < scadenza {
+        restituisci
+    }
+    prossimo: u64 = prossimo_pronto()
+    se prossimo == corrente {
+        scadenza = tick + quanto
+        restituisci
+    }
+    controlla_canarino(corrente)
+    controlla_canarino(prossimo)
+    vecchio: u64 = corrente
+    scrivi_campo(vecchio, usize(0), frame)
+    scrivi_campo(vecchio, usize(8), usize(1))
+    corrente = prossimo
+    scrivi_campo(prossimo, usize(8), usize(2))
+    scrivi_campo(prossimo, usize(48), leggi_campo(prossimo, usize(48)) + usize(1))
+    scadenza = tick + quanto
+    switch_totali = switch_totali + u64(1)
+    registra_switch(vecchio, prossimo, u64(2))
+    se vecchio != u64(0) {
+        # switch da idle per risveglio non e preemption di un task
+        preemption = preemption + u64(1)
+    }
+    applica_contesto(prossimo)
+    pericoloso {
+        se cambia_stack_interrotto(leggi_campo(prossimo, usize(0))) == falso {
+            # frame valido ma switch rifiutato: stato gia mosso,
+            # continuare sarebbe corruzione: ferma dichiarato
+            disabilita_interrupt()
+            mentre vero { }
+        }
+    }
+}
+
+# Mutex con coda di attesa (blocco reale, niente spin): parola heap
+# proprietario+1 (0 = libero). Acquisizione atomica sotto cli
+# (single-core: IRQ/preemption esclusi nella sezione critica).
+# Rilascio trasferisce la proprieta al waiter piu vecchio (FIFO per
+# attesa_da, pareggio slot basso): niente barging. Non ricorsivo:
+# riacquisire da proprietario = falso. Idle/handler = falso.
+pubblica funzione mutex_inizializza(indirizzo: usize) -> booleano {
+    se indirizzo == usize(0) o indirizzo % usize(8) != usize(0) {
+        restituisci falso
+    }
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        scrivi_volatile(puntatore[usize](indirizzo), usize(0))
+    }
+    restituisci vero
+}
+
+pubblica funzione mutex_acquisisci(indirizzo: usize) -> booleano {
+    se pronto == falso o corrente == u64(0) o indirizzo == usize(0) {
+        restituisci falso
+    }
+    prima: booleano = falso
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        prima = leggi_flag_interrupt()
+    }
+    mentre vero {
+        proprietario: usize = usize(0)
+        pericoloso {
+            disabilita_interrupt()
+            proprietario = leggi_volatile(puntatore[usize](indirizzo))
+        }
+        se proprietario == usize(corrente + u64(1)) {
+            # trasferimento da rilascia (attesa_su ancora nostro) ok;
+            # riacquisizione ricorsiva (attesa_su = 0) rifiutata
+            trasferito: booleano = leggi_campo(corrente, usize(32)) == indirizzo
+            scrivi_campo(corrente, usize(32), usize(0))
+            pericoloso {
+                se prima {
+                    abilita_interrupt()
+                } altrimenti {
+                    disabilita_interrupt()
+                }
+            }
+            restituisci trasferito
+        }
+        se proprietario == usize(0) {
+            pericoloso {
+                scrivi_volatile(puntatore[usize](indirizzo), usize(corrente + u64(1)))
+                se prima {
+                    abilita_interrupt()
+                } altrimenti {
+                    disabilita_interrupt()
+                }
+            }
+            restituisci vero
+        }
+        scrivi_campo(corrente, usize(32), indirizzo)
+        scrivi_campo(corrente, usize(40), usize(tick))
+        mutex_attese = mutex_attese + u64(1)
+        commuta(u64(4))
+    }
+    restituisci falso
+}
+
+pubblica funzione mutex_rilascia(indirizzo: usize) -> booleano {
+    se pronto == falso o corrente == u64(0) o indirizzo == usize(0) {
+        restituisci falso
+    }
+    prima: booleano = falso
+    pericoloso {
+        se in_handler() {
+            restituisci falso
+        }
+        prima = leggi_flag_interrupt()
+        disabilita_interrupt()
+        se leggi_volatile(puntatore[usize](indirizzo)) != usize(corrente + u64(1)) {
+            se prima {
+                abilita_interrupt()
+            }
+            restituisci falso
+        }
+    }
+    # waiter piu vecchio su questo mutex (FIFO)
+    scelto: u64 = u64(0)
+    da: u64 = u64(0)
+    i: u64 = u64(1)
+    mentre i <= max_slot {
+        se scheduler_stato(i) == u64(4) e leggi_campo(i, usize(32)) == indirizzo {
+            se scelto == u64(0) o u64(leggi_campo(i, usize(40))) < da {
+                scelto = i
+                da = u64(leggi_campo(i, usize(40)))
+            }
+        }
+        i = i + u64(1)
+    }
+    pericoloso {
+        se scelto == u64(0) {
+            scrivi_volatile(puntatore[usize](indirizzo), usize(0))
+        } altrimenti {
+            scrivi_volatile(puntatore[usize](indirizzo), usize(scelto + u64(1)))
+            scrivi_campo(scelto, usize(8), usize(1))
+        }
+        se prima {
+            abilita_interrupt()
+        } altrimenti {
+            disabilita_interrupt()
+        }
+    }
+    restituisci vero
+}

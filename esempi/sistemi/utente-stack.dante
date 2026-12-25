@@ -1,0 +1,13 @@
+# Programma utente M8: ricorsione infinita, overflow stack sulla
+# guard page utente = page fault, processo terminato.
+profondita: u64 = u64(0)
+
+funzione ricorri() {
+    profondita = profondita + u64(1)
+    ricorri()
+    profondita = profondita - u64(1)
+}
+
+funzione avvio() {
+    ricorri()
+}

@@ -1,19 +1,11 @@
-# Dante Systems M12: scheduler COOPERATIVO (dichiarato, non preemptive).
-# Task kernel con stack separati su heap, context switch assembly
-# (cambia_contesto: rflags + callee-saved), cedi() volontario,
-# dormi(tick) su timer PIT 100 Hz. L'handler IRQ conta solo i tick:
-# non schedula mai, quindi niente race handler/scheduler.
-# Slot 0 = scheduler (contesto avvio), 1 = task A, 2 = task B.
-# Tabella in heap, record 32 byte: rsp, stato, risveglio, base stack.
-# Stato: 1 pronto, 2 dorme, 3 finito. Canarino a base stack: controllo
-# diagnostico best-effort, rileva solo overflow che rientrano puliti a
-# cedi/fine; overflow grandi corrompono in silenzio (niente guard page
-# con identity-map 2 MiB, dichiarato). Task nuovi partono con IF=1;
-# cedi preserva l'IF del chiamante. cedi in handler = trap (EOI PIC
-# parte dopo il ritorno dell'handler: switchare lì congela il tick).
-tick: u64 = u64(0)
-corrente: u64 = u64(0)
-tabella: usize = usize(0)
+# Dante Systems M7: scheduler preemptive (modulo dante-os/scheduler)
+# usato in modo cooperativo: quanto enorme (100000 tick) quindi
+# nessuna preemption nella finestra della prova, interleaving esatto
+# da cedi/dormi come M12. La preemption vera e provata in
+# preemption.dante. Slot 1 = task A, 2 = task B, 0 = idle.
+importa "dante-os/scheduler.dante"
+importa "dante-os/pit.dante"
+
 ok: booleano = vero
 
 funzione scrivi_byte(valore: u8) {
@@ -36,198 +28,16 @@ funzione scrivi_riga(lettera: u8, cifra: u8) {
 
 funzione gestore_interrupt(vettore: u64) {
     se vettore == u64(32) {
-        tick = tick + u64(1)
-    }
-}
-
-funzione leggi_campo(slot: u64, offset: usize) -> usize {
-    pericoloso {
-        restituisci leggi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset))
-    }
-    restituisci usize(0)
-}
-
-funzione scrivi_campo(slot: u64, offset: usize, valore: usize) {
-    pericoloso {
-        scrivi_volatile(puntatore[usize](tabella + usize(slot) * usize(32) + offset), valore)
-    }
-}
-
-funzione stato(slot: u64) -> usize {
-    restituisci leggi_campo(slot, usize(8))
-}
-
-funzione sveglia_scaduti() {
-    i: u64 = u64(1)
-    mentre i <= u64(2) {
-        se stato(i) == usize(2) e tick >= u64(leggi_campo(i, usize(16))) {
-            scrivi_campo(i, usize(8), usize(1))
-        }
-        i = i + u64(1)
-    }
-}
-
-funzione prossimo_pronto() -> u64 {
-    k: u64 = u64(1)
-    mentre k <= u64(3) {
-        candidato: u64 = (corrente + k) % u64(3)
-        se candidato != u64(0) e stato(candidato) == usize(1) {
-            restituisci candidato
-        }
-        k = k + u64(1)
-    }
-    restituisci u64(0)
-}
-
-funzione panic_canarino() {
-    # K01: canarino rotto = stack corrotto: stampa e ferma, mai continuare
-    ok = falso
-    scrivi_byte('P')
-    scrivi_byte('A')
-    scrivi_byte('N')
-    scrivi_byte('I')
-    scrivi_byte('C')
-    scrivi_byte('-')
-    scrivi_byte('C')
-    scrivi_byte('A')
-    scrivi_byte('N')
-    scrivi_byte('A')
-    scrivi_byte('R')
-    scrivi_byte('I')
-    scrivi_byte('N')
-    scrivi_byte('O')
-    scrivi_byte('\n')
-    pericoloso {
-        disabilita_interrupt()
-    }
-    mentre vero { }
-}
-
-funzione controlla_canarino(slot: u64) {
-    se slot != u64(0) {
-        pericoloso {
-            base: usize = leggi_campo(slot, usize(24))
-            se leggi_volatile(puntatore[usize](base)) != usize(12648430) {
-                panic_canarino()
-            }
-        }
-    }
-}
-
-funzione cambia_a(prossimo: u64) {
-    vecchio: u64 = corrente
-    corrente = prossimo
-    pericoloso {
-        cambia_contesto(puntatore[usize](tabella + usize(vecchio) * usize(32)), leggi_campo(prossimo, usize(0)))
-    }
-}
-
-funzione cedi() {
-    prima: booleano = falso
-    pericoloso {
-        se in_handler() {
-            # K04: cedi in handler congelerebbe EOI/tick: panic dichiarato
-            scrivi_byte('P')
-            scrivi_byte('A')
-            scrivi_byte('N')
-            scrivi_byte('I')
-            scrivi_byte('C')
-            scrivi_byte('-')
-            scrivi_byte('H')
-            scrivi_byte('A')
-            scrivi_byte('N')
-            scrivi_byte('D')
-            scrivi_byte('L')
-            scrivi_byte('E')
-            scrivi_byte('R')
-            scrivi_byte('\n')
-            disabilita_interrupt()
-            mentre vero { }
-        }
-        prima = leggi_flag_interrupt()
-        disabilita_interrupt()
-    }
-    controlla_canarino(corrente)
-    sveglia_scaduti()
-    prossimo: u64 = prossimo_pronto()
-    se prossimo != corrente {
-        cambia_a(prossimo)
-    }
-    pericoloso {
-        se prima {
-            abilita_interrupt()
-        } altrimenti {
-            disabilita_interrupt()
-        }
-    }
-}
-
-funzione dormi(tick_attesa: u64) {
-    # K04: solo da task, mai da handler (EOI pendente): ritorna subito.
-    se corrente == u64(0) {
-        restituisci
-    }
-    pericoloso {
-        se in_handler() {
-            restituisci
-        }
-    }
-    prima: booleano = falso
-    pericoloso {
-        prima = leggi_flag_interrupt()
-        disabilita_interrupt()
-    }
-    scrivi_campo(corrente, usize(16), usize(tick + tick_attesa))
-    scrivi_campo(corrente, usize(8), usize(2))
-    cedi()
-    pericoloso {
-        se prima {
-            abilita_interrupt()
-        }
+        scheduler_tick_irq()
     }
 }
 
 funzione task_fine() {
-    controlla_canarino(corrente)
-    scrivi_campo(corrente, usize(8), usize(3))
-    mentre vero {
-        cedi()
-    }
-}
-
-funzione crea_task(slot: u64, ingresso: usize) {
-    se slot < u64(1) o slot > u64(2) {
-        ok = falso
-        restituisci
-    }
-    pericoloso {
-        se inizio_heap() + usize(65536) + usize(slot) * usize(16384) > fine_heap() {
-            ok = falso
-            restituisci
-        }
-        base: usize = inizio_heap() + usize(65536) + usize(slot - u64(1)) * usize(16384)
-        cima: usize = base + usize(16384)
-        scrivi_volatile(puntatore[usize](base), usize(12648430))
-        # Frame iniziale per cambia_contesto, verso l'alto:
-        # r15 r14 r13 r12 rbx rbp rflags(IF=1) ingresso ritorno(task_fine)
-        rsp: usize = cima - usize(72)
-        i: usize = usize(0)
-        mentre i < usize(48) {
-            scrivi_volatile(puntatore[usize](rsp + i), usize(0))
-            i = i + usize(8)
-        }
-        scrivi_volatile(puntatore[usize](rsp + usize(48)), usize(514))
-        scrivi_volatile(puntatore[usize](rsp + usize(56)), ingresso)
-        scrivi_volatile(puntatore[usize](rsp + usize(64)), trampolino_fine())
-        scrivi_campo(slot, usize(0), rsp)
-        scrivi_campo(slot, usize(8), usize(1))
-        scrivi_campo(slot, usize(16), usize(0))
-        scrivi_campo(slot, usize(24), base)
-    }
+    scheduler_task_fine()
 }
 
 funzione cedi_da_sotto() {
-    cedi()
+    scheduler_cedi()
 }
 
 funzione task_a() {
@@ -239,7 +49,7 @@ funzione task_a() {
         ok = falso
     }
     scrivi_riga('A', u8(2))
-    dormi(u64(20))
+    scheduler_dormi(u64(20))
     se x != u64(42) {
         ok = falso
     }
@@ -249,57 +59,43 @@ funzione task_a() {
 funzione task_b() {
     y: u64 = u64(7)
     scrivi_riga('B', u8(1))
-    cedi()
+    scheduler_cedi()
     y = y + u64(1)
     se y != u64(8) {
         ok = falso
     }
     scrivi_riga('B', u8(2))
-    cedi()
+    scheduler_cedi()
     scrivi_riga('B', u8(3))
 }
 
 funzione avvio() {
     pericoloso {
-        tabella = inizio_heap()
-        # K02 layout assert: tabella+2 stack entro i primi 96 KiB heap
-        se tabella + usize(98304) > fine_heap() {
-            ok = falso
-        }
         carica_idt()
         rimappa_pic()
-        scrivi_porta_u8(u16(67), u8(54))
-        scrivi_porta_u8(u16(64), u8(156))
-        scrivi_porta_u8(u16(64), u8(46))
+        se scheduler_inizializza(inizio_heap(), inizio_heap() + usize(65536), usize(16384), usize(16384), u64(2)) == falso {
+            ok = falso
+        }
+        se scheduler_quanto_imposta(u64(100000)) == falso {
+            ok = falso
+        }
+        se pit_inizializza(u64(11932)) != u64(0) {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(1), indirizzo_funzione(task_a)) == falso {
+            ok = falso
+        }
+        se scheduler_crea_task(u64(2), indirizzo_funzione(task_b)) == falso {
+            ok = falso
+        }
         smaschera_irq(u8(0))
-        crea_task(u64(1), indirizzo_funzione(task_a))
-        crea_task(u64(2), indirizzo_funzione(task_b))
         abilita_interrupt()
     }
-    mentre stato(u64(1)) != usize(3) o stato(u64(2)) != usize(3) {
-        pericoloso {
-            disabilita_interrupt()
-        }
-        sveglia_scaduti()
-        prossimo: u64 = prossimo_pronto()
-        se prossimo != u64(0) {
-            cambia_a(prossimo)
-            pericoloso {
-                abilita_interrupt()
-            }
-        } altrimenti {
-            # Nessun task pronto: aspetta il prossimo tick (sleep reale).
-            prima: u64 = tick
-            pericoloso {
-                abilita_interrupt()
-            }
-            mentre tick == prima { }
-        }
-    }
+    scheduler_attendi()
     pericoloso {
         disabilita_interrupt()
     }
-    se ok {
+    se ok e scheduler_preemption() == u64(0) {
         scrivi_byte('S')
         scrivi_byte('C')
         scrivi_byte('H')
