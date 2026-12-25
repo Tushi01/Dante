@@ -25,9 +25,9 @@ dichiarati), M7 scheduler preemptive+mutex, M8 ring3/syscall/
 isolamento (`docs/UTENTE.md`), M9 VFS+FAT32 persistente
 (`docs/VFS.md`), M10 Dante OS shell completa+programmi
 (`docs/DANTE_OS.md`), M11 tooling/debug (`docs/DEBUG.md`), M12
-stabilizzazione fuzz/stress/benchmark/RC locale (audit finale 13
-criteri in `docs/SYSTEMS_AUDIT.md`, versione proposta Dante
-1.3.0-rc.1 Systems senza tag/release). Test:
+stabilizzazione fuzz/stress/benchmark/release locale (audit finale 13
+criteri in `docs/SYSTEMS_AUDIT.md`, versione Dante
+1.3.0 Systems rilasciata il 2026-12-25). Test:
 `node test/sistemi.js` (vedi `docs/QEMU_TESTING.md`),
 benchmark `node test/benchmark-sistemi.js`.
 Bootloader dedicato (Limine o proprio) solo dopo la base stabile:

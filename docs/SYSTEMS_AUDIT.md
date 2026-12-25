@@ -116,12 +116,12 @@ quei numeri in questa tornata.)
 | M9 | Ownership/borrowing proposta → prototipo (riferimenti sicuri lessicali) | design doc + test negativi |
 | M10 | Bootloader vero (Limine) + Multiboot2, mappa memoria completa | QEMU Limine boot |
 | M11 | AArch64-none (stesso subset, QEMU virt) | boot seriale AArch64 |
-| M12 | Hardware reale: boot su macchina fisica, stabilizzazione, release candidate Systems | prova su hardware dichiarata |
+| M12 | Hardware reale: boot su macchina fisica, stabilizzazione, release Systems | prova su hardware dichiarata |
 
 Ogni milestone: una alla volta, test QEMU reali prima di dichiararla,
 limiti NOT TESTED espliciti. Nessuna milestone autorizza merge/release.
 
-## Esiti M1/M2 (Systems 2.0, questo branch)
+## Esiti M1/M2 (Systems 2.0, 1.3.0)
 
 - M1: `test/sistemi.js` spawnato da `test/test.js` con conteggi
   sommati, SKIP disaggregati per prova, gate python3, toolchain
@@ -148,7 +148,7 @@ limiti NOT TESTED espliciti. Nessuna milestone autorizza merge/release.
   memoria virtuale, APIC, Limine, AArch64, hardware reale
   (NOT TESTED), ownership.
 
-## Esiti M3/M4/M5 (Systems 2.0, questo branch)
+## Esiti M3/M4/M5 (Systems 2.0, 1.3.0)
 
 Nota: la missione M3-M5 ha ridefinito le milestone rispetto alla
 tabella M1-M12 sopra (M3 backend ELF, M4 boot, M5 memoria
@@ -187,7 +187,7 @@ AArch64, hardware reale: NOT TESTED).
   RWX transitorio se la VM non viene inizializzata, hardware
   reale e CI QEMU NOT TESTED (workflow non pushato).
 
-## Esiti M6 (Systems 2.0, questo branch)
+## Esiti M6 (Systems 2.0, 1.3.0)
 
 Nota: anche M6 segue la missione (interrupt/driver), non la tabella
 M1-M12 sopra (ring 3 resta NOT TESTED).
@@ -220,7 +220,7 @@ M1-M12 sopra (ring 3 resta NOT TESTED).
   STATO. Limiti: niente virtio/DMA/APIC/filesystem su disco,
   hardware reale e CI QEMU NOT TESTED.
 
-## Esiti M7 (Systems 2.0, questo branch)
+## Esiti M7 (Systems 2.0, 1.3.0)
 
 Nota: M7 segue la missione (scheduler preemption), non la tabella
 M1-M12 sopra (ring 3 resta NOT TESTED). Reviewer indipendente non
@@ -254,7 +254,7 @@ concrete QEMU, dichiarata.
   multipli possono intrecciarsi, hardware reale e CI QEMU NOT
   TESTED (workflow non pushato).
 
-## Esiti M8 (Systems 2.0, questo branch)
+## Esiti M8 (Systems 2.0, 1.3.0)
 
 Nota: M8 segue la missione (ring3/syscall/isolamento). Reviewer
 indipendente non spawnabile a questa profondita: revisione
@@ -274,7 +274,7 @@ docs/UTENTE.md (int 0x80 valutato contro syscall/sysret).
 | Rientro syscall | fatto | gate interrupt IF=0 + flag rientro -6 + sonda frame/kernel; rientro annidato impossibile per costruzione dichiarato |
 | fork/exec/segnali/SMEP/SMAP/priorita | non fatto | limiti dichiarati docs/UTENTE.md |
 
-## Esiti M9 (Systems 2.0, questo branch)
+## Esiti M9 (Systems 2.0, 1.3.0)
 
 Nota: M9 segue la missione (VFS/storage/FAT32). Reviewer
 indipendente non spawnabile a questa profondita: revisione
@@ -293,7 +293,7 @@ tabella completa in docs/VFS.md.
 | LFN/partizioni/journaling/RTC | non fatto | 8.3 e timestamp fisso 2026-01-01 dichiarati docs/VFS.md |
 | mkfs.fat/mtools/fsck.fat host | NOT TESTED | assenti nell'ambiente: formatter+parser host dichiarati nel test |
 
-## Esiti M10 (Systems 2.0, questo branch)
+## Esiti M10 (Systems 2.0, 1.3.0)
 
 Nota: M10 segue la missione (Dante OS modulare/shell/programmi).
 Reviewer indipendente non spawnabile a questa profondita:
@@ -312,7 +312,7 @@ eseguito, remote invariato 0f4afd8, proseguito locale.
 | Sonde shell ostili/overflow | fatto | ../etc, argomenti extra, riga lunga, shell viva dopo |
 | ACPI/hardware reale/CI QEMU | NOT TESTED | dichiarati, ci.yml escluso permesso workflows |
 
-## Esiti M11 (Systems 2.0, questo branch)
+## Esiti M11 (Systems 2.0, 1.3.0)
 
 Nota: M11 segue la missione (tooling/debug). Reviewer
 indipendente non spawnabile a questa profondita: revisione
@@ -334,7 +334,7 @@ proseguito locale; ci.yml escluso dichiarato.
 | Stub GDB QEMU | fatto (RSP) | qSupported/Z0 entry OK via protocollo grezzo |
 | Client gdb/DWARF/hardware/CI QEMU | NOT TESTED | gdb assente, istruzioni docs/DEBUG.md |
 
-## Esiti M12 (Systems 2.0, questo branch)
+## Esiti M12 (Systems 2.0, 1.3.0)
 
 Nota: M12 segue la missione (stabilizzazione finale). Reviewer
 indipendente non spawnabile a questa profondita: fuzz/stress con
@@ -354,15 +354,15 @@ ci.yml escluso dichiarato (permesso workflows).
 | Stress FAT32 | fatto | GRANDE.BIN 524288 byte pattern esatto (verifica host indipendente), 200 file crea/scrivi/leggi/cancella, conteggi directory esatti |
 | Stress syscall/seriale flood | fatto | ring3 200000 tick + 1000 scrivi da 1 byte contati esatti + 100 syscall invalide errore negativo, kernel sopravvive |
 | Benchmark riproducibili | fatto | `node test/benchmark-sistemi.js`: build/ELF/boot prompt/syscall/cedi/frame/lettura FAT32/stress, metodo+ambiente dichiarati in docs/PERFORMANCE.md; nessuna ottimizzazione senza misura in M12 |
-| Release candidate locale | fatto | archivi riproducibili x2 byte-identici + checksum, installazione pulita da archivio con esempio systems, bundle git verificato (dettagli docs/RILASCIO.md) |
+| Release locale | fatto | archivi riproducibili x2 byte-identici + checksum, installazione pulita da archivio con esempio systems, bundle git verificato (dettagli docs/RILASCIO.md) |
 | Hardware reale/CI QEMU/client gdb | NOT TESTED | dichiarati: QEMU 8.2.2 locale TCG, ci.yml escluso permesso workflows, gdb assente |
 
 ## Audit finale Systems 2.0 (13 criteri, M0-M12)
 
-Versione proposta per la release candidate systems:
-**Dante 1.3.0-rc.1 (Systems)**, dichiarata e non rilasciata:
-nessun tag, nessuna GitHub release, nessun merge senza
-approvazione esplicita di Tushi. `package.json` resta 1.2.0.
+Versione systems rilasciata:
+**Dante 1.3.0 (Systems)**, rilasciata il 2026-12-25 con
+approvazione esplicita di Tushi (merge e release 1.3.0).
+`package.json` e `dante versione` riportano 1.3.0.
 
 | # | Criterio | Stato | Prova |
 |---|---|---|---|
@@ -378,7 +378,7 @@ approvazione esplicita di Tushi. `package.json` resta 1.2.0.
 | M9 | VFS + FAT32 persistente | PASS | QEMU boot1/boot2 persistenza, verifica host immagine, sonde BPB/loop/pieno, fuzz BPB M12 |
 | M10 | Dante OS modulare, shell completa, programmi VFS | PASS | transcript shell QEMU, esegui UNO/DUE concorrenti, riavvia/spegni reali |
 | M11 | Tooling/debug panic/log/simboli/dump/GDB stub | PASS / NOT TESTED client gdb | QEMU diagnostica/panic handler, .simboli == nm, RSP grezzo; gdb/DWARF assenti dichiarati |
-| M12 | Stabilizzazione fuzz/stress/benchmark/RC locale | PASS / NOT TESTED hardware+CI | tabella Esiti M12 sopra, benchmark docs/PERFORMANCE.md, RC riproducibile locale |
+| M12 | Stabilizzazione fuzz/stress/benchmark/release locale | PASS / NOT TESTED hardware+CI | tabella Esiti M12 sopra, benchmark docs/PERFORMANCE.md, archivi di release riproducibili |
 
 Limiti residui dichiarati (dettaglio docs/LIMITI.md): subset
 systems sperimentale, identity-map 1 GiB, niente APIC/virtio/

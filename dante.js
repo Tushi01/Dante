@@ -10768,7 +10768,7 @@ function creaServerLSP(opzioni = {}) {
             completionProvider: { triggerCharacters: ['.'] },
             documentSymbolProvider: true,
           },
-          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.2.0' },
+          serverInfo: { name: 'dante-lsp', version: opzioni.versione || '1.3.0' },
         });
         break;
       case 'initialized': break;
@@ -13222,8 +13222,8 @@ const {
   WRAPPER_ASM, WRAPPER_LINKER, verificaUtente, UTENTE_ASM, UTENTE_LINKER,
 } = require('./sistemi.js');
 
-const VERSIONE = 'Dante 1.2.0';
-const VERSIONE_NUMERICA = '1.2.0'; // spec/API congelate: docs/API.md
+const VERSIONE = 'Dante 1.3.0';
+const VERSIONE_NUMERICA = '1.3.0'; // spec/API congelate: docs/API.md
 const AIUTO = `${VERSIONE} — il codice che parla italiano
 
 Uso:

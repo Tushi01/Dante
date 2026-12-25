@@ -5,22 +5,22 @@ major 1**: possono crescere in modo compatibile (nuovi comandi, nuove
 funzioni di libreria, nuovi codici), ma non cambiare significato né
 essere rimosse senza una nuova major. La policy completa è in
 `docs/COMPATIBILITA.md`; la semantica del linguaggio in `SPECIFICA.md`
-(**versione specifica 1.2**, versione linguaggio/strumenti **1.2.0**,
-`dante versione` stampa `Dante 1.2.0`).
+(**versione specifica 1.2**, versione linguaggio/strumenti **1.3.0**,
+`dante versione` stampa `Dante 1.3.0`).
 
 ## CLI
 
 Codici di uscita congelati: **0** ok, **1** errore del programma /
 avvisi del linter / test falliti / compilazione C fallita, **2** uso
-sbagliato o file sorgente non trovato. Aggiunta compatibile non
-rilasciata: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
+sbagliato o file sorgente non trovato. Aggiunta compatibile
+1.2.0: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
 (interpretato e nativo) con il codice scelto dal programma (0..255).
 
 | Comando | Contratto |
 |---|---|
 | `dante esegui [file] [--traccia] [--json] [-- argomenti...]` | Interprete; senza file usa l'ingresso di `dante.toml`. `--traccia` su stderr, `--json` diagnostica JSON su stderr in caso di errore. Dopo `--` tutto è del programma (`argomenti()` di `std/processo.dante`), anche le flag Dante; senza `--` `argomenti()` è `[]`. `--` è valido solo per `esegui` (file diretto incluso), non per `testa` |
 | `dante controlla [file] [--json]` | Sintassi + tipi; `--json` stampa `{"ok": bool, "diagnostiche": [...]}` |
-| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none] [--mappa]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante. `--target x86_64-none` è il profilo freestanding sperimentale Dante Systems (branch, **non congelato**, vedi `docs/SYSTEMS_PROGRAMMING.md`); alias `x86_64-freestanding`, `--mappa` solo freestanding, target sconosciuto = errore d'uso |
+| `dante costruisci [file] [eseguibile] [--debug] [--uscita eseguibile] [--target x86_64-none] [--mappa]` | Nativo via C (`DANTE_CC`, poi `CC`, poi `cc`/`gcc`/`clang` provati in ordine; un `DANTE_CC`/`CC` non funzionante è segnalato e ignorato se un compilatore vero esiste); sorgente C in `<eseguibile>.c`; `--debug` = `-g -O0` + `#line` Dante. `--target x86_64-none` è il profilo freestanding sperimentale Dante Systems (1.3.0, **non congelato**, vedi `docs/SYSTEMS_PROGRAMMING.md`); alias `x86_64-freestanding`, `--mappa` solo freestanding, target sconosciuto = errore d'uso |
 | `dante testa [file\|cartella]` | Esegue `test/*.dante` del progetto (o un file) con `verifica(condizione, messaggio)`; 1 se un test fallisce, 2 se nessun test. Niente argomenti del programma (`--` rifiutato); `esci(0)` in un test è una fine pulita, `esci(n>0)` un fallimento |
 | `dante formatta [file] [--scrivi\|--verifica]` | Formatter canonico idempotente; `--verifica` esce 1 se il file è da riformattare |
 | `dante analizza [file] [--json]` | Linter italiano; 0 pulito, 1 con avvisi o errori |
@@ -28,7 +28,7 @@ rilasciata: `esci(codice)` di `std/processo.dante` fa uscire `esegui`
 | `dante nuovo <nome>` | Crea progetto: `dante.toml`, `principale.dante`, `test/prova.dante` |
 | `dante installa [cartella]` | Risolve le dipendenze e scrive `dante.blocco` |
 | `dante lsp` | Server LSP su stdio (sottoinsieme sotto) |
-| `dante versione` | Stampa `Dante 1.2.0` |
+| `dante versione` | Stampa `Dante 1.3.0` |
 | `dante aiuto` / `dante --aiuto` | Aiuto CLI |
 
 Compatibilità congelata: `dante programma.dante` (esegui) e le flag
@@ -53,7 +53,7 @@ Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.1 (la 1.1 dic
   contiene rimuovi dizionario esito verifica` e le primitive interne
   con prefisso `_` (non API). Dante Systems (sperimentale, non
   congelato) riserva inoltre tipi fissi/intrinseci/`pericoloso`:
-  breaking minore dichiarato sul branch.
+  breaking minore dichiarato in 1.3.0.
 - Tipi: `numero`, `testo`, `booleano`, `niente`, `lista[T]`, `forse T`,
   `dizionario[K, V]`, `esito[T]`, strutture ed enumerazioni definite dal
   programma. Niente null: un valore che può mancare è `forse T`.
@@ -62,7 +62,7 @@ Congelati: grammatica, precedenze e semantica di `SPECIFICA.md` v1.1 (la 1.1 dic
   `contiene`, `rimuovi`, `verifica` (firme in `SPECIFICA.md`).
 - Moduli: `importa "percorso.dante"`, `importa "std/<modulo>.dante"`,
   `importa "<dipendenza>/<modulo>.dante"`; visibilità con `pubblica`.
-  Aggiunte non rilasciate (minor additiva, Milestone D): `costante
+  Aggiunte 1.2.0 (minor additiva, Milestone D): `costante
   nome = ...` / `costante nome: tipo = ...` / `pubblica costante`
   (legame fisso, contenuto modificabile; `costante` e `come` parole
   contestuali, non riservate), alias `importa "..." come nome` con
@@ -105,7 +105,7 @@ Importata con `importa "std/<modulo>.dante"`; firme congelate:
   `ora_millisecondi() -> numero`,
   `formatta_data_utc(secondi) -> esito[testo]` (ISO 8601 UTC),
   `aspetta(secondi)` (blocca il programma).
-- `std/processo.dante` (aggiunta non rilasciata sopra la 1.2.0):
+- `std/processo.dante` (aggiunta 1.2.0):
   `argomenti() -> lista[testo]` (senza nome programma, lista nuova a
   ogni chiamata; CLI dopo `--`, nativo `argv[1..]`, playground `[]`),
   `variabile_ambiente(nome) -> forse testo` (`niente` se manca o il
@@ -141,7 +141,7 @@ Forma congelata di ogni errore/avviso (CLI `--json` e LSP):
   `import-non-usato` (moduli `std/` e alias mai usati qualificati),
   `deprecato` (primitiva interna `_nome` usata da codice utente, con
   wrapper pubblico suggerito; nome solo transitivo da dipendenza
-  indiretta, con import diretto suggerito — aggiunte non rilasciate,
+  indiretta, con import diretto suggerito — aggiunte 1.2.0,
   Milestone D), `scope-blocco` (variabile dichiarata in un blocco /
   variabile di `per` / cattura di `scegli` letta fuori dal blocco;
   oggi lecito, avviso in vista di uno scope di blocco futuro).

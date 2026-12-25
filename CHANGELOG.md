@@ -7,7 +7,7 @@ Le fasi sono quelle di `docs/ROADMAP_TECNICA.md`: alcune fasi sono
 state rilasciate insieme (0.2–0.4 in v0.4, 0.5–0.6 in v0.6, 0.7–0.8
 in v0.8).
 
-## [Non rilasciato] - Dante Systems (branch feat/systems-bare-metal)
+## [1.3.0] - 2026-12-25 - Dante Systems
 Systems 2.0 M12: stabilizzazione finale. Fuzz deterministico
 seedato parser/tipi/IR (1500 mutazioni) e IR a mano ostile (3000:
 bug verificatore trovati e corretti con regressioni, mai crash
@@ -19,10 +19,10 @@ utente-flood.dante); benchmark riproducibile
 test/benchmark-sistemi.js (build/ELF/boot/syscall/cedi/frame/
 lettura FAT32, metodo+ambiente in docs/PERFORMANCE.md, nessuna
 ottimizzazione senza misura); audit finale 13 criteri M0-M12 in
-docs/SYSTEMS_AUDIT.md; versione proposta RC Dante 1.3.0-rc.1
-(Systems) dichiarata senza tag/release/merge; RC locale archivi
-riproducibili verificati. Hardware reale/CI QEMU/client gdb
-NOT TESTED dichiarati.
+docs/SYSTEMS_AUDIT.md; versione Dante 1.3.0
+(Systems) rilasciata il 2026-12-25 con approvazione di Tushi;
+archivi di release riproducibili verificati. Hardware reale/CI
+QEMU/client gdb NOT TESTED dichiarati.
 Systems 2.0 M11: tooling/debug (docs/DEBUG.md): panic report
 stabile vettore/codice/CR2/RIP/RSP/RFLAGS/GPR/CS/SS/task/tick/
 simbolo ancora/traccia frame pointer validata (intrinseco
@@ -102,9 +102,8 @@ Profilo freestanding sperimentale x86_64-none: tipi fissi, puntatori
 raw, blocco `pericoloso`, intrinseci porta/volatile, IR systems
 verificata, emitter C senza libc, boot Multiboot1 in QEMU con seriale
 COM1 (test/sistemi.js). Breaking minore dichiarato: nomi dei tipi
-fissi/intrinseci e `pericoloso` riservati. Nessun merge/rilascio
-senza approvazione. M11: IDT/eccezioni, PIC/PIT/PS2, allocatore
-fisico Multiboot. M12: scheduler cooperativo (cambia_contesto,
+fissi/intrinseci e `pericoloso` riservati. M11: IDT/eccezioni,
+PIC/PIT/PS2, allocatore fisico Multiboot. M12: scheduler cooperativo (cambia_contesto,
 indirizzo_funzione riservati), task su stack separati, dormi su
 tick, output QEMU esatto in test/sistemi.js. M13: moduli Dante nel
 freestanding (nomi modulo codificati in C, globali systems di modulo

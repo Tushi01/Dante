@@ -127,5 +127,5 @@ busy/mutex/cedi-dormi con contatori esatti, allocatore frame
 `esempi/sistemi/utente-flood.dante` (200k tick + 1000 scrivi).
 Benchmark `node test/benchmark-sistemi.js`, numeri e metodo in
 docs/PERFORMANCE.md; audit finale 13 criteri in
-docs/SYSTEMS_AUDIT.md. Versione proposta RC: Dante 1.3.0-rc.1
-(Systems), dichiarata senza tag/release/merge.
+docs/SYSTEMS_AUDIT.md. Versione Dante 1.3.0 (Systems),
+rilasciata il 2026-12-25.

@@ -1,6 +1,6 @@
 # Limiti e funzionalità supportate di Dante 1.1
 
-Documento onesto di riferimento: cosa Dante 1.2.0 fa, cosa non fa, e cosa
+Documento onesto di riferimento: cosa Dante 1.3.0 fa, cosa non fa, e cosa
 è **NOT TESTED**. Regola di progetto: nessuna funzionalità è dichiarata
 supportata senza implementazione, documentazione e test
 (`docs/ROADMAP_TECNICA.md`).
@@ -30,8 +30,8 @@ supportata senza implementazione, documentazione e test
   tutti e 6 i job il 2026-12-24 ([run 51561894690](https://github.com/Tushi01/Dante/actions/runs/51561894690)): suite
   completa verde sulle tre piattaforme, installazione verificata su
   Linux, macOS e Windows, release deterministica verificata in CI.
-  1.2.0 è la versione corrente (minor additiva sopra il
-  consolidamento 1.1.1; audit A1 chiuso in 1.1.0, vedi CHANGELOG); i NOT TESTED dichiarati sono
+  1.3.0 è la versione corrente (minor Systems sopra la 1.2.0;
+  consolidamento 1.1.1, audit A1 chiuso in 1.1.0, vedi CHANGELOG); i NOT TESTED dichiarati sono
   sotto (nativo Windows in verifica in CI su questo branch, Node 18,
   browser/playground, npm, GPG).
 
@@ -197,7 +197,7 @@ supportata senza implementazione, documentazione e test
   (gate anti-drift), non che la pagina funzioni in un browser.
 - **npm**: pubblicazione su npm e `npm link`/`npm install` dal
   pacchetto sono NOT TESTED (nessun canale npm attivo).
-- **Dante Systems (sperimentale, non rilasciato)**: profilo
+- **Dante Systems (sperimentale, rilasciato in 1.3.0)**: profilo
   freestanding `x86_64-none` con subset systems (tipi fissi,
   puntatori, `pericoloso`, intrinseci porta/volatile, IDT/eccezioni
   con handler Dante M11a, scheduler preemptive M12/M7 (mutex FIFO), Dante OS
@@ -223,8 +223,8 @@ supportata senza implementazione, documentazione e test
   fork/exec da processo utente, max 2 programmi shell insieme);
   Systems 2.0 M11: tooling/debug panic/log/simboli/dump (client
   gdb e DWARF NOT TESTED, docs/DEBUG.md); Systems 2.0 M12:
-  stabilizzazione fuzz/stress/benchmark/RC locale, versione
-  proposta Dante 1.3.0-rc.1 (Systems) senza tag/release/merge,
+  stabilizzazione fuzz/stress/benchmark/release locale, versione
+  Dante 1.3.0 (Systems) rilasciata il 2026-12-25,
   audit finale in docs/SYSTEMS_AUDIT.md;
   programmi che
   non la inizializzano restano su identity-map boot RWX dichiarata.

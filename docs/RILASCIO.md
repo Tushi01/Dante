@@ -57,7 +57,7 @@ corrispondente di `CHANGELOG.md` è la fonte):
 
 ## Firma GPG (processo; chiave di Tushi)
 
-Stato attuale (1.2.0): **release non firmate** — l'infrastruttura di firma non è
+Stato attuale (1.3.0): **release non firmate** — l'infrastruttura di firma non è
 disponibile e la custodia della chiave è di Tushi: Muse non genera,
 non custodisce e non usa chiavi private. Quando Tushi avrà una chiave
 GPG di release, il processo è:

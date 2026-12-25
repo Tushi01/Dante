@@ -15,7 +15,7 @@ se voto >= 18 {
 }
 ```
 
-**Versione 1.2.0** (specifica v1.2): API pubbliche congelate dentro la
+**Versione 1.3.0** (specifica v1.2): API pubbliche congelate dentro la
 major 1 ([docs/API.md](docs/API.md)), policy in
 [docs/COMPATIBILITA.md](docs/COMPATIBILITA.md), limiti onesti e NOT
 TESTED in [docs/LIMITI.md](docs/LIMITI.md), storia in
@@ -39,7 +39,7 @@ in verifica in CI su questo branch, interprete e strumenti funzionano).
 ```sh
 # Linux/macOS, dal repository o dal tarball di release:
 sh installa.sh                # in ~/.local (o --prefisso CARTELLA)
-dante versione                # Dante 1.2.0
+dante versione                # Dante 1.3.0
 
 # Windows (PowerShell), dal repository o dallo zip di release:
 # .\installa.ps1              # in %LOCALAPPDATA%\Dante
@@ -120,22 +120,22 @@ installazione dal checkout verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
 strumenti sono testati; la compilazione nativa (runtime Win32 wide
 implementato su questo branch) è **in verifica in CI** e non è ancora
-dichiarata supportata. **1.2.0 è la versione corrente** (dettagli e
+dichiarata supportata. **1.3.0 è la versione corrente** (dettagli e
 NOT TESTED in [docs/LIMITI.md](docs/LIMITI.md)); processo/Windows e
-libreria JSON/CSV sono aggiunte della 1.2.0.
+libreria JSON/CSV sono aggiunte della 1.2.0, Dante Systems della 1.3.0.
 Blocchi con graffe `{ }` come Rust e Go; versatile come Rust: scuola,
 app, sistemi (TushiOS), giochi.
 
-**Dante Systems (sperimentale, branch `feat/systems-bare-metal`,
-non rilasciato):** profilo freestanding `x86_64-none` e programmi
+**Dante Systems (sperimentale, rilasciato in 1.3.0):** profilo
+freestanding `x86_64-none` e programmi
 ring3 `x86_64-utente`, Dante OS modulare in Dante (scheduler
 preemptive, memoria virtuale W^X, driver PCI/ATA, VFS/FAT32,
 shell seriale, tooling/debug), provato in QEMU da
 `node test/sistemi.js`; fuzz/stress/benchmark M12 in
-`test/benchmark-sistemi.js` e docs/PERFORMANCE.md. Audit finale e
-versione proposta RC (Dante 1.3.0-rc.1 Systems, nessun tag/release)
-in [docs/SYSTEMS_AUDIT.md](docs/SYSTEMS_AUDIT.md), limiti e NOT
-TESTED (hardware reale, CI QEMU) in [docs/LIMITI.md](docs/LIMITI.md).
+`test/benchmark-sistemi.js` e docs/PERFORMANCE.md. Audit finale in
+[docs/SYSTEMS_AUDIT.md](docs/SYSTEMS_AUDIT.md), limiti e NOT
+TESTED (hardware reale, CI QEMU, client gdb) in
+[docs/LIMITI.md](docs/LIMITI.md).
 
 Specifica completa in [SPECIFICA.md](SPECIFICA.md), API congelate in
 [docs/API.md](docs/API.md), tutorial in

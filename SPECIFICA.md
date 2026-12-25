@@ -3,8 +3,8 @@
 Dante è un linguaggio general purpose con sintassi in italiano tecnico:
 parole chiave corte, blocchi con graffe `{ }` come Rust e Go, tipizzazione
 statica sicura, niente null (`forse`/`niente`), compilazione nativa via C.
-**Versione specifica: 1.2. Versione linguaggio/strumenti: 1.2.0**
-(`dante versione` stampa `Dante 1.2.0`). La 1.1 chiude il buco di
+**Versione specifica: 1.2. Versione linguaggio/strumenti: 1.3.0**
+(`dante versione` stampa `Dante 1.3.0`). La 1.1 chiude il buco di
 soundness A1 con un'eccezione di compatibilità dichiarata
 (`docs/COMPATIBILITA.md`): programmi che mescolavano tipi attraverso
 alias di contenitori vuoti, prima accettati per errore, ora sono
@@ -36,8 +36,9 @@ piattaforme, installazione verificata su Linux, macOS e Windows,
 release deterministica verificata in CI. Su Windows interprete e
 strumenti sono testati; la compilazione nativa Windows (runtime Win32
 wide) è **in verifica in CI su questo branch** e non è ancora dichiarata
-supportata (vedi sotto e `docs/LIMITI.md`). 1.2.0 è la versione
-corrente (minor additiva: processo, JSON/CSV, costanti contestuali,
+supportata (vedi sotto e `docs/LIMITI.md`). 1.3.0 è la versione
+corrente (minor Systems; la 1.2.0 ha aggiunto processo, JSON/CSV,
+costanti contestuali,
 alias di modulo `come` con ri-esportazione, avvisi linter
 `deprecato`/`scope-blocco`; consolidamento 1.1.1 e minor A1 in 1.1.0,
 vedi CHANGELOG).
@@ -626,7 +627,7 @@ CLI stabile (sottocomandi; le flag 0.6 `--compila/--ir/--controlla/
 | `dante nuovo <nome>` | crea progetto (`dante.toml`, principale, `test/`) | 0, 2 se esiste |
 | `dante installa [cartella]` | risolve dipendenze, scrive `dante.blocco` | 0/1 |
 | `dante lsp` | server LSP su stdio | — |
-| `dante versione` | `Dante 1.2.0` | 0 |
+| `dante versione` | `Dante 1.3.0` | 0 |
 
 - **Formatter**: indentazione 4 spazi, graffe sulla stessa riga, una
   istruzione per riga; conserva commenti (anche in coda sulla stessa
@@ -809,10 +810,11 @@ verifica in CI, firma GPG delle release) in `docs/LIMITI.md`.
 L'interprete è il riferimento semantico per playground e sviluppo;
 la produzione è il nativo.
 
-## Dante Systems (sperimentale, branch feat/systems-bare-metal)
+## Dante Systems (sperimentale, rilasciato in 1.3.0)
 
-Profilo separato, sintassi sperimentale che può cambiare prima di un
-rilascio. Tipi fissi `u8 u16 u32 u64 i8 i16 i32 i64 usize isize`
+Profilo separato, sintassi sperimentale non congelata che può
+cambiare in una minor futura dichiarata. Tipi fissi
+`u8 u16 u32 u64 i8 i16 i32 i64 usize isize`
 (`usize`/`isize` 64 bit su x86_64-none), `bool` alias di `booleano`,
 `puntatore[T]`. Conversioni solo esplicite (`u8(x)`), letterali fuori
 intervallo rifiutati staticamente, nessun mixing tra tipi fissi.
