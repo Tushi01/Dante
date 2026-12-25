@@ -321,8 +321,7 @@ funzione nuova_tabella() -> usize {
     se pagina != usize(0) {
         azzera_pagina(pagina)
         se registro_tabelle != usize(0) {
-            scrivi_u64(registro_tabelle + usize(conteggio_tabelle) * usize(8),
-                u64(pagina))
+            scrivi_u64(registro_tabelle + usize(conteggio_tabelle) * usize(8), u64(pagina))
             conteggio_tabelle = conteggio_tabelle + u64(1)
         }
     }
@@ -350,8 +349,7 @@ funzione tabella_foglia(va: usize, crea: booleano) -> usize {
             se nuova == usize(0) {
                 restituisci usize(0)
             }
-            scrivi_u64(tabella + indice(va, livello) * usize(8),
-                u64(nuova) | u64(3))
+            scrivi_u64(tabella + indice(va, livello) * usize(8), u64(nuova) | u64(3))
             tabella = nuova
         } altrimenti {
             tabella = usize(voce & u64(4503599627366400))
@@ -367,8 +365,7 @@ funzione tabella_foglia(va: usize, crea: booleano) -> usize {
         se nuova == usize(0) {
             restituisci usize(0)
         }
-        scrivi_u64(tabella + indice(va, u64(21)) * usize(8),
-            u64(nuova) | u64(3))
+        scrivi_u64(tabella + indice(va, u64(21)) * usize(8), u64(nuova) | u64(3))
         restituisci nuova
     }
     se voce_pd & u64(128) != u64(0) {
@@ -383,12 +380,10 @@ funzione tabella_foglia(va: usize, crea: booleano) -> usize {
         flag: u64 = voce_pd & (u64(3) | bit_nx())
         i: u64 = u64(0)
         mentre i < u64(512) {
-            scrivi_u64(nuova + usize(i) * usize(8),
-                base + i * u64(4096) | flag)
+            scrivi_u64(nuova + usize(i) * usize(8), base + i * u64(4096) | flag)
             i = i + u64(1)
         }
-        scrivi_u64(tabella + indice(va, u64(21)) * usize(8),
-            u64(nuova) | u64(3))
+        scrivi_u64(tabella + indice(va, u64(21)) * usize(8), u64(nuova) | u64(3))
         pericoloso {
             se attiva {
                 invalida_tlb(va)
@@ -423,7 +418,7 @@ funzione in_testo(indirizzo: usize) -> booleano {
     risultato: booleano = falso
     pericoloso {
         inizio: usize = inizio_testo() & ~usize(4095)
-        fine: usize = (fine_testo() + usize(4095)) & ~usize(4095)
+        fine: usize = fine_testo() + usize(4095) & ~usize(4095)
         risultato = indirizzo >= inizio e indirizzo < fine
     }
     restituisci risultato
@@ -611,7 +606,7 @@ funzione mappa_interna(va: usize, pa: usize, scrivibile: booleano, eseguibile: b
 
 funzione mappa_intervallo(inizio: usize, fine: usize, scrivibile: booleano, eseguibile: booleano) -> booleano {
     pagina: usize = inizio & ~usize(4095)
-    ultima: usize = (fine + usize(4095)) & ~usize(4095)
+    ultima: usize = fine + usize(4095) & ~usize(4095)
     mentre pagina < ultima {
         se mappa_interna(pagina, pagina, scrivibile, eseguibile) == falso {
             restituisci falso
@@ -650,8 +645,7 @@ pubblica funzione memoria_inizializza() -> booleano {
     scrivi_u64(pdpt, u64(pd) | u64(3))
     i: u64 = u64(0)
     mentre i < u64(512) {
-        scrivi_u64(pd + usize(i) * usize(8),
-            i * u64(2097152) | u64(131) | bit_nx())
+        scrivi_u64(pd + usize(i) * usize(8), i * u64(2097152) | u64(131) | bit_nx())
         i = i + u64(1)
     }
     ok: booleano = vero

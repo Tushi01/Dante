@@ -230,21 +230,17 @@ funzione controlla_canarino(slot: u64) {
 }
 
 pubblica funzione scheduler_crea_task(slot: u64, ingresso: usize) -> booleano {
-    restituisci crea_task_interna(slot, ingresso,
-        primo_stack + usize(slot - u64(1)) * passo_stack, falso,
-        usize(0), usize(0), u64(0))
+    restituisci crea_task_interna(slot, ingresso, primo_stack + usize(slot - u64(1)) * passo_stack, falso, usize(0), usize(0), u64(0))
 }
 
 pubblica funzione scheduler_crea_task_stack(slot: u64, ingresso: usize, base_stack: usize) -> booleano {
-    restituisci crea_task_interna(slot, ingresso, base_stack, falso,
-        usize(0), usize(0), u64(0))
+    restituisci crea_task_interna(slot, ingresso, base_stack, falso, usize(0), usize(0), u64(0))
 }
 
 pubblica funzione scheduler_crea_task_utente(slot: u64, rip_utente: usize, rsp_utente: usize, cr3: u64, base_stack: usize) -> booleano {
     # frame iniziale ring3: cs 0x33, ss 0x2B, rflags IF=1; lo
     # switch iretq entra in ring3, rsp0 applicato allo switch
-    restituisci crea_task_interna(slot, rip_utente, base_stack, vero,
-        rip_utente, rsp_utente, cr3)
+    restituisci crea_task_interna(slot, rip_utente, base_stack, vero, rip_utente, rsp_utente, cr3)
 }
 
 funzione crea_task_interna(slot: u64, ingresso: usize, base: usize, utente: booleano, rip_utente: usize, rsp_utente: usize, cr3: u64) -> booleano {

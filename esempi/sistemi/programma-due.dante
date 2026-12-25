@@ -14,13 +14,12 @@ funzione stampa_packed(basso: u32, alto: u32, lung: u64) {
 
 funzione avvio() {
     # "PROGRAMMA-DUE\n" impacchettato little-endian in due u64
-    stampa_packed(u32(0x474f5250), u32(0x4d4d4152), u64(8))
-    stampa_packed(u32(0x55442d41), u32(0xa45), u64(6))
+    stampa_packed(u32(1196380752), u32(1296908626), u64(8))
+    stampa_packed(u32(1430531393), u32(2629), u64(6))
     inizio: u64 = syscall_utente(u64(2), u64(0), u64(0), u64(0))
-    mentre syscall_utente(u64(2), u64(0), u64(0), u64(0)) < inizio + u64(10) {
-    }
+    mentre syscall_utente(u64(2), u64(0), u64(0), u64(0)) < inizio + u64(10) { }
     # "DUE-FINE\n"
-    stampa_packed(u32(0x2d455544), u32(0x454e4946), u64(8))
-    stampa_packed(u32(0x0a), u32(0), u64(1))
+    stampa_packed(u32(759518532), u32(1162758470), u64(8))
+    stampa_packed(u32(10), u32(0), u64(1))
     risultato_u: u64 = syscall_utente(u64(3), u64(22), u64(0), u64(0))
 }

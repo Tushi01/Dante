@@ -9,12 +9,30 @@ funzione sonda(nome1: u8, nome2: u8, nome3: u8, nome4: u8, nome5: u8, nome6: u8)
     scrivi_byte_utente(u64(4), 'A')
     scrivi_byte_utente(u64(5), '-')
     nomi: u64 = u64(0)
-    se nome1 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome1) ; nomi = nomi + u64(1) }
-    se nome2 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome2) ; nomi = nomi + u64(1) }
-    se nome3 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome3) ; nomi = nomi + u64(1) }
-    se nome4 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome4) ; nomi = nomi + u64(1) }
-    se nome5 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome5) ; nomi = nomi + u64(1) }
-    se nome6 != u8(0) { scrivi_byte_utente(u64(6) + nomi, nome6) ; nomi = nomi + u64(1) }
+    se nome1 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome1)
+        nomi = nomi + u64(1)
+    }
+    se nome2 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome2)
+        nomi = nomi + u64(1)
+    }
+    se nome3 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome3)
+        nomi = nomi + u64(1)
+    }
+    se nome4 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome4)
+        nomi = nomi + u64(1)
+    }
+    se nome5 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome5)
+        nomi = nomi + u64(1)
+    }
+    se nome6 != u8(0) {
+        scrivi_byte_utente(u64(6) + nomi, nome6)
+        nomi = nomi + u64(1)
+    }
     scrivi_byte_utente(u64(6) + nomi, '-')
     scrivi_byte_utente(u64(7) + nomi, 'O')
     scrivi_byte_utente(u64(8) + nomi, 'K')

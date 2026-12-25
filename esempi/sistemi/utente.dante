@@ -108,31 +108,57 @@ funzione avvio() {
     }
     contenuto: u64 = u64(0)
     # "RAMFS-UTENTE\n" byte per byte nel file nota
-    se ramfs_scrivi(nota, contenuto, 'R') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'R') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'A') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'A') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'M') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'M') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'F') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'F') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'S') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'S') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, '-') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, '-') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'U') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'U') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'T') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'T') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'E') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'E') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'N') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'N') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'T') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'T') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, 'E') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, 'E') == falso {
+        ok = falso
+    }
     contenuto = contenuto + u64(1)
-    se ramfs_scrivi(nota, contenuto, '\n') == falso { ok = falso }
+    se ramfs_scrivi(nota, contenuto, '\n') == falso {
+        ok = falso
+    }
     se seriale_inizializza() != u64(0) {
         ok = falso
     }

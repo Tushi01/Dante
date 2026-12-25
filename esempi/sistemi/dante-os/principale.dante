@@ -142,36 +142,36 @@ funzione gestore_eccezione(vettore: u64, codice: u64) {
         seriale_scrivi_byte('-')
         seriale_scrivi_u64(codice)
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x3d325243), u32(0x0), u64(4))
+        stampa_packed(u32(1026708035), u32(0), u64(4))
         pericoloso {
             stampa_esadecimale(leggi_cr2())
         }
-        stampa_registro(u32(0x50495220), u32(0x3d), u64(5), u64(17))
-        stampa_registro(u32(0x50535220), u32(0x3d), u64(5), u64(20))
-        stampa_registro(u32(0x4c465220), u32(0x3d534741), u64(8), u64(19))
+        stampa_registro(u32(1346982432), u32(61), u64(5), u64(17))
+        stampa_registro(u32(1347637792), u32(61), u64(5), u64(20))
+        stampa_registro(u32(1279676960), u32(1028867905), u64(8), u64(19))
         seriale_scrivi_byte('\n')
-        stampa_registro(u32(0x3d584152), u32(0x0), u64(4), u64(14))
-        stampa_registro(u32(0x58425220), u32(0x3d), u64(5), u64(13))
-        stampa_registro(u32(0x58435220), u32(0x3d), u64(5), u64(12))
-        stampa_registro(u32(0x58445220), u32(0x3d), u64(5), u64(11))
-        stampa_registro(u32(0x49535220), u32(0x3d), u64(5), u64(10))
-        stampa_registro(u32(0x49445220), u32(0x3d), u64(5), u64(9))
-        stampa_registro(u32(0x50425220), u32(0x3d), u64(5), u64(8))
+        stampa_registro(u32(1029194066), u32(0), u64(4), u64(14))
+        stampa_registro(u32(1480741408), u32(61), u64(5), u64(13))
+        stampa_registro(u32(1480806944), u32(61), u64(5), u64(12))
+        stampa_registro(u32(1480872480), u32(61), u64(5), u64(11))
+        stampa_registro(u32(1230197280), u32(61), u64(5), u64(10))
+        stampa_registro(u32(1229214240), u32(61), u64(5), u64(9))
+        stampa_registro(u32(1346523680), u32(61), u64(5), u64(8))
         seriale_scrivi_byte('\n')
-        stampa_registro(u32(0x3d3852), u32(0x0), u64(3), u64(7))
-        stampa_registro(u32(0x3d395220), u32(0x0), u64(4), u64(6))
-        stampa_registro(u32(0x30315220), u32(0x3d), u64(5), u64(5))
-        stampa_registro(u32(0x31315220), u32(0x3d), u64(5), u64(4))
-        stampa_registro(u32(0x32315220), u32(0x3d), u64(5), u64(3))
-        stampa_registro(u32(0x33315220), u32(0x3d), u64(5), u64(2))
-        stampa_registro(u32(0x34315220), u32(0x3d), u64(5), u64(1))
-        stampa_registro(u32(0x35315220), u32(0x3d), u64(5), u64(0))
-        stampa_registro(u32(0x3d534320), u32(0x0), u64(4), u64(18))
-        stampa_registro(u32(0x3d535320), u32(0x0), u64(4), u64(21))
+        stampa_registro(u32(4012114), u32(0), u64(3), u64(7))
+        stampa_registro(u32(1027166752), u32(0), u64(4), u64(6))
+        stampa_registro(u32(808538656), u32(61), u64(5), u64(5))
+        stampa_registro(u32(825315872), u32(61), u64(5), u64(4))
+        stampa_registro(u32(842093088), u32(61), u64(5), u64(3))
+        stampa_registro(u32(858870304), u32(61), u64(5), u64(2))
+        stampa_registro(u32(875647520), u32(61), u64(5), u64(1))
+        stampa_registro(u32(892424736), u32(61), u64(5), u64(0))
+        stampa_registro(u32(1028866848), u32(0), u64(4), u64(18))
+        stampa_registro(u32(1028870944), u32(0), u64(4), u64(21))
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x6b736174), u32(0x20), u64(5))
+        stampa_packed(u32(1802723700), u32(32), u64(5))
         seriale_scrivi_u64(scheduler_corrente())
-        stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+        stampa_packed(u32(1667855392), u32(8299), u64(6))
         seriale_scrivi_u64(scheduler_tick())
         seriale_scrivi_byte('\n')
         rip: u64 = u64(0)
@@ -180,16 +180,16 @@ funzione gestore_eccezione(vettore: u64, codice: u64) {
             rip = campo_frame(u64(17))
             rbp = campo_frame(u64(8))
         }
-        stampa_packed(u32(0x626d6973), u32(0x206f6c6f), u64(8))
+        stampa_packed(u32(1651337587), u32(544173167), u64(8))
         se diagnostica_risolvi(rip, u64(0)) == u64(0) {
-            stampa_packed(u32(0x6f6e6769), u32(0x6f74), u64(6))
+            stampa_packed(u32(1869506409), u32(28532), u64(6))
         } altrimenti {
             stampa_nome_packed(diagnostica_risolvi(rip, u64(1)))
             seriale_scrivi_byte('+')
             seriale_scrivi_u64(diagnostica_risolvi(rip, u64(2)))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x63617274), u32(0x616963), u64(7))
+        stampa_packed(u32(1667330676), u32(6383971), u64(7))
         trovati: u64 = u64(0)
         passi: u64 = u64(0)
         mentre passi < u64(8) e traccia_valida(rbp) {
@@ -218,7 +218,7 @@ funzione gestore_eccezione(vettore: u64, codice: u64) {
             }
         }
         se trovati == u64(0) {
-            stampa_packed(u32(0x6f757620), u32(0xa6174), u64(7))
+            stampa_packed(u32(1869968928), u32(680308), u64(7))
         } altrimenti {
             seriale_scrivi_byte('\n')
         }
@@ -377,36 +377,37 @@ funzione errore_argomenti() {
     stampa4('t', 'r', 'a', '\n')
 }
 
-
 funzione stampa_stato_task(stato: u64) {
     se stato == u64(0) {
-        stampa_packed(u32(0x746f7576), u32(0x6f), u64(5))
+        stampa_packed(u32(1953461622), u32(111), u64(5))
     } altrimenti se stato == u64(1) {
-        stampa_packed(u32(0x6e6f7270), u32(0x6f74), u64(6))
+        stampa_packed(u32(1852797552), u32(28532), u64(6))
     } altrimenti se stato == u64(2) {
-        stampa_packed(u32(0x63657365), u32(0x6f697a75), u64(8)); stampa_packed(u32(0x656e), u32(0x0), u64(2))
+        stampa_packed(u32(1667593061), u32(1869183605), u64(8))
+        stampa_packed(u32(25966), u32(0), u64(2))
     } altrimenti se stato == u64(3) {
-        stampa_packed(u32(0x6d726f64), u32(0x746e6569), u64(8)); stampa_packed(u32(0x65), u32(0x0), u64(1))
+        stampa_packed(u32(1836216164), u32(1953391977), u64(8))
+        stampa_packed(u32(101), u32(0), u64(1))
     } altrimenti se stato == u64(4) {
-        stampa_packed(u32(0x636f6c62), u32(0x6f746163), u64(8))
+        stampa_packed(u32(1668246626), u32(1869898083), u64(8))
     } altrimenti {
-        stampa_packed(u32(0x696e6966), u32(0x6f74), u64(6))
+        stampa_packed(u32(1768843622), u32(28532), u64(6))
     }
 }
 
 funzione stampa_nome_slot(slot: u64) {
     se slot == u64(0) {
-        stampa_packed(u32(0x656c6469), u32(0x0), u64(4))
+        stampa_packed(u32(1701602409), u32(0), u64(4))
     } altrimenti se slot == u64(1) {
-        stampa_packed(u32(0x6c656873), u32(0x6c), u64(5))
+        stampa_packed(u32(1818585203), u32(108), u64(5))
     } altrimenti se slot == u64(2) {
-        stampa_packed(u32(0x646e6f66), u32(0x6f), u64(5))
+        stampa_packed(u32(1684959078), u32(111), u64(5))
     } altrimenti se slot == u64(3) {
-        stampa_packed(u32(0x79737562), u32(0x0), u64(4))
+        stampa_packed(u32(2037609826), u32(0), u64(4))
     } altrimenti se slot == u64(4) {
-        stampa_packed(u32(0x6e657475), u32(0x6574), u64(6))
+        stampa_packed(u32(1852142709), u32(25972), u64(6))
     } altrimenti {
-        stampa_packed(u32(0x6e657475), u32(0x326574), u64(7))
+        stampa_packed(u32(1852142709), u32(3302772), u64(7))
     }
 }
 
@@ -418,7 +419,8 @@ funzione sistema_spegni() {
     }
     processo_uccidi(u64(4))
     processo_uccidi(u64(5))
-    stampa_packed(u32(0x67657073), u32(0x656d696e), u64(8)); stampa_packed(u32(0xa6f746e), u32(0x0), u64(4))
+    stampa_packed(u32(1734701171), u32(1701669230), u64(8))
+    stampa_packed(u32(175076462), u32(0), u64(4))
     pericoloso {
         disabilita_interrupt()
         # QEMU isa-debug-exit 0x501 valore 1 = exit 3 (prova
@@ -436,7 +438,7 @@ funzione sistema_riavvia() {
     }
     processo_uccidi(u64(4))
     processo_uccidi(u64(5))
-    stampa_packed(u32(0x76616972), u32(0xa6f6976), u64(8))
+    stampa_packed(u32(1986095474), u32(175073654), u64(8))
     pericoloso {
         disabilita_interrupt()
         # reset via controller tastiera 8042: aspetta buffer
@@ -462,33 +464,36 @@ funzione esegui_comando(lung_riga: u64) {
     }
     fine_parola: u64 = inizio + parola
     senza_argomenti: booleano = salta_spazi(fine_parola, lung_riga) >= lung_riga
-    se confronta(inizio, parola, u32(0x74756961), u32(0x6f), u64(5)) {
+    se confronta(inizio, parola, u32(1953851745), u32(111), u64(5)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x616d6f63), u32(0x3a69646e), u64(8))
-        stampa_packed(u32(0x75696120), u32(0x70206f74), u64(8))
-        stampa_packed(u32(0x73696c75), u32(0x69206963), u64(8))
-        stampa_packed(u32(0x206f666e), u32(0x6f6d656d), u64(8))
-        stampa_packed(u32(0x20616972), u32(0x636f7270), u64(8))
-        stampa_packed(u32(0x69737365), u32(0x6c696620), u64(8))
-        stampa_packed(u32(0x6c652065), u32(0x6f636e65), u64(8))
-        stampa_packed(u32(0x65726320), u32(0x63732061), u64(8))
-        stampa_packed(u32(0x69766972), u32(0x67656c20), u64(8))
-        stampa_packed(u32(0x63206967), u32(0x65636e61), u64(8))
-        stampa_packed(u32(0x20616c6c), u32(0x746e6f6d), u64(8))
-        stampa_packed(u32(0x73652061), u32(0x69756765), u64(8))
-        stampa_packed(u32(0x63697420), u32(0x6174206b), u64(8))
-        stampa_packed(u32(0x75206b73), u32(0x746e6574), u64(8))
-        stampa_packed(u32(0x63752065), u32(0x69646963), u64(8))
-        stampa_packed(u32(0x61697220), u32(0x61697676), u64(8))
-        stampa_packed(u32(0x65707320), u32(0x20696e67), u64(8))
-        stampa_packed(u32(0x69637365), u32(0x20), u64(5))
-        stampa_packed(u32(0x20676f6c), u32(0x20717269), u64(8)); stampa_packed(u32(0x706d7564), u32(0x6d697320), u64(8)); stampa_packed(u32(0x696c6f62), u32(0x61696420), u64(8)); stampa_packed(u32(0xa67), u32(0x0), u64(2))
+        stampa_packed(u32(1634561891), u32(979985518), u64(8))
+        stampa_packed(u32(1969840416), u32(1881173876), u64(8))
+        stampa_packed(u32(1936288885), u32(1763731811), u64(8))
+        stampa_packed(u32(544171630), u32(1869440365), u64(8))
+        stampa_packed(u32(543254898), u32(1668248176), u64(8))
+        stampa_packed(u32(1769173861), u32(1818846752), u64(8))
+        stampa_packed(u32(1818566757), u32(1868787301), u64(8))
+        stampa_packed(u32(1701995296), u32(1668489313), u64(8))
+        stampa_packed(u32(1769367922), u32(1734700064), u64(8))
+        stampa_packed(u32(1663068519), u32(1701015137), u64(8))
+        stampa_packed(u32(543255660), u32(1953394541), u64(8))
+        stampa_packed(u32(1936007265), u32(1769301861), u64(8))
+        stampa_packed(u32(1667855392), u32(1635000427), u64(8))
+        stampa_packed(u32(1965058931), u32(1953391988), u64(8))
+        stampa_packed(u32(1668620389), u32(1768188259), u64(8))
+        stampa_packed(u32(1634300448), u32(1634301558), u64(8))
+        stampa_packed(u32(1701868320), u32(543780455), u64(8))
+        stampa_packed(u32(1768125285), u32(32), u64(5))
+        stampa_packed(u32(543649644), u32(544305769), u64(8))
+        stampa_packed(u32(1886221668), u32(1835627296), u64(8))
+        stampa_packed(u32(1768714082), u32(1634296864), u64(8))
+        stampa_packed(u32(2663), u32(0), u64(2))
         restituisci
     }
-    se confronta(inizio, parola, u32(0x696c7570), u32(0x696373), u64(7)) {
+    se confronta(inizio, parola, u32(1768715632), u32(6906739), u64(7)) {
         # pulisci: sequenza ANSI vera sul terminale seriale
         se senza_argomenti == falso {
             errore_argomenti()
@@ -499,78 +504,83 @@ funzione esegui_comando(lung_riga: u64) {
         stampa4('[', 'H', u8(0), u8(0))
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6f666e69), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1868983913), u32(0), u64(4)) {
         # info: CPU/registri da intrinseci, contatori scheduler
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x20757063), u32(0x2078616d), u64(8))
+        stampa_packed(u32(544567395), u32(544760173), u64(8))
         pericoloso {
             seriale_scrivi_u64(u64(cpuid_eax(u32(0))))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x20307263), u32(0x0), u64(4))
+        stampa_packed(u32(540045923), u32(0), u64(4))
         pericoloso {
             seriale_scrivi_u64(leggi_cr0())
         }
-        stampa_packed(u32(0x33726320), u32(0x20), u64(5))
+        stampa_packed(u32(863134496), u32(32), u64(5))
         pericoloso {
             seriale_scrivi_u64(leggi_cr3())
         }
-        stampa_packed(u32(0x34726320), u32(0x20), u64(5))
+        stampa_packed(u32(879911712), u32(32), u64(5))
         pericoloso {
             seriale_scrivi_u64(leggi_cr4())
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x6b636974), u32(0x20), u64(5))
+        stampa_packed(u32(1801677172), u32(32), u64(5))
         seriale_scrivi_u64(scheduler_tick())
-        stampa_packed(u32(0x65727020), u32(0x74706d65), u64(8)); stampa_packed(u32(0x206e6f69), u32(0x0), u64(4))
+        stampa_packed(u32(1701998624), u32(1953525093), u64(8))
+        stampa_packed(u32(544108393), u32(0), u64(4))
         seriale_scrivi_u64(scheduler_preemption())
-        stampa_packed(u32(0x69777320), u32(0x20686374), u64(8))
+        stampa_packed(u32(1769435936), u32(543712116), u64(8))
         seriale_scrivi_u64(scheduler_switch())
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6f6d656d), u32(0x616972), u64(7)) {
+    se confronta(inizio, parola, u32(1869440365), u32(6383986), u64(7)) {
         # memoria: allocatore fisico + VM del modulo memoria
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x6d617266), u32(0x696c2065), u64(8)); stampa_packed(u32(0x69726562), u32(0x20), u64(5))
+        stampa_packed(u32(1835102822), u32(1768693861), u64(8))
+        stampa_packed(u32(1769104738), u32(32), u64(5))
         seriale_scrivi_u64(frame_liberi())
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x70616568), u32(0x74796220), u64(8)); stampa_packed(u32(0x2065), u32(0x0), u64(2))
+        stampa_packed(u32(1885431144), u32(1954112032), u64(8))
+        stampa_packed(u32(8293), u32(0), u64(2))
         pericoloso {
             seriale_scrivi_u64(u64(fine_heap() - inizio_heap()))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x61206d76), u32(0x76697474), u64(8)); stampa_packed(u32(0x2061), u32(0x0), u64(2))
+        stampa_packed(u32(1629515126), u32(1986622580), u64(8))
+        stampa_packed(u32(8289), u32(0), u64(2))
         se memoria_attiva() {
             seriale_scrivi_u64(u64(1))
         } altrimenti {
             seriale_scrivi_u64(u64(0))
         }
-        stampa_packed(u32(0x20786e20), u32(0x0), u64(4))
+        stampa_packed(u32(544763424), u32(0), u64(4))
         se memoria_nx() {
             seriale_scrivi_u64(u64(1))
         } altrimenti {
             seriale_scrivi_u64(u64(0))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x6d617266), u32(0x6f742065), u64(8)); stampa_packed(u32(0x696c6174), u32(0x20), u64(5))
+        stampa_packed(u32(1835102822), u32(1869881445), u64(8))
+        stampa_packed(u32(1768710516), u32(32), u64(5))
         seriale_scrivi_u64(memoria_statistica(u64(0)))
-        stampa_packed(u32(0x6c6c6120), u32(0x20636f), u64(7))
+        stampa_packed(u32(1819042080), u32(2122607), u64(7))
         seriale_scrivi_u64(memoria_statistica(u64(1)))
-        stampa_packed(u32(0x62696c20), u32(0x20617265), u64(8))
+        stampa_packed(u32(1651076128), u32(543257189), u64(8))
         seriale_scrivi_u64(memoria_statistica(u64(2)))
-        stampa_packed(u32(0x206e6920), u32(0x206f7375), u64(8))
+        stampa_packed(u32(544106784), u32(544174965), u64(8))
         seriale_scrivi_u64(memoria_statistica(u64(3)))
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se confronta(inizio, parola, u32(0x636f7270), u32(0x69737365), u64(8)) {
+    se confronta(inizio, parola, u32(1668248176), u32(1769173861), u64(8)) {
         # processi: stato scheduler vero di ogni slot 0..5
         se senza_argomenti == falso {
             errore_argomenti()
@@ -578,7 +588,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         slot: u64 = u64(0)
         mentre slot <= u64(5) {
-            stampa_packed(u32(0x746f6c73), u32(0x20), u64(5))
+            stampa_packed(u32(1953459315), u32(32), u64(5))
             seriale_scrivi_u64(slot)
             seriale_scrivi_byte(' ')
             stampa_nome_slot(slot)
@@ -589,7 +599,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x76616972), u32(0x616976), u64(7)) {
+    se confronta(inizio, parola, u32(1986095474), u32(6383990), u64(7)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -597,7 +607,7 @@ funzione esegui_comando(lung_riga: u64) {
         sistema_riavvia()
         restituisci
     }
-    se confronta(inizio, parola, u32(0x67657073), u32(0x696e), u64(6)) {
+    se confronta(inizio, parola, u32(1734701171), u32(26990), u64(6)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -605,7 +615,7 @@ funzione esegui_comando(lung_riga: u64) {
         sistema_spegni()
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6b636974), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1801677172), u32(0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -616,7 +626,7 @@ funzione esegui_comando(lung_riga: u64) {
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6b736174), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1802723700), u32(0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -654,7 +664,7 @@ funzione esegui_comando(lung_riga: u64) {
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6e656c65), u32(0x6f63), u64(6)) o confronta(inizio, parola, u32(0x656c6966), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1852140645), u32(28515), u64(6)) o confronta(inizio, parola, u32(1701603686), u32(0), u64(4)) {
         montaggio: u64 = u64(0)
         cartella: u64 = u64(0)
         se senza_argomenti == falso {
@@ -693,7 +703,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x746e6f6d), u32(0x61), u64(5)) {
+    se confronta(inizio, parola, u32(1953394541), u32(97), u64(5)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -715,7 +725,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6e657475), u32(0x6574), u64(6)) {
+    se confronta(inizio, parola, u32(1852142709), u32(25972), u64(6)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -736,7 +746,7 @@ funzione esegui_comando(lung_riga: u64) {
             seriale_scrivi_byte('\n')
         }
         se processo_stato(u64(5)) != u64(0) {
-            stampa_packed(u32(0x6e657475), u32(0x20326574), u64(8))
+            stampa_packed(u32(1852142709), u32(540173684), u64(8))
             se processo_stato(u64(5)) == u64(1) {
                 stampa4('a', 't', 't', 'i')
                 stampa4('v', 'o', '\n', u8(0))
@@ -749,7 +759,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x69636375), u32(0x6964), u64(6)) {
+    se confronta(inizio, parola, u32(1768121205), u32(26980), u64(6)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -762,7 +772,7 @@ funzione esegui_comando(lung_riga: u64) {
             diagnostica_log(u64(0), u64(4), posseduti)
             stampa4('u', 'c', 'c', 'i')
             stampa4('s', 'o', '\n', u8(0))
-            stampa_packed(u32(0x6b61656c), u32(0x20), u64(5))
+            stampa_packed(u32(1801545068), u32(32), u64(5))
             liberati: u64 = u64(0)
             se frame_liberi() > frame_prima {
                 liberati = frame_liberi() - frame_prima
@@ -781,7 +791,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x69637365), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1768125285), u32(0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -794,32 +804,33 @@ funzione esegui_comando(lung_riga: u64) {
         restituisci
     }
 
-    se confronta(inizio, parola, u32(0x676f6c), u32(0x0), u64(3)) {
+    se confronta(inizio, parola, u32(6778732), u32(0), u64(3)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x20676f6c), u32(0x61746f74), u64(8)); stampa_packed(u32(0x20656c), u32(0x0), u64(3))
+        stampa_packed(u32(543649644), u32(1635020660), u64(8))
+        stampa_packed(u32(2123116), u32(0), u64(3))
         seriale_scrivi_u64(diagnostica_log_totale())
-        stampa_packed(u32(0x72657020), u32(0x206973), u64(7))
+        stampa_packed(u32(1919250464), u32(2124147), u64(7))
         seriale_scrivi_u64(diagnostica_log_persi())
         seriale_scrivi_byte('\n')
         i: u64 = u64(0)
         mentre i < diagnostica_log_conteggio() {
-            stampa_packed(u32(0x6576696c), u32(0x206f6c6c), u64(8))
+            stampa_packed(u32(1702259052), u32(544173164), u64(8))
             seriale_scrivi_u64(diagnostica_log_campo(i, u64(0)))
-            stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+            stampa_packed(u32(1667855392), u32(8299), u64(6))
             seriale_scrivi_u64(diagnostica_log_campo(i, u64(1)))
-            stampa_packed(u32(0x646f6320), u32(0x20656369), u64(8))
+            stampa_packed(u32(1685021472), u32(543515497), u64(8))
             seriale_scrivi_u64(diagnostica_log_campo(i, u64(2)))
-            stampa_packed(u32(0x6c617620), u32(0x2065726f), u64(8))
+            stampa_packed(u32(1818326560), u32(543519343), u64(8))
             seriale_scrivi_u64(diagnostica_log_campo(i, u64(3)))
             seriale_scrivi_byte('\n')
             i = i + u64(1)
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x717269), u32(0x0), u64(3)) {
+    se confronta(inizio, parola, u32(7434857), u32(0), u64(3)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
@@ -828,7 +839,7 @@ funzione esegui_comando(lung_riga: u64) {
         mentre v <= u64(128) {
             se v < u64(48) o v == u64(128) {
                 se diagnostica_irq_conteggio(v) > u64(0) {
-                    stampa_packed(u32(0x20717269), u32(0x0), u64(4))
+                    stampa_packed(u32(544305769), u32(0), u64(4))
                     seriale_scrivi_u64(v)
                     seriale_scrivi_byte(' ')
                     seriale_scrivi_u64(diagnostica_irq_conteggio(v))
@@ -839,19 +850,19 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x626d6973), u32(0x696c6f), u64(7)) {
+    se confronta(inizio, parola, u32(1651337587), u32(6909039), u64(7)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x74736574), u32(0x206f), u64(6))
+        stampa_packed(u32(1953719668), u32(8303), u64(6))
         pericoloso {
             stampa_esadecimale(u64(inizio_testo()))
             seriale_scrivi_byte(' ')
             stampa_esadecimale(u64(fine_testo()))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x69746164), u32(0x20), u64(5))
+        stampa_packed(u32(1769234788), u32(32), u64(5))
         pericoloso {
             stampa_esadecimale(u64(inizio_dati()))
             seriale_scrivi_byte(' ')
@@ -860,7 +871,7 @@ funzione esegui_comando(lung_riga: u64) {
         seriale_scrivi_byte('\n')
         i: u64 = u64(0)
         mentre i < diagnostica_ancore() {
-            stampa_packed(u32(0x6f636e61), u32(0x206172), u64(7))
+            stampa_packed(u32(1868787297), u32(2122098), u64(7))
             stampa_nome_packed(diagnostica_ancora_campo(i, u64(1)))
             seriale_scrivi_byte(' ')
             stampa_esadecimale(diagnostica_ancora_campo(i, u64(0)))
@@ -869,59 +880,65 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x67616964), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1734437220), u32(0), u64(4)) {
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
-        stampa_packed(u32(0x67616964), u32(0x74736f6e), u64(8)); stampa_packed(u32(0xa616369), u32(0x0), u64(4))
-        stampa_packed(u32(0x6d617266), u32(0x6f742065), u64(8)); stampa_packed(u32(0x696c6174), u32(0x20), u64(5))
+        stampa_packed(u32(1734437220), u32(1953722222), u64(8))
+        stampa_packed(u32(174154601), u32(0), u64(4))
+        stampa_packed(u32(1835102822), u32(1869881445), u64(8))
+        stampa_packed(u32(1768710516), u32(32), u64(5))
         seriale_scrivi_u64(memoria_statistica(u64(0)))
-        stampa_packed(u32(0x62696c20), u32(0x20697265), u64(8))
+        stampa_packed(u32(1651076128), u32(543781477), u64(8))
         seriale_scrivi_u64(frame_liberi())
-        stampa_packed(u32(0x6c6c6120), u32(0x20636f), u64(7))
+        stampa_packed(u32(1819042080), u32(2122607), u64(7))
         seriale_scrivi_u64(memoria_statistica(u64(1)))
-        stampa_packed(u32(0x62696c20), u32(0x20617265), u64(8))
+        stampa_packed(u32(1651076128), u32(543257189), u64(8))
         seriale_scrivi_u64(memoria_statistica(u64(2)))
-        stampa_packed(u32(0x206e6920), u32(0x206f7375), u64(8))
+        stampa_packed(u32(544106784), u32(544174965), u64(8))
         seriale_scrivi_u64(memoria_statistica(u64(3)))
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x70616568), u32(0x74796220), u64(8)); stampa_packed(u32(0x2065), u32(0x0), u64(2))
+        stampa_packed(u32(1885431144), u32(1954112032), u64(8))
+        stampa_packed(u32(8293), u32(0), u64(2))
         pericoloso {
             seriale_scrivi_u64(u64(fine_heap() - inizio_heap()))
         }
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x69746c75), u32(0x73206f6d), u64(8)); stampa_packed(u32(0x63746977), u32(0x2068), u64(6))
+        stampa_packed(u32(1769237621), u32(1931505517), u64(8))
+        stampa_packed(u32(1668573559), u32(8296), u64(6))
         seriale_scrivi_u64(scheduler_ultimo(u64(0)))
         seriale_scrivi_byte(' ')
         seriale_scrivi_u64(scheduler_ultimo(u64(1)))
-        stampa_packed(u32(0x63697420), u32(0x206b), u64(6))
+        stampa_packed(u32(1667855392), u32(8299), u64(6))
         seriale_scrivi_u64(scheduler_ultimo(u64(2)))
-        stampa_packed(u32(0x70697420), u32(0x206f), u64(6))
+        stampa_packed(u32(1885959200), u32(8303), u64(6))
         seriale_scrivi_u64(scheduler_ultimo(u64(3)))
         seriale_scrivi_byte('\n')
         slot: u64 = u64(0)
         mentre slot <= u64(5) {
-            stampa_packed(u32(0x74697773), u32(0x206863), u64(7))
+            stampa_packed(u32(1953068915), u32(2123875), u64(7))
             seriale_scrivi_u64(slot)
             seriale_scrivi_byte(' ')
             seriale_scrivi_u64(scheduler_switch_slot(slot))
             seriale_scrivi_byte('\n')
             slot = slot + u64(1)
         }
-        stampa_packed(u32(0x6d617266), u32(0x74752065), u64(8)); stampa_packed(u32(0x65746e65), u32(0x20), u64(5))
+        stampa_packed(u32(1835102822), u32(1953833061), u64(8))
+        stampa_packed(u32(1702129253), u32(32), u64(5))
         seriale_scrivi_u64(processo_frame(u64(4)))
         seriale_scrivi_byte(' ')
         seriale_scrivi_u64(processo_frame(u64(5)))
         seriale_scrivi_byte('\n')
-        stampa_packed(u32(0x20676f6c), u32(0x61746f74), u64(8)); stampa_packed(u32(0x20656c), u32(0x0), u64(3))
+        stampa_packed(u32(543649644), u32(1635020660), u64(8))
+        stampa_packed(u32(2123116), u32(0), u64(3))
         seriale_scrivi_u64(diagnostica_log_totale())
-        stampa_packed(u32(0x72657020), u32(0x206973), u64(7))
+        stampa_packed(u32(1919250464), u32(2124147), u64(7))
         seriale_scrivi_u64(diagnostica_log_persi())
         seriale_scrivi_byte('\n')
         restituisci
     }
-    se confronta(inizio, parola, u32(0x70676f6c), u32(0x61766f72), u64(8)) {
+    se confronta(inizio, parola, u32(1885826924), u32(1635151730), u64(8)) {
         # sonda overflow ring: 40 voci debug codice 90 in un ring 32
         se senza_argomenti == falso {
             errore_argomenti()
@@ -932,10 +949,11 @@ funzione esegui_comando(lung_riga: u64) {
             diagnostica_log(u64(3), u64(90), i)
             i = i + u64(1)
         }
-        stampa_packed(u32(0x70676f6c), u32(0x61766f72), u64(8)); stampa_packed(u32(0xa303420), u32(0x0), u64(4))
+        stampa_packed(u32(1885826924), u32(1635151730), u64(8))
+        stampa_packed(u32(170931232), u32(0), u64(4))
         restituisci
     }
-    se confronta(inizio, parola, u32(0x696e6170), u32(0x6f63), u64(6)) {
+    se confronta(inizio, parola, u32(1768841584), u32(28515), u64(6)) {
         # sonda panic kernel da shell: deref pagina nulla
         se senza_argomenti == falso {
             errore_argomenti()
@@ -949,17 +967,18 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x696e6170), u32(0x686f63), u64(7)) {
+    se confronta(inizio, parola, u32(1768841584), u32(6844259), u64(7)) {
         # sonda panic in handler: arma il fault al prossimo IRQ0
         se senza_argomenti == falso {
             errore_argomenti()
             restituisci
         }
         panico_handler = vero
-        stampa_packed(u32(0x696e6170), u32(0x20686f63), u64(8)); stampa_packed(u32(0x616d7261), u32(0xa6f74), u64(7))
+        stampa_packed(u32(1768841584), u32(543715171), u64(8))
+        stampa_packed(u32(1634562657), u32(683892), u64(7))
         restituisci
     }
-    se confronta(inizio, parola, u32(0x706d7564), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1886221668), u32(0), u64(4)) {
         # dump INDIRIZZO_ESADecimale LUNGHEZZA_DECIMALE, max 256,
         # solo kernel mappato (diagnostica_dump_valido)
         a: u64 = salta_spazi(fine_parola, lung_riga)
@@ -973,7 +992,8 @@ funzione esegui_comando(lung_riga: u64) {
             d = d + u64(1)
         }
         se a >= b o c >= d o salta_spazi(d, lung_riga) < lung_riga {
-            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x706d7564), u32(0xa), u64(5))
+            stampa_packed(u32(1869771365), u32(540697970), u64(8))
+            stampa_packed(u32(1886221668), u32(10), u64(5))
             restituisci
         }
         indirizzo: u64 = u64(0)
@@ -1014,10 +1034,11 @@ funzione esegui_comando(lung_riga: u64) {
             j = j + u64(1)
         }
         se valido == falso o diagnostica_dump_valido(indirizzo, lung_dump) == falso {
-            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x706d7564), u32(0xa), u64(5))
+            stampa_packed(u32(1869771365), u32(540697970), u64(8))
+            stampa_packed(u32(1886221668), u32(10), u64(5))
             restituisci
         }
-        stampa_packed(u32(0x706d7564), u32(0x20), u64(5))
+        stampa_packed(u32(1886221668), u32(32), u64(5))
         stampa_esadecimale(indirizzo)
         k: u64 = u64(0)
         mentre k < lung_dump {
@@ -1047,7 +1068,7 @@ funzione esegui_comando(lung_riga: u64) {
     }
 
     # comandi con percorso: crea/scrivi/leggi/cancella/esegui PERCORSO
-    se confronta(inizio, parola, u32(0x61657263), u32(0x0), u64(4)) == falso e confronta(inizio, parola, u32(0x69726373), u32(0x6976), u64(6)) == falso e confronta(inizio, parola, u32(0x6767656c), u32(0x69), u64(5)) == falso e confronta(inizio, parola, u32(0x636e6163), u32(0x616c6c65), u64(8)) == falso e confronta(inizio, parola, u32(0x67657365), u32(0x6975), u64(6)) == falso {
+    se confronta(inizio, parola, u32(1634038371), u32(0), u64(4)) == falso e confronta(inizio, parola, u32(1769104243), u32(26998), u64(6)) == falso e confronta(inizio, parola, u32(1734829420), u32(105), u64(5)) == falso e confronta(inizio, parola, u32(1668178275), u32(1634495589), u64(8)) == falso e confronta(inizio, parola, u32(1734701925), u32(26997), u64(6)) == falso {
         errore_comando()
         restituisci
     }
@@ -1078,7 +1099,7 @@ funzione esegui_comando(lung_riga: u64) {
     cartella: u64 = vfs_percorso_campo(u64(1))
     nome1: u64 = vfs_percorso_campo(u64(2))
     nome2: u64 = vfs_percorso_campo(u64(3))
-    se confronta(inizio, parola, u32(0x67657365), u32(0x6975), u64(6)) {
+    se confronta(inizio, parola, u32(1734701925), u32(26997), u64(6)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
@@ -1105,19 +1126,21 @@ funzione esegui_comando(lung_riga: u64) {
         }
         diagnostica_log(u64(0), u64(3), codice_esegui)
         se codice_esegui == u64(0) {
-            stampa_packed(u32(0x67657365), u32(0x6f746975), u64(8)); stampa_packed(u32(0x20), u32(0x0), u64(1))
+            stampa_packed(u32(1734701925), u32(1869900149), u64(8))
+            stampa_packed(u32(32), u32(0), u64(1))
             stampa_token(inizio_nome, fine_nome - inizio_nome)
-            stampa_packed(u32(0x6f6c7320), u32(0x2074), u64(6))
+            stampa_packed(u32(1869378336), u32(8308), u64(6))
             seriale_scrivi_u64(slot_esegui)
             seriale_scrivi_byte('\n')
         } altrimenti {
-            stampa_packed(u32(0x6f727265), u32(0x203a6572), u64(8)); stampa_packed(u32(0x67657365), u32(0x206975), u64(7))
+            stampa_packed(u32(1869771365), u32(540697970), u64(8))
+            stampa_packed(u32(1734701925), u32(2124149), u64(7))
             seriale_scrivi_u64(codice_esegui)
             seriale_scrivi_byte('\n')
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x61657263), u32(0x0), u64(4)) {
+    se confronta(inizio, parola, u32(1634038371), u32(0), u64(4)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
@@ -1138,7 +1161,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x636e6163), u32(0x616c6c65), u64(8)) {
+    se confronta(inizio, parola, u32(1668178275), u32(1634495589), u64(8)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
@@ -1154,7 +1177,7 @@ funzione esegui_comando(lung_riga: u64) {
         }
         restituisci
     }
-    se confronta(inizio, parola, u32(0x6767656c), u32(0x69), u64(5)) {
+    se confronta(inizio, parola, u32(1734829420), u32(105), u64(5)) {
         se salta_spazi(fine_nome, lung_riga) < lung_riga {
             errore_argomenti()
             restituisci
@@ -1400,22 +1423,22 @@ funzione avvio() {
         smaschera_irq(u8(1))
         smaschera_irq(u8(4))
         # M11 ancore simboli: indirizzi veri funzioni task/sistema
-        se diagnostica_ancora(u64(0x6c6c656873), indirizzo_funzione(task_shell)) == falso {
+        se diagnostica_ancora(u64(465675053171), indirizzo_funzione(task_shell)) == falso {
             ok = falso
         }
-        se diagnostica_ancora(u64(0x6f646e6f66), indirizzo_funzione(task_fondo)) == falso {
+        se diagnostica_ancora(u64(478426328934), indirizzo_funzione(task_fondo)) == falso {
             ok = falso
         }
-        se diagnostica_ancora(u64(0x79737562), indirizzo_funzione(task_busy)) == falso {
+        se diagnostica_ancora(u64(2037609826), indirizzo_funzione(task_busy)) == falso {
             ok = falso
         }
-        se diagnostica_ancora(u64(0x696e67657073), indirizzo_funzione(sistema_spegni)) == falso {
+        se diagnostica_ancora(u64(115922902020211), indirizzo_funzione(sistema_spegni)) == falso {
             ok = falso
         }
-        se diagnostica_ancora(u64(0x76616972) | u64(0x616976) << u64(32), indirizzo_funzione(sistema_riavvia)) == falso {
+        se diagnostica_ancora(u64(1986095474) | u64(6383990) << u64(32), indirizzo_funzione(sistema_riavvia)) == falso {
             ok = falso
         }
-        se diagnostica_ancora(u64(0x74706d6f7270), indirizzo_funzione(prompt)) == falso {
+        se diagnostica_ancora(u64(128026221179504), indirizzo_funzione(prompt)) == falso {
             ok = falso
         }
         diagnostica_log(u64(0), u64(1), u64(11))

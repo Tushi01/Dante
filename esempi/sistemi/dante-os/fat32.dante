@@ -184,7 +184,7 @@ funzione fat_scrivi(cluster: u64, valore: u64) -> u64 {
 }
 
 funzione potenza_di_due(valore: u64) -> booleano {
-    restituisci valore != u64(0) e valore & (valore - u64(1)) == u64(0)
+    restituisci valore != u64(0) e valore & valore - u64(1) == u64(0)
 }
 
 pubblica funzione fat32_montato() -> booleano {
@@ -224,7 +224,7 @@ pubblica funzione fat32_monta() -> u64 {
     }
     # BPB FAT32 validato stretto: ogni campo ostile = codice 7
     salto: u64 = cache_byte(u64(0))
-    se (salto != u64(235) e salto != u64(233)) o cache_byte(u64(510)) != u64(85) o cache_byte(u64(511)) != u64(170) {
+    se salto != u64(235) e salto != u64(233) o cache_byte(u64(510)) != u64(85) o cache_byte(u64(511)) != u64(170) {
         restituisci u64(7)
     }
     se cache_u16(u64(11)) != u64(512) {
@@ -953,7 +953,7 @@ funzione estendi_fino_a(indice: u64) -> u64 {
 
 pubblica funzione fat32_leggi_byte(offset: u64) -> u64 {
     # byte 0..255; 256 = fuori dimensione/non aperto/codice
-    se aperto_fat == falso o (in_handler_fat() e consenso_syscall == falso) o offset >= aperto_dimensione {
+    se aperto_fat == falso o in_handler_fat() e consenso_syscall == falso o offset >= aperto_dimensione {
         restituisci u64(256)
     }
     byte_cluster: u64 = settori_per_cluster * u64(512)

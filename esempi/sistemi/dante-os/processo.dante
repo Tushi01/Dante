@@ -133,8 +133,7 @@ pubblica funzione processo_riserva_modulo() {
     # idempotente, processo_crea la richiama comunque
     descrittore: usize = modulo_info()
     se descrittore != usize(0) {
-        memoria_riserva(usize(leggi_u32_p(descrittore)),
-            usize(processo_modulo_dimensione()))
+        memoria_riserva(usize(leggi_u32_p(descrittore)), usize(processo_modulo_dimensione()))
     }
 }
 
@@ -513,7 +512,7 @@ pubblica funzione processo_gestisci_syscall() -> booleano {
                     pt: usize = leggi_campo_p(slot, usize(16))
                     j: u64 = u64(0)
                     mentre j < a1 {
-                        scrivi_u64_p(pt + ((base + usize(j) * usize(4096)) >> usize(12) & usize(511)) * usize(8), u64(0))
+                        scrivi_u64_p(pt + (base + usize(j) * usize(4096) >> usize(12) & usize(511)) * usize(8), u64(0))
                         j = j + u64(1)
                     }
                     risultato = errore_syscall(u64(5))
